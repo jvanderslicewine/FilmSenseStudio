@@ -1,0 +1,3 @@
+Film_Sense_Layer DRUDE-LORENTZ
+Drude-Lorentz Layer
+10	3	1	0	3	.5	0	5	2

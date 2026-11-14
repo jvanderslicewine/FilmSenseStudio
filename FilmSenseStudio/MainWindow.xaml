@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Window
+    x:Class="FilmSenseStudio.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:FilmSenseStudio"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:views="using:FilmSenseStudio.Views"
+    Title="FS Studio"
+    mc:Ignorable="d">
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+
+    <Grid x:Name="RootGrid">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="48" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <TitleBar
+            x:Name="AppTitleBar"
+            Title="FS Studio"
+            Subtitle="Ellipsometer Control &amp; Analysis Software"
+            IsBackButtonVisible="False"
+            IsPaneToggleButtonVisible="False">
+            <TitleBar.Resources>
+                <ResourceDictionary>
+                    <!-- FS monogram for the in-window title bar: black in light mode, white in dark
+                         mode (the system theme drives ActualTheme, so {ThemeResource} swaps automatically). -->
+                    <ResourceDictionary.ThemeDictionaries>
+                        <ResourceDictionary x:Key="Default">
+                            <BitmapImage x:Key="TitleBarMonogram" UriSource="ms-appx:///Assets/FS-Monogram_white.png" />
+                        </ResourceDictionary>
+                        <ResourceDictionary x:Key="Light">
+                            <BitmapImage x:Key="TitleBarMonogram" UriSource="ms-appx:///Assets/FS-Monogram_black.png" />
+                        </ResourceDictionary>
+                        <ResourceDictionary x:Key="Dark">
+                            <BitmapImage x:Key="TitleBarMonogram" UriSource="ms-appx:///Assets/FS-Monogram_white.png" />
+                        </ResourceDictionary>
+                    </ResourceDictionary.ThemeDictionaries>
+                </ResourceDictionary>
+            </TitleBar.Resources>
+            <TitleBar.IconSource>
+                <ImageIconSource ImageSource="{ThemeResource TitleBarMonogram}" />
+            </TitleBar.IconSource>
+        </TitleBar>
+
+        <views:ShellPage Grid.Row="1" />
+    </Grid>
+</Window>

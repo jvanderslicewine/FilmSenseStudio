@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Controls.CameraView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <!--  Live camera image (or a fixed picture, during a map run) with marks drawn over it: the beam ellipse
+          (with drag handles while it is being marked), the picked feature and where it was found. Clicks report
+          image positions.  -->
+    <Grid
+        x:Name="Root"
+        Background="Black"
+        CornerRadius="4"
+        SizeChanged="Root_SizeChanged">
+        <MediaPlayerElement
+            x:Name="Preview"
+            AreTransportControlsEnabled="False"
+            IsHitTestVisible="False"
+            Stretch="Uniform" />
+        <Image
+            x:Name="StillImage"
+            IsHitTestVisible="False"
+            Stretch="Uniform"
+            Visibility="Collapsed" />
+        <Canvas
+            x:Name="Overlay"
+            Background="Transparent"
+            PointerPressed="Overlay_PointerPressed" />
+    </Grid>
+</UserControl>

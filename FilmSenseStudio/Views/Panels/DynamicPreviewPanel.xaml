@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.DynamicPreviewPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:FilmSenseStudio.Controls"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <!--  Parameter is chosen in the tile header (to the right of "Dynamic"); this panel is just the plot.  -->
+    <Grid Padding="8">
+        <controls:ScatterPlot
+            x:Name="Plot"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch"
+            ShowLegend="True"
+            XAxisTitle="Time [s]" />
+
+        <TextBlock
+            x:Name="Placeholder"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            FontSize="12"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Text="No dynamic data" />
+    </Grid>
+</UserControl>

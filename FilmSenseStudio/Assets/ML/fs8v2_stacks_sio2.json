@@ -1,0 +1,406 @@
+{
+ "substrate": "sio2",
+ "architecture": "stacks_v2_physics (two thickness heads)",
+ "recipe_version": 1,
+ "checkpoint_epochs": {
+  "cauchyOnTL": 58,
+  "tlOnCauchy": 59,
+  "cauchyOnCauchy": 58,
+  "metalOnCauchy": 58
+ },
+ "input": "float32 (B,8,4): N,C,S at the FS-8 LEDs (ascending wavelength) as (raw+1)/2, then depolarization D",
+ "wavelengths_nm": [
+  368.64,
+  450.78,
+  519.63,
+  593.75,
+  656.19,
+  732.33,
+  851.09,
+  944.59
+ ],
+ "aoi_deg": 65.0,
+ "stacks": [
+  "cauchyOnTL",
+  "tlOnCauchy",
+  "cauchyOnCauchy",
+  "metalOnCauchy"
+ ],
+ "topk": 5,
+ "class_levels": {
+  "cauchyOnTL": 3,
+  "tlOnCauchy": 3,
+  "cauchyOnCauchy": 2,
+  "metalOnCauchy": 4
+ },
+ "layers": {
+  "cauchyOnTL": {
+   "top": "cauchy",
+   "bottom": "taucLorentz"
+  },
+  "tlOnCauchy": {
+   "top": "taucLorentz",
+   "bottom": "cauchy"
+  },
+  "cauchyOnCauchy": {
+   "top": "cauchy",
+   "bottom": "cauchy"
+  },
+  "metalOnCauchy": {
+   "top": "metal",
+   "bottom": "cauchy"
+  }
+ },
+ "targets": {
+  "cauchyOnTL": [
+   {
+    "name": "top_A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_Einf",
+    "lo": 0.8,
+    "hi": 2.5,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_Eg",
+    "lo": 0.8,
+    "hi": 3.3,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_dEn",
+    "lo": 0.3,
+    "hi": 7.0,
+    "dist": "log"
+   },
+   {
+    "name": "bot_Br",
+    "lo": 0.4,
+    "hi": 6.0,
+    "dist": "log"
+   },
+   {
+    "name": "bot_Amp",
+    "lo": 10.0,
+    "hi": 300.0,
+    "dist": "log"
+   },
+   {
+    "name": "backsidePct",
+    "lo": 0.0,
+    "hi": 100.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ],
+  "tlOnCauchy": [
+   {
+    "name": "top_Einf",
+    "lo": 0.8,
+    "hi": 2.5,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_Eg",
+    "lo": 0.8,
+    "hi": 3.3,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_dEn",
+    "lo": 0.3,
+    "hi": 7.0,
+    "dist": "log"
+   },
+   {
+    "name": "top_Br",
+    "lo": 0.4,
+    "hi": 6.0,
+    "dist": "log"
+   },
+   {
+    "name": "top_Amp",
+    "lo": 10.0,
+    "hi": 300.0,
+    "dist": "log"
+   },
+   {
+    "name": "bot_A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "backsidePct",
+    "lo": 0.0,
+    "hi": 100.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ],
+  "cauchyOnCauchy": [
+   {
+    "name": "top_A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "backsidePct",
+    "lo": 0.0,
+    "hi": 100.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ],
+  "metalOnCauchy": [
+   {
+    "name": "top_L2_on",
+    "lo": 0.0,
+    "hi": 1.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_Einf",
+    "lo": 1.0,
+    "hi": 5.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_Ep",
+    "lo": 4.0,
+    "hi": 16.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_Drude_Br",
+    "lo": 0.02,
+    "hi": 6.0,
+    "dist": "log"
+   },
+   {
+    "name": "top_L_Amp",
+    "lo": 0.5,
+    "hi": 30.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_L_En",
+    "lo": 1.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_L_Br",
+    "lo": 0.3,
+    "hi": 4.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_L2_Amp",
+    "lo": 0.5,
+    "hi": 30.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_L2_En",
+    "lo": 1.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_L2_Br",
+    "lo": 0.3,
+    "hi": 4.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "backsidePct",
+    "lo": 0.0,
+    "hi": 100.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 3.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ]
+ },
+ "labels": {
+  "cauchyOnTL": [
+   "top_A",
+   "top_B",
+   "bot_Einf",
+   "bot_Eg",
+   "bot_dEn",
+   "bot_Br",
+   "bot_Amp"
+  ],
+  "tlOnCauchy": [
+   "top_Einf",
+   "top_Eg",
+   "top_dEn",
+   "top_Br",
+   "top_Amp",
+   "bot_A",
+   "bot_B"
+  ],
+  "cauchyOnCauchy": [
+   "top_A",
+   "top_B",
+   "bot_A",
+   "bot_B"
+  ],
+  "metalOnCauchy": [
+   "top_L2_on",
+   "top_Einf",
+   "top_Ep",
+   "top_Drude_Br",
+   "top_L_Amp",
+   "top_L_En",
+   "top_L_Br",
+   "top_L2_Amp",
+   "top_L2_En",
+   "top_L2_Br",
+   "bot_A",
+   "bot_B"
+  ]
+ },
+ "complexities": {
+  "cauchyOnTL": [
+   "backsidePct",
+   "roughnessNm",
+   "gradingPct",
+   "nonUniformityPct"
+  ],
+  "tlOnCauchy": [
+   "backsidePct",
+   "roughnessNm",
+   "gradingPct",
+   "nonUniformityPct"
+  ],
+  "cauchyOnCauchy": [
+   "backsidePct",
+   "roughnessNm",
+   "gradingPct",
+   "nonUniformityPct"
+  ],
+  "metalOnCauchy": [
+   "backsidePct",
+   "roughnessNm",
+   "gradingPct",
+   "nonUniformityPct"
+  ]
+ }
+}

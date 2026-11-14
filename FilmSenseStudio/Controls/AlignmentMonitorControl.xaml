@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Controls.AlignmentMonitorControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid ColumnSpacing="10">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <Border
+            Grid.Column="0"
+            Width="120"
+            Height="120"
+            Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="4"
+            ToolTipService.ToolTip="Alignment (zoomed; ring = 0.02 dia). Hollow marker = reading is off-screen.">
+            <Canvas>
+                <Rectangle
+                    Canvas.Left="59"
+                    Width="1"
+                    Height="120"
+                    Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <Rectangle
+                    Canvas.Top="59"
+                    Width="120"
+                    Height="1"
+                    Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <Ellipse
+                    Canvas.Left="{Binding AlignRing2Left}"
+                    Canvas.Top="{Binding AlignRing2Top}"
+                    Width="{Binding AlignRing2Diameter}"
+                    Height="{Binding AlignRing2Diameter}"
+                    Stroke="{ThemeResource TextFillColorTertiaryBrush}"
+                    StrokeDashArray="2,2"
+                    StrokeThickness="1" />
+                <Ellipse
+                    Canvas.Left="{Binding AlignRingLeft}"
+                    Canvas.Top="{Binding AlignRingTop}"
+                    Width="{Binding AlignRingDiameter}"
+                    Height="{Binding AlignRingDiameter}"
+                    Stroke="{ThemeResource TextFillColorTertiaryBrush}"
+                    StrokeThickness="1" />
+                <Ellipse
+                    Canvas.Left="{Binding AlignEdgeX}"
+                    Canvas.Top="{Binding AlignEdgeY}"
+                    Width="6"
+                    Height="6"
+                    Margin="-3,-3,0,0"
+                    Stroke="{ThemeResource SystemFillColorSuccessBrush}"
+                    StrokeThickness="2"
+                    Visibility="{Binding IsAlignDotOffScreen, Converter={StaticResource BoolToVisibilityConverter}}" />
+                <Ellipse
+                    Canvas.Left="{Binding AlignDotX}"
+                    Canvas.Top="{Binding AlignDotY}"
+                    Width="6"
+                    Height="6"
+                    Margin="-3,-3,0,0"
+                    Fill="{ThemeResource SystemFillColorSuccessBrush}"
+                    Visibility="{Binding IsAlignDotOnScreen, Converter={StaticResource BoolToVisibilityConverter}}" />
+
+                <!--  Spin-up overlay: covers the target while fast mode starts (~2 s), so a stale
+                      dot/readout is never shown before the first live reading. The ring is centered
+                      on the bullseye (box center); "Preparing…" sits at the bottom so it doesn't
+                      shift the ring off-center.  -->
+                <Border
+                    Canvas.Left="0"
+                    Canvas.Top="0"
+                    Width="120"
+                    Height="120"
+                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                    Visibility="{Binding IsAlignPreparing, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <Grid>
+                        <ProgressRing
+                            Width="30"
+                            Height="30"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            IsActive="{Binding IsAlignPreparing}" />
+                        <TextBlock
+                            Margin="0,0,0,10"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Bottom"
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="Preparing…" />
+                    </Grid>
+                </Border>
+            </Canvas>
+        </Border>
+
+        <StackPanel
+            Grid.Column="1"
+            Background="Transparent"
+            Orientation="Horizontal"
+            Spacing="3"
+            Tapped="SignalBar_Tapped"
+            ToolTipService.ToolTip="{Binding SignalRangeText}">
+            <Border
+                Width="14"
+                Height="120"
+                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="4">
+                <Canvas Width="14" Height="120">
+                    <Rectangle
+                        Canvas.Left="0"
+                        Canvas.Top="{Binding SignalBarTop}"
+                        Width="14"
+                        Height="{Binding SignalBarHeight}"
+                        Fill="{ThemeResource SystemFillColorSuccessBrush}" />
+                    <Rectangle
+                        Canvas.Left="0"
+                        Canvas.Top="{Binding SignalPeakTop}"
+                        Width="14"
+                        Height="2"
+                        Fill="{ThemeResource SystemFillColorCautionBrush}"
+                        Visibility="{Binding SignalPeakVisible, Converter={StaticResource BoolToVisibilityConverter}}" />
+                </Canvas>
+            </Border>
+            <Grid Width="22" Height="120">
+                <TextBlock
+                    VerticalAlignment="Top"
+                    FontSize="10"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Text="{Binding SignalRangeHighText}" />
+                <TextBlock
+                    VerticalAlignment="Bottom"
+                    FontSize="10"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Text="{Binding SignalRangeLowText}" />
+            </Grid>
+        </StackPanel>
+
+        <StackPanel
+            Grid.Column="2"
+            VerticalAlignment="Center"
+            Spacing="6"
+            Visibility="{x:Bind ShowReadouts, Mode=OneWay}">
+            <TextBlock
+                FontSize="12"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Alignment" />
+            <TextBlock FontFamily="Consolas" FontSize="13" Text="{Binding AlignXyText}" />
+            <StackPanel
+                Spacing="1"
+                ToolTipService.ToolTip="The angle detector (front-align detector) senses the angle of incidence and sample tilt; the instrument uses it to correct the angle of incidence."
+                Visibility="{Binding ShowAngleDetector, Converter={StaticResource BoolToVisibilityConverter}}">
+                <TextBlock
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="Angle Detector" />
+                <TextBlock FontFamily="Consolas" FontSize="13" Text="{Binding AngleDetectorText}" />
+            </StackPanel>
+            <StackPanel Spacing="1" ToolTipService.ToolTip="{Binding SignalRangeText}">
+                <TextBlock
+                    FontFamily="Consolas"
+                    FontSize="13"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="{Binding IntensityText}" />
+                <TextBlock
+                    FontFamily="Consolas"
+                    FontSize="13"
+                    Text="{Binding SignalPercentText}" />
+            </StackPanel>
+            <ToggleButton
+                HorizontalAlignment="Stretch"
+                Content="{Binding AlignButtonText}"
+                IsChecked="{Binding IsAligning, Mode=TwoWay}"
+                Visibility="{x:Bind ShowAlignButton, Mode=OneWay}" />
+            <TextBlock
+                FontSize="11"
+                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                Text="{Binding AlignError}"
+                TextWrapping="Wrap"
+                Visibility="{Binding AlignError, Converter={StaticResource StringToVisibilityConverter}}" />
+        </StackPanel>
+    </Grid>
+</UserControl>

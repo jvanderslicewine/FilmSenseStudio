@@ -1,0 +1,317 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="FilmSenseStudio.Views.DashboardPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:controls="using:FilmSenseStudio.Controls"
+    xmlns:panels="using:FilmSenseStudio.Views.Panels"
+    xmlns:tk="using:CommunityToolkit.WinUI.Controls"
+    mc:Ignorable="d">
+
+    <Grid Background="{ThemeResource DashboardGapBrush}">
+        <Grid Padding="12" ColumnSpacing="0">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="LeftColumn" Width="456" MinWidth="40" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" MinWidth="320" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition x:Name="RightColumn" Width="476" MinWidth="40" />
+        </Grid.ColumnDefinitions>
+
+            <!-- LEFT: Measurement -->
+            <Border x:Name="InstrumentCard" Grid.Column="0" Style="{StaticResource PanelCardStyle}">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid
+                    Grid.Row="0"
+                    Height="44"
+                    Padding="14,0,8,0"
+                    ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <!--  "Instrument" + the instrument's address (fs40.local / IP) with the connection dot;
+                          DataContext = the MeasurementViewModel (set in code).  -->
+                    <Grid x:Name="LeftTitle" ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource PanelTitleTextBlockStyle}" Text="Instrument" />
+                        <StackPanel
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            Orientation="Horizontal"
+                            Spacing="6"
+                            ToolTipService.ToolTip="{Binding HostToolTip}">
+                            <Ellipse
+                                Width="8"
+                                Height="8"
+                                VerticalAlignment="Center"
+                                Fill="{Binding ConnectionState, Converter={StaticResource ConnectionStateToBrushConverter}}" />
+                            <TextBlock
+                                VerticalAlignment="Center"
+                                FontSize="13"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="{Binding Host}"
+                                TextTrimming="CharacterEllipsis" />
+                            <TextBlock
+                                VerticalAlignment="Center"
+                                FontSize="13"
+                                Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                Text="Simulation"
+                                ToolTipService.ToolTip="Simulated instrument: measurements are generated from the analysis model. Turn it off in Options ▸ Connections."
+                                Visibility="{Binding IsSimulation, Converter={StaticResource BoolToVisibilityConverter}}" />
+                        </StackPanel>
+                    </Grid>
+                    <Button
+                        x:Name="LeftCollapseButton"
+                        Grid.Column="1"
+                        Width="32"
+                        Height="32"
+                        HorizontalAlignment="Right"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Click="ToggleLeft_Click"
+                        ToolTipService.ToolTip="Collapse panel">
+                        <FontIcon x:Name="LeftCollapseIcon" FontSize="14" Glyph="&#xE76B;" />
+                    </Button>
+                </Grid>
+                <panels:MeasurementPanel x:Name="MeasurementView" Grid.Row="1" />
+            </Grid>
+        </Border>
+
+        <tk:GridSplitter
+            Grid.Column="1"
+            Width="12"
+            Background="Transparent"
+            ResizeBehavior="BasedOnAlignment"
+            ResizeDirection="Columns" />
+
+        <!-- CENTER: Graphs (top) + Results (bottom) -->
+        <Grid Grid.Column="2" RowSpacing="0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" MinHeight="200" />
+                <RowDefinition Height="Auto" />
+                <!-- Default tall enough that the Statistics tile (selectors + headline + all six stats)
+                     shows fully on open without scrolling; still user-resizable via the row splitter. -->
+                <RowDefinition x:Name="ResultsRow" Height="300" MinHeight="44" />
+            </Grid.RowDefinitions>
+
+            <Border
+                x:Name="GraphsCard"
+                Grid.Row="0"
+                Margin="0,0,0,0"
+                Style="{StaticResource PanelCardStyle}">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock
+                        x:Name="GraphsTitle"
+                        Grid.Row="0"
+                        Height="44"
+                        Padding="14,0"
+                        Style="{StaticResource PanelTitleTextBlockStyle}"
+                        Text="Graphs" />
+                    <panels:GraphsPanel x:Name="GraphsView" Grid.Row="1" />
+                    <!--  Map mode's Large view: the camera with the stage controls, in place of the graphs until closed.  -->
+                    <panels:CameraStagePanel
+                        x:Name="CameraStageView"
+                        Grid.Row="1"
+                        Visibility="Collapsed" />
+                </Grid>
+            </Border>
+
+            <tk:GridSplitter
+                Grid.Row="1"
+                Height="12"
+                HorizontalAlignment="Stretch"
+                Background="Transparent"
+                ResizeBehavior="BasedOnAlignment"
+                ResizeDirection="Rows" />
+
+            <!-- Bottom strip: Map Preview (left half) + Results (right half) -->
+            <Grid Grid.Row="2" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border
+                    x:Name="ResultsCard"
+                    Grid.Column="1"
+                    Style="{StaticResource PanelCardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <TextBlock
+                            Grid.Row="0"
+                            Height="44"
+                            Padding="14,0"
+                            Style="{StaticResource PanelTitleTextBlockStyle}"
+                            Text="Results" />
+                        <StackPanel
+                            Grid.Row="0"
+                            Margin="0,0,10,0"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            Orientation="Horizontal"
+                            Spacing="6">
+                            <Button
+                                Height="26"
+                                Padding="6,2"
+                                Click="Report_Click"
+                                ToolTipService.ToolTip="Analysis Report: the model, fit results with error bars, raw data, optical constants, and map or time results, as PDF or HTML">
+                                <FontIcon FontSize="13" Glyph="&#xE9F9;" />
+                            </Button>
+                            <Button
+                                Height="26"
+                                Padding="6,2"
+                                Click="CopyResults_Click"
+                                ToolTipService.ToolTip="Copy results to the clipboard (formatted table + tab-separated text)">
+                                <FontIcon FontSize="13" Glyph="&#xE8C8;" />
+                            </Button>
+                        </StackPanel>
+                        <panels:ResultsPanel x:Name="ResultsView" Grid.Row="1" />
+                    </Grid>
+                </Border>
+
+                <Border x:Name="MapPreviewCard" Grid.Column="0" Style="{StaticResource PanelCardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <!--  Header: the menu icon first, as on the graph (the tile is switchable — auto-picks
+                              Statistics for a live scan, Dynamic for dynamic data, Map for map data, Hardware
+                              Status otherwise, and lets the user override), the title, then the vs-time parameter
+                              dropdown (Dynamic mode only).  -->
+                        <StackPanel
+                            Grid.Row="0"
+                            Height="44"
+                            Padding="8,0,14,0"
+                            Orientation="Horizontal"
+                            Spacing="6"
+                            VerticalAlignment="Center">
+                            <Button
+                                x:Name="PreviewModeButton"
+                                Height="26"
+                                Padding="6,2"
+                                VerticalAlignment="Center"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                ToolTipService.ToolTip="Choose what this preview shows">
+                                <FontIcon FontSize="14" Glyph="&#xE700;" />
+                                <Button.Flyout>
+                                    <MenuFlyout Placement="Bottom">
+                                        <RadioMenuFlyoutItem
+                                            x:Name="PreviewModeDynamic"
+                                            Click="PreviewMode_Click"
+                                            GroupName="PreviewMode"
+                                            Tag="Dynamic"
+                                            Text="Dynamic (vs time)" />
+                                        <RadioMenuFlyoutItem
+                                            x:Name="PreviewModeStats"
+                                            Click="PreviewMode_Click"
+                                            GroupName="PreviewMode"
+                                            Tag="Stats"
+                                            Text="Statistics" />
+                                        <RadioMenuFlyoutItem
+                                            x:Name="PreviewModeMap"
+                                            Click="PreviewMode_Click"
+                                            GroupName="PreviewMode"
+                                            Tag="Map"
+                                            Text="Map Preview" />
+                                        <RadioMenuFlyoutItem
+                                            x:Name="PreviewModeHardware"
+                                            Click="PreviewMode_Click"
+                                            GroupName="PreviewMode"
+                                            Tag="Hardware"
+                                            Text="Hardware Status" />
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
+                            <TextBlock
+                                x:Name="MapTileTitle"
+                                VerticalAlignment="Center"
+                                Style="{StaticResource PanelTitleTextBlockStyle}"
+                                Text="Map Preview" />
+                            <ComboBox
+                                x:Name="DynamicParamCombo"
+                                MinWidth="92"
+                                VerticalAlignment="Center"
+                                SelectionChanged="DynamicParamCombo_SelectionChanged"
+                                ToolTipService.ToolTip="Parameter plotted against time"
+                                Visibility="Collapsed" />
+                        </StackPanel>
+                        <panels:MapPreviewPanel x:Name="MapPreviewView" Grid.Row="1" />
+                        <panels:StatisticsPanel
+                            x:Name="StatisticsView"
+                            Grid.Row="1"
+                            Visibility="Collapsed" />
+                        <panels:DynamicPreviewPanel
+                            x:Name="DynamicPreviewView"
+                            Grid.Row="1"
+                            Visibility="Collapsed" />
+                        <panels:HardwareStatusPanel
+                            x:Name="HardwareStatusView"
+                            Grid.Row="1"
+                            Visibility="Collapsed" />
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <tk:GridSplitter
+            Grid.Column="3"
+            Width="12"
+            Background="Transparent"
+            ResizeBehavior="BasedOnAlignment"
+            ResizeDirection="Columns" />
+
+        <!-- RIGHT: Analysis -->
+        <Border x:Name="AnalysisCard" Grid.Column="4" Style="{StaticResource PanelCardStyle}">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid
+                    Grid.Row="0"
+                    Height="44"
+                    Padding="8,0,14,0">
+                    <Button
+                        x:Name="RightCollapseButton"
+                        Width="32"
+                        Height="32"
+                        HorizontalAlignment="Left"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Click="ToggleRight_Click"
+                        ToolTipService.ToolTip="Collapse panel">
+                        <FontIcon x:Name="RightCollapseIcon" FontSize="14" Glyph="&#xE76C;" />
+                    </Button>
+                    <TextBlock
+                        x:Name="RightTitle"
+                        HorizontalAlignment="Right"
+                        Style="{StaticResource PanelTitleTextBlockStyle}"
+                        Text="Analysis" />
+                </Grid>
+                <panels:AnalysisPanel x:Name="AnalysisView" Grid.Row="1" />
+            </Grid>
+        </Border>
+    </Grid>
+
+        <controls:TutorialCoachHost x:Name="CoachHost" />
+    </Grid>
+</Page>

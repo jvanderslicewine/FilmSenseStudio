@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.MapPreviewPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:FilmSenseStudio.Controls"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid Padding="8">
+        <!-- Compact wafer map: same selection behavior as the big map tab -->
+        <controls:MapPlot
+            x:Name="PreviewMap"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch"
+            Compact="True"
+            ShowTravelPath="True"
+            ToolTipService.ToolTip="Click to select a map point. Ctrl+Click to select multiple."
+            Visibility="Collapsed" />
+        <!-- Line-scan fallback: collinear map points render as position vs. value -->
+        <controls:ScatterPlot
+            x:Name="PreviewLine"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch"
+            RangeSelectEnabled="True"
+            ShowLegend="False"
+            ToolTipService.ToolTip="Click to select a scan point. Ctrl+Click to select multiple, Shift+drag for a range."
+            Visibility="Collapsed"
+            XAxisTitle="Position [mm]" />
+        <TextBlock
+            x:Name="PlaceholderText"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            FontSize="12"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Text="No mapping data loaded" />
+    </Grid>
+</UserControl>

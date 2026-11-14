@@ -1,0 +1,1257 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.AnalysisPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:local="using:FilmSenseStudio.Views.Panels"
+    xmlns:vm="using:FilmSenseStudio.ViewModels"
+    mc:Ignorable="d">
+
+    <UserControl.Resources>
+        <!-- Active model-option card (see the Options menu): values on the left, × at top right. -->
+        <Style x:Key="OptionCardStyle" TargetType="Border">
+            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+        <Style x:Key="OptionCardTitleStyle" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style x:Key="OptionCardCloseStyle" TargetType="Button">
+            <Setter Property="Width" Value="24" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="ToolTipService.ToolTip" Value="Switch this option off" />
+            <!-- A glyph STRING, not a FontIcon: a UIElement in a Style setter is one shared instance
+                 and cannot be parented by more than one button. -->
+            <Setter Property="FontFamily" Value="{ThemeResource SymbolThemeFontFamily}" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="Content" Value="&#xE711;" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Padding="10" RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Toolbar -->
+        <StackPanel
+            Grid.Row="0"
+            Orientation="Horizontal"
+            Spacing="2">
+            <Button
+                x:Name="FileButton"
+                ToolTipService.ToolTip="File">
+                <FontIcon FontSize="15" Glyph="&#xE8B7;" />
+                <Button.Flyout>
+                    <MenuFlyout x:Name="FileFlyout" Placement="Bottom">
+                        <MenuFlyoutItem
+                            x:Name="OpenFsDataItem"
+                            Click="OpenFsData_Click"
+                            Text="Open FS Data">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE8E5;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem Click="AppendFsData_Click" Text="Append FS Data (multi-sample)">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE9D5;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem
+                            Click="OpenSystemModelData_Click"
+                            Text="Open System Model Data (STcal / RScal)"
+                            ToolTipService.ToolTip="Gen4 instrument matrices (STcal_auto.txt, STcal_diag.txt, RScal_diag.txt): fit the detector-optics model, with the beam splitters modeled as samples.">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE950;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem
+                            Click="NewSystemSimulation_Click"
+                            Text="New System Model Simulation"
+                            ToolTipService.ToolTip="The Gen4 detector-optics model without calibration data, from FS-1's starting values: change a system parameter or a beam splitter's plate (Shift+scroll its values) and watch the system matrix and its inverse on the Graphs Matrix tab.">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE9F5;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem Click="AppendReflectance_Click" Text="Append Transmission Data">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE9D2;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem Click="SaveData_Click" Text="Save Data">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE74E;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem
+                            Click="ExportReport_Click"
+                            Text="Export Analysis Report..."
+                            ToolTipService.ToolTip="The model, fit results with error bars, raw data, optical constants, and map or time results, as PDF or HTML">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE9F9;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem Click="OpenModel_Click" Text="Open Model">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xED25;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem Click="SaveModel_Click" Text="Save Model">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE74E;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem
+                            x:Name="OpenProjectItem"
+                            Click="OpenProject_Click"
+                            Text="Open Project">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xEC50;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem
+                            x:Name="SaveProjectItem"
+                            Click="SaveProject_Click"
+                            Text="Save Project">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE78C;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                    </MenuFlyout>
+                </Button.Flyout>
+            </Button>
+            <Button Click="DataInfo_Click" ToolTipService.ToolTip="Data Info — measurement metadata (wavelength range, angles, depolarization, file)">
+                <FontIcon FontSize="15" Glyph="&#xE946;" />
+            </Button>
+            <Button
+                x:Name="ModelButton"
+                ToolTipService.ToolTip="Open a model: prebuilt starting models or a model file (right-click to clear the model)">
+                <!-- Two films on a substrate, in the layer stack's own colors. -->
+                <StackPanel
+                    Width="16"
+                    Height="15"
+                    VerticalAlignment="Center"
+                    Spacing="1">
+                    <Rectangle Height="3" Fill="#4FC3F7" RadiusX="0.5" RadiusY="0.5" />
+                    <Rectangle Height="3" Fill="#BA68C8" RadiusX="0.5" RadiusY="0.5" />
+                    <Rectangle Height="7" Fill="{ThemeResource TextFillColorSecondaryBrush}" RadiusX="0.5" RadiusY="0.5" />
+                </StackPanel>
+                <Button.Flyout>
+                    <MenuFlyout x:Name="ModelFlyout" Placement="Bottom">
+                        <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Cauchy on Si" />
+                        <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Native Oxide on Si" />
+                        <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Thermal Oxide on Si" />
+                        <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Tauc-Lorentz on Si" />
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem Click="OpenModel_Click" Text="Open model from file...">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xED25;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                    </MenuFlyout>
+                </Button.Flyout>
+                <Button.ContextFlyout>
+                    <MenuFlyout>
+                        <MenuFlyoutItem
+                            x:Name="ClearModelItem"
+                            Click="ClearModel_Click"
+                            Text="Clear model">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE74D;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                    </MenuFlyout>
+                </Button.ContextFlyout>
+            </Button>
+            <AppBarSeparator Width="1" />
+            <Button
+                x:Name="AddLayerButton"
+                ToolTipService.ToolTip="Add layer above selected (right-click to add below)">
+                <FontIcon FontSize="15" Glyph="&#xE710;" />
+                <Button.Flyout>
+                    <!-- Search-first add: the box has focus on open, so a known material name can
+                         be typed immediately; the kind shortcuts sit below. -->
+                    <Flyout x:Name="AddAboveFlyout" Placement="Bottom">
+                        <StackPanel Width="270" Spacing="6">
+                            <AutoSuggestBox
+                                x:Name="AddSearchBox"
+                                PlaceholderText="Search materials (Si, Al, EMA...)"
+                                QueryIcon="Find"
+                                QuerySubmitted="AddSearchBox_QuerySubmitted"
+                                TextChanged="AddSearchBox_TextChanged"
+                                TextMemberPath="Name">
+                                <AutoSuggestBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding Name}" />
+                                    </DataTemplate>
+                                </AutoSuggestBox.ItemTemplate>
+                            </AutoSuggestBox>
+                            <StackPanel x:Name="AddKindItems" Spacing="1" />
+                        </StackPanel>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+            <Button
+                x:Name="RemoveLayerButton"
+                Command="{Binding RemoveSelectedLayerCommand}"
+                ToolTipService.ToolTip="Remove Selected Layer">
+                <FontIcon FontSize="15" Glyph="&#xE738;" />
+            </Button>
+            <Button x:Name="ReplaceMaterialButton" ToolTipService.ToolTip="Replace Selected Material">
+                <FontIcon FontSize="15" Glyph="&#xE895;" />
+            </Button>
+            <AppBarSeparator Width="1" />
+            <Button
+                x:Name="GenerateButton"
+                Command="{Binding GenerateCommand}"
+                ToolTipService.ToolTip="Generate model spectra. Right-click to simulate data.">
+                <FontIcon FontSize="15" Glyph="&#xE1D0;" />
+                <Button.ContextFlyout>
+                    <MenuFlyout>
+                        <MenuFlyoutItem
+                            Click="SimulateData_Click"
+                            Text="Simulate data..."
+                            ToolTipService.ToolTip="Generate synthetic measured data from the current model (choose data type, wavelengths and angles).">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE9D9;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem
+                            Click="GenerateTrainingSet_Click"
+                            Text="Generate training set (Parquet)..."
+                            ToolTipService.ToolTip="Latin-hypercube sample every Fit-enabled parameter within its Min/Max bounds and write the forward spectra to a Parquet file for ML training.">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE9F9;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                    </MenuFlyout>
+                </Button.ContextFlyout>
+            </Button>
+            <Button
+                x:Name="FitButton"
+                Command="{Binding FitCommand}"
+                Style="{StaticResource AccentButtonStyle}"
+                ToolTipService.ToolTip="Fit model to data. Right-click for map fitting.">
+                <FontIcon FontSize="15" Glyph="&#xEB05;" />
+                <Button.ContextFlyout>
+                    <MenuFlyout Opening="FitFlyout_Opening">
+                        <MenuFlyoutItem
+                            x:Name="MapFitItem"
+                            Click="FitMapData_Click"
+                            Text="Fit map data (point by point)"
+                            ToolTipService.ToolTip="Fits every map point sequentially; each point starts from the previous point's fitted values.">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE809;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutSeparator x:Name="DynamicFitSeparator" />
+                        <MenuFlyoutItem
+                            x:Name="DynamicFitItem"
+                            Click="FitDynamic_Click"
+                            Text="Fit dynamic data"
+                            ToolTipService.ToolTip="Fits every time point of a loaded dynamic series, first to last; each point starts from the previous point's fit.">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE893;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem
+                            x:Name="DynamicFitBackItem"
+                            Click="FitDynamicBackwards_Click"
+                            Text="Fit dynamic data (backwards in time)"
+                            ToolTipService.ToolTip="Fits every time point of a loaded dynamic series, last to first; each point starts from the previous point's fit.">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE892;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                    </MenuFlyout>
+                </Button.ContextFlyout>
+            </Button>
+            <Button
+                x:Name="ResetButton"
+                Click="ResetMostRecent_Click"
+                ContextRequested="ResetHistory_ContextRequested"
+                ToolTipService.ToolTip="Left-click: reset to the most recent saved state · Right-click: pick from model history">
+                <FontIcon FontSize="15" Glyph="&#xE81C;" />
+                <FlyoutBase.AttachedFlyout>
+                    <Flyout x:Name="ModelResetFlyout" Placement="Bottom">
+                        <StackPanel MinWidth="320" Spacing="6">
+                            <TextBlock
+                                FontSize="13"
+                                FontWeight="SemiBold"
+                                Text="Model history" />
+                            <TextBlock
+                                x:Name="HistoryEmptyText"
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="No saved states yet. States are stored before and after each fit."
+                                TextWrapping="Wrap"
+                                Visibility="Collapsed" />
+                            <ListView
+                                x:Name="HistoryList"
+                                MaxHeight="320"
+                                DisplayMemberPath="Display"
+                                IsItemClickEnabled="True"
+                                ItemClick="HistoryList_ItemClick"
+                                SelectionMode="None">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem">
+                                        <Setter Property="Padding" Value="8,6" />
+                                        <Setter Property="MinHeight" Value="0" />
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                            </ListView>
+                        </StackPanel>
+                    </Flyout>
+                </FlyoutBase.AttachedFlyout>
+            </Button>
+            <Button
+                x:Name="AiFitButton"
+                Click="AiFit_Click"
+                ToolTipService.ToolTip="AI fit: detects the substrate (Si, glass), predicts the model and its complexities, then fits. Right-click: force a substrate, or explain the last AI fit.">
+                <!-- AI sparkle (big + small four-pointed stars) — not in the icon font, drawn as a path -->
+                <Viewbox Width="15" Height="15">
+                    <PathIcon Data="M9.5 5 C10.2 10.5 13.5 13.8 19 14.5 C13.5 15.2 10.2 18.5 9.5 24 C8.8 18.5 5.5 15.2 0 14.5 C5.5 13.8 8.8 10.5 9.5 5 Z M18.5 0 C18.85 3.15 20.35 4.65 23 5 C20.35 5.35 18.85 6.85 18.5 10 C18.15 6.85 16.65 5.35 14 5 C16.65 4.65 18.15 3.15 18.5 0 Z" />
+                </Viewbox>
+                <Button.ContextFlyout>
+                    <MenuFlyout>
+                        <MenuFlyoutItem Click="AiExplain_Click" Text="Explain last AI fit (inference vs ladder)" />
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem Click="AiSubstrate_Click" Tag="si" Text="AI fit on Si" />
+                        <MenuFlyoutItem Click="AiSubstrate_Click" Tag="glass" Text="AI fit on Glass" />
+                        <MenuFlyoutItem Click="AiSubstrate_Click" Tag="sio2" Text="AI fit on SiO2 (fused silica)" />
+                        <MenuFlyoutItem Click="AiSubstrate_Click" Tag="metal" Text="AI fit on a metal / other substrate..." />
+                        <MenuFlyoutSeparator />
+                        <!-- the AI fits every structure anyway; this takes the chosen one instead of the AI's pick -->
+                        <MenuFlyoutSubItem Text="AI fit with layer structure">
+                            <MenuFlyoutItem Click="AiStructure_Click" Tag="cauchy" Text="Cauchy (transparent film)" />
+                            <MenuFlyoutItem Click="AiStructure_Click" Tag="taucLorentz" Text="Tauc-Lorentz (absorbing film)" />
+                            <MenuFlyoutItem Click="AiStructure_Click" Tag="tco" Text="TCO (conductive oxide)" />
+                            <MenuFlyoutItem Click="AiStructure_Click" Tag="metal" Text="Metal" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem Click="AiStructure_Click" Tag="cauchyOnTL" Text="Cauchy on Tauc-Lorentz (top / bottom)" />
+                            <MenuFlyoutItem Click="AiStructure_Click" Tag="tlOnCauchy" Text="Tauc-Lorentz on Cauchy (top / bottom)" />
+                            <MenuFlyoutItem Click="AiStructure_Click" Tag="cauchyOnCauchy" Text="Cauchy on Cauchy (top / bottom)" />
+                            <MenuFlyoutItem Click="AiStructure_Click" Tag="metalOnCauchy" Text="Metal on Cauchy (top / bottom)" />
+                            <MenuFlyoutItem Click="AiStructure_Click" Tag="metalOnSiO2" Text="Metal on thermal SiO2 (top / bottom)" />
+                        </MenuFlyoutSubItem>
+                    </MenuFlyout>
+                </Button.ContextFlyout>
+            </Button>
+            <Button Click="CopyModelImage_Click" ToolTipService.ToolTip="Copy an image of the model layers (with parameter values) to the clipboard">
+                <FontIcon FontSize="15" Glyph="&#xE8C8;" />
+            </Button>
+        </StackPanel>
+
+        <!-- The model, as ONE scrolling area (Grid.Row 1 = *): the roughness slot, the layer stack with the
+             selected layer's parameters open under it, then the model options. There is NO nested scrolling. -->
+        <ScrollViewer
+            x:Name="LayerPropertiesScroll"
+            Grid.Row="1"
+            HorizontalScrollMode="Disabled"
+            VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="8">
+
+        <!-- Roughness slot (the ambient side of the stack), shown only once the model has a layer. Its switch sits
+             by the word. Off: blends into the panel - no layer. On: it looks like a layer ("Roughness", "EMA 50:50
+             with void", its thickness fit); click it to edit the roughness (its parameters open under it). Its
+             colour strip runs the full height, the open parameters too, as on the layer rows. -->
+        <Grid Visibility="{Binding HasSubstrate, Converter={StaticResource BoolToVisibilityConverter}}">
+        <StackPanel>
+        <Grid
+            Height="38"
+            Background="Transparent"
+            Loaded="LayerRow_Loaded"
+            Tapped="RoughnessSlot_Tapped">
+            <Border
+                Background="{x:Bind local:LayerLook.Slot(_vm.RoughnessEnabled, _vm.IsRoughnessSelected), Mode=OneWay}"
+                CornerRadius="4" />
+            <Grid Padding="6,3" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="6" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ToggleSwitch
+                    x:Name="RoughnessToggle"
+                    Grid.Column="1"
+                    MinWidth="0"
+                    Margin="0,0,-12,0"
+                    VerticalAlignment="Center"
+                    IsOn="{Binding RoughnessEnabled, Mode=TwoWay}"
+                    OffContent=""
+                    OnContent=""
+                    ToolTipService.ToolTip="Surface roughness: a 50/50 EMA of the top layer and void, its thickness fit" />
+                <TextBlock
+                    Grid.Column="2"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Text="Roughness"
+                    Visibility="{Binding RoughnessEnabled, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=Invert}" />
+                <StackPanel
+                    Grid.Column="2"
+                    VerticalAlignment="Center"
+                    Visibility="{Binding RoughnessEnabled, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <TextBlock
+                        FontSize="13"
+                        FontWeight="SemiBold"
+                        Text="Roughness" />
+                    <TextBlock
+                        FontSize="11"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding RoughnessRow.MaterialName, FallbackValue=''}"
+                        TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <!--  Thickness and its fit star: only while roughness is on (off, there is no layer to read)  -->
+                <Grid
+                    Grid.Column="3"
+                    VerticalAlignment="Center"
+                    ColumnSpacing="5"
+                    DataContext="{Binding RoughnessRow}"
+                    Visibility="{x:Bind _vm.RoughnessEnabled, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <!--  Fit: one star; multi-sample (MSA): a double star (faint when not fit)  -->
+                    <Grid Width="15">
+                        <Path
+                            Width="9"
+                            Height="9"
+                            HorizontalAlignment="Left"
+                            Data="M5 0 C5.35 3.15 6.85 4.65 10 5 C6.85 5.35 5.35 6.85 5 10 C4.65 6.85 3.15 5.35 0 5 C3.15 4.65 4.65 3.15 5 0 Z"
+                            Fill="{ThemeResource FsAccentBrush}"
+                            Opacity="{x:Bind local:LayerLook.Star(_vm.RoughnessRow.ThicknessFit, _vm.RoughnessRow.ThicknessIsMSA), Mode=OneWay, FallbackValue=0}"
+                            Stretch="Uniform" />
+                        <Path
+                            Width="9"
+                            Height="9"
+                            Margin="6,0,0,0"
+                            HorizontalAlignment="Left"
+                            Data="M5 0 C5.35 3.15 6.85 4.65 10 5 C6.85 5.35 5.35 6.85 5 10 C4.65 6.85 3.15 5.35 0 5 C3.15 4.65 4.65 3.15 5 0 Z"
+                            Fill="{ThemeResource FsAccentBrush}"
+                            Opacity="{x:Bind local:LayerLook.MsaStar(_vm.RoughnessRow.ThicknessFit, _vm.RoughnessRow.ThicknessIsMSA), Mode=OneWay, FallbackValue=0}"
+                            Stretch="Uniform" />
+                    </Grid>
+                    <TextBlock
+                        Grid.Column="1"
+                        VerticalAlignment="Center"
+                        ContextRequested="Thickness_ContextRequested"
+                        FontFamily="Consolas"
+                        FontSize="12"
+                        FontWeight="{x:Bind local:LayerLook.Weight(_vm.RoughnessRow.ThicknessFit), Mode=OneWay}"
+                        Foreground="{x:Bind local:LayerLook.Value(_vm.RoughnessRow.ThicknessFit), Mode=OneWay}"
+                        Tapped="ThicknessText_Tapped"
+                        Text="{Binding ThicknessDisplay, FallbackValue=''}"
+                        ToolTipService.ToolTip="Click: value, fit bounds, MSA, coupling · right-click: fit on / off · Ctrl+right-click: multi-sample (MSA) on / off · Shift+scroll to nudge" />
+                </Grid>
+            </Grid>
+        </Grid>
+        <local:LayerEditorView
+            x:Name="RoughnessEditor"
+            Margin="20,0,0,0"
+            DataContext="{x:Bind _vm.RoughnessRow, Mode=OneWay}"
+            x:Load="{x:Bind _vm.IsRoughnessSelected, Mode=OneWay}" />
+        </StackPanel>
+        <Rectangle
+            Width="6"
+            Margin="6,3,0,3"
+            HorizontalAlignment="Left"
+            Fill="{Binding RoughnessRow.ColorHex, Converter={StaticResource HexToBrushConverter}, FallbackValue=Transparent}"
+            IsHitTestVisible="False"
+            RadiusX="2"
+            RadiusY="2"
+            Visibility="{Binding RoughnessEnabled, Converter={StaticResource BoolToVisibilityConverter}}" />
+        </Grid>
+
+        <!-- Layer stack, top film first, substrate last: a plain list (selection and drag-to-reorder are the panel's
+             own, so the open parameters' controls get their clicks). Each layer has a faint shade of its own, the
+             selected one a clearly stronger shade; its parameters open in place under its row. The stack, its parameters
+             and the options below scroll together. Drag a row by its name line to move the layer (Shift+drop below
+             the substrate: to the substrate's back). -->
+        <ItemsControl x:Name="LayerList" ItemsSource="{Binding Rows}">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:LayerRowViewModel">
+                  <Grid
+                      Margin="0,1"
+                      Padding="6,3"
+                      AllowDrop="True"
+                      Background="{x:Bind local:LayerLook.Shade(ShadeIndex, IsSelected), Mode=OneWay}"
+                      ColumnSpacing="8"
+                      CornerRadius="4"
+                      DragLeave="LayerItem_DragLeave"
+                      DragOver="LayerItem_DragOver"
+                      Drop="LayerItem_Drop">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="6" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <!-- The colour strip runs the full height of the layer, its open parameters too; a graded
+                         layer's fades with the index change through the film. -->
+                    <Rectangle
+                        Width="6"
+                        Fill="{x:Bind local:LayerLook.Strip(ColorHex, GradeShades), Mode=OneWay}"
+                        RadiusX="2"
+                        RadiusY="2" />
+                    <StackPanel Grid.Column="1">
+                    <Grid
+                        Height="32"
+                        Background="Transparent"
+                        CanDrag="True"
+                        ColumnSpacing="8"
+                        ContextRequested="Layer_ContextRequested"
+                        DragStarting="LayerRow_DragStarting"
+                        DropCompleted="LayerRow_DropCompleted"
+                        Loaded="LayerRow_Loaded"
+                        Tapped="LayerRow_Tapped"
+                        ToolTipService.ToolTip="Click to open its parameters · double-click the name to rename · drag to move · right-click for layer options">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <!-- Name: double-click (or the layer menu's Rename layer) to rename it in place
+                             (Enter/click away commits, Esc cancels). -->
+                        <Grid VerticalAlignment="Center">
+                            <StackPanel x:Name="LayerLabel">
+                                <TextBlock
+                                    DoubleTapped="LayerName_DoubleTapped"
+                                    FontSize="13"
+                                    FontWeight="SemiBold"
+                                    Loaded="LayerName_Loaded"
+                                    Text="{x:Bind Name, Mode=OneWay}"
+                                    TextTrimming="CharacterEllipsis" />
+                                <TextBlock
+                                    FontSize="11"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="{x:Bind MaterialName}"
+                                    TextTrimming="CharacterEllipsis"
+                                    Visibility="{x:Bind ShowMaterialName, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                <!-- FS-1 model placeholder: its layer file was not found; choosing a material clears it. -->
+                                <TextBlock
+                                    FontSize="11"
+                                    Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                    Text="{x:Bind MissingMaterialText}"
+                                    TextTrimming="CharacterEllipsis"
+                                    ToolTipService.ToolTip="Select this layer and use Replace Selected Material to give it a material."
+                                    Visibility="{x:Bind IsMissingMaterial, Converter={StaticResource BoolToVisibilityConverter}}" />
+                            </StackPanel>
+                            <TextBox
+                                x:Name="LayerNameBox"
+                                MinHeight="0"
+                                Padding="6,3"
+                                VerticalAlignment="Center"
+                                FontSize="13"
+                                KeyDown="InlineName_KeyDown"
+                                LostFocus="InlineName_LostFocus"
+                                Visibility="Collapsed" />
+                        </Grid>
+                        <!-- Thickness, as a parameter: click it for its settings (value, fit bounds, MSA, coupling),
+                             right-click to fit it (fit = the star, semibold), Shift+scroll to nudge. -->
+                        <Grid
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            ColumnSpacing="5"
+                            Visibility="{x:Bind ShowThickness, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <!--  Fit: one star; multi-sample (MSA): a double star (faint when not fit)  -->
+                            <Grid Width="15">
+                                <Path
+                                    Width="9"
+                                    Height="9"
+                                    HorizontalAlignment="Left"
+                                    Data="M5 0 C5.35 3.15 6.85 4.65 10 5 C6.85 5.35 5.35 6.85 5 10 C4.65 6.85 3.15 5.35 0 5 C3.15 4.65 4.65 3.15 5 0 Z"
+                                    Fill="{ThemeResource FsAccentBrush}"
+                                    Opacity="{x:Bind local:LayerLook.Star(ThicknessFit, ThicknessIsMSA), Mode=OneWay}"
+                                    Stretch="Uniform" />
+                                <Path
+                                    Width="9"
+                                    Height="9"
+                                    Margin="6,0,0,0"
+                                    HorizontalAlignment="Left"
+                                    Data="M5 0 C5.35 3.15 6.85 4.65 10 5 C6.85 5.35 5.35 6.85 5 10 C4.65 6.85 3.15 5.35 0 5 C3.15 4.65 4.65 3.15 5 0 Z"
+                                    Fill="{ThemeResource FsAccentBrush}"
+                                    Opacity="{x:Bind local:LayerLook.MsaStar(ThicknessFit, ThicknessIsMSA), Mode=OneWay}"
+                                    Stretch="Uniform" />
+                            </Grid>
+                            <TextBlock
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                ContextRequested="Thickness_ContextRequested"
+                                FontFamily="Consolas"
+                                FontSize="12"
+                                FontWeight="{x:Bind local:LayerLook.Weight(ThicknessFit), Mode=OneWay}"
+                                Foreground="{x:Bind local:LayerLook.Value(ThicknessFit), Mode=OneWay}"
+                                Loaded="ThicknessText_Loaded"
+                                Tapped="ThicknessText_Tapped"
+                                Text="{x:Bind ThicknessDisplay, Mode=OneWay}"
+                                ToolTipService.ToolTip="Click: value, fit bounds, MSA, coupling · right-click: fit on / off · Ctrl+right-click: multi-sample (MSA) on / off · Shift+scroll to nudge" />
+                        </Grid>
+                    </Grid>
+                    <local:LayerEditorView x:Name="RowEditor" x:Load="{x:Bind IsExpanded, Mode=OneWay}" />
+                    </StackPanel>
+                    <!-- Where a dragged layer would go: above or below this one. -->
+                    <Rectangle
+                        x:Name="DropAbove"
+                        Grid.ColumnSpan="2"
+                        Height="2"
+                        Margin="0,-4,0,0"
+                        VerticalAlignment="Top"
+                        Fill="{ThemeResource AccentFillColorDefaultBrush}"
+                        IsHitTestVisible="False"
+                        Visibility="Collapsed" />
+                    <Rectangle
+                        x:Name="DropBelow"
+                        Grid.ColumnSpan="2"
+                        Height="2"
+                        Margin="0,0,0,-4"
+                        VerticalAlignment="Bottom"
+                        Fill="{ThemeResource AccentFillColorDefaultBrush}"
+                        IsHitTestVisible="False"
+                        Visibility="Collapsed" />
+                  </Grid>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <!-- Model options: one Options menu (grouped check boxes; the flyout stays open for several
+             picks), then a compact card for each option that is ON (its values, Fit, MSA, and an × to
+             switch it off). Nothing on = nothing shown. -->
+        <StackPanel Spacing="6">
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <DropDownButton x:Name="ModelOptionsButton" Content="Options">
+                    <DropDownButton.Flyout>
+                        <Flyout Placement="BottomEdgeAlignedLeft">
+                            <StackPanel x:Name="OptionsFlyoutPanel" MinWidth="250" Spacing="0">
+                                <TextBlock
+                                    Margin="0,0,0,2"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="Depolarization" />
+                                <CheckBox
+                                    Content="LED bandwidth"
+                                    IsChecked="{Binding LedCorrection, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="Averages the model over each LED's spectral lineshape. On by default for Film Sense data; spectroscopic data has no LED lineshapes." />
+                                <CheckBox
+                                    Content="Thickness non-uniformity"
+                                    IsChecked="{Binding NonUniformityEnabled, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="Models thickness non-uniformity across the measurement spot (incoherent 9-point Gaussian average over film thickness)." />
+                                <CheckBox
+                                    Content="Angle spread"
+                                    IsChecked="{Binding AngleSpreadEnabled, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="Models the angular spread of the probe beam (incoherent 9-point Gaussian average over the angle of incidence)." />
+                                <CheckBox
+                                    Content="Backside reflection"
+                                    IsChecked="{Binding BacksideReflection, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="Adds incoherent reflections from the back surface of a transparent substrate. The substrate thickness is used for absorption attenuation." />
+                                <CheckBox
+                                    Content="Include depolarization in fit"
+                                    IsChecked="{Binding IncludeDepolarization, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="Adds depolarization as a fourth fit channel (N, C, S, depolarization). Required for the fit to constrain depolarizing effects such as thickness non-uniformity." />
+                                <TextBlock
+                                    Margin="0,10,0,2"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="Instrument corrections" />
+                                <CheckBox
+                                    Content="Angle offset"
+                                    IsChecked="{Binding AngleOffsetEnabled, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="An offset added to the measured angle(s) in the forward model (angle = measured + offset). Switching it off resets the offset to 0." />
+                                <CheckBox
+                                    Content="Delta offsets"
+                                    IsChecked="{Binding DeltaOffsetEnabled, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="Adds a wavelength-dependent offset to the model Delta (degrees) to correct a systematic retardance error (e.g. window birefringence). Two terms: δΔ(λ) = A·(500/λ) + B·(500/λ)². N is unaffected." />
+                                <TextBlock
+                                    Margin="0,10,0,2"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="Display" />
+                                <CheckBox
+                                    Content="MSA table"
+                                    IsChecked="{Binding ShowMsaTable, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="A table of every multi-sample (MSA) parameter: its value and fit in each sample. Edit a value, or click a star to fit it or not." />
+                            </StackPanel>
+                        </Flyout>
+                    </DropDownButton.Flyout>
+                </DropDownButton>
+            </Grid>
+
+            <!-- MSA table: every multi-sample parameter, per sample (built in AnalysisPanel.MsaTable.cs) -->
+            <Border Style="{StaticResource OptionCardStyle}" Visibility="{Binding ShowMsaTable, Converter={StaticResource BoolToVisibilityConverter}}">
+                <StackPanel Spacing="6">
+                    <Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Style="{StaticResource OptionCardTitleStyle}" Text="MSA parameters" />
+                            <!-- Add: any parameter that is fit now becomes multi-sample (picked from a list by layer). -->
+                            <Button
+                                Padding="6,1"
+                                VerticalAlignment="Center"
+                                Click="MsaAdd_Click"
+                                ToolTipService.ToolTip="Make a fit parameter multi-sample (MSA): its own value in each sample">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon FontSize="10" Glyph="&#xE710;" />
+                                    <TextBlock FontSize="11" Text="Add" />
+                                </StackPanel>
+                            </Button>
+                            <!-- Auto MSA: thickness per sample, then the parameters that differ between samples. -->
+                            <Button
+                                Padding="6,1"
+                                VerticalAlignment="Center"
+                                Click="MsaAuto_Click"
+                                ToolTipService.ToolTip="Auto MSA: thickness per sample, then each parameter that lowers the Fit Diff by 10 % when per sample (at least one stays shared)">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon FontSize="10" Glyph="&#xE945;" />
+                                    <TextBlock FontSize="11" Text="Auto" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                        <Button Style="{StaticResource OptionCardCloseStyle}" Click="OptionOff_Click" Tag="ShowMsaTable" />
+                    </Grid>
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto" VerticalScrollBarVisibility="Disabled">
+                        <Grid x:Name="MsaTableHost" ColumnSpacing="6" RowSpacing="2" />
+                    </ScrollViewer>
+                </StackPanel>
+            </Border>
+
+            <!-- LED bandwidth (no values) -->
+            <Border Style="{StaticResource OptionCardStyle}" Visibility="{Binding LedCorrection, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Grid>
+                    <TextBlock Style="{StaticResource OptionCardTitleStyle}" Text="LED bandwidth" />
+                    <Button Style="{StaticResource OptionCardCloseStyle}" Click="OptionOff_Click" Tag="LedCorrection" />
+                </Grid>
+            </Border>
+
+            <!-- Thickness non-uniformity -->
+            <Border Style="{StaticResource OptionCardStyle}" Visibility="{Binding NonUniformityEnabled, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <NumberBox
+                            MinWidth="150"
+                            Header="Non-uniformity (%)"
+                            LargeChange="5"
+                            Maximum="50"
+                            Minimum="0"
+                            SmallChange="0.5"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="FWHM of the Gaussian thickness distribution as a percentage of the nominal film thickness."
+                            Value="{Binding NonUniformityPercent, Mode=TwoWay}" />
+                        <CheckBox
+                            MinWidth="0"
+                            VerticalAlignment="Bottom"
+                            Content="Fit"
+                            IsChecked="{Binding NonUniformityFit, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Fit the thickness non-uniformity percentage" />
+                        <CheckBox
+                            MinWidth="0"
+                            VerticalAlignment="Bottom"
+                            Content="MSA"
+                            IsChecked="{Binding NonUniformityIsMSA, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Multi-sample: fit a separate non-uniformity per sample instead of one shared value."
+                            Visibility="{Binding ShowMsa, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                    </StackPanel>
+                    <Button Style="{StaticResource OptionCardCloseStyle}" Click="OptionOff_Click" Tag="NonUniformityEnabled" />
+                </Grid>
+            </Border>
+
+            <!-- Angle spread -->
+            <Border Style="{StaticResource OptionCardStyle}" Visibility="{Binding AngleSpreadEnabled, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <NumberBox
+                            MinWidth="150"
+                            Header="Angle spread (deg)"
+                            LargeChange="1"
+                            Maximum="10"
+                            Minimum="0"
+                            SmallChange="0.1"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="FWHM of the Gaussian angle-of-incidence distribution in degrees."
+                            Value="{Binding AngleSpreadDeg, Mode=TwoWay}" />
+                        <CheckBox
+                            MinWidth="0"
+                            VerticalAlignment="Bottom"
+                            Content="Fit"
+                            IsChecked="{Binding AngleSpreadFit, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Fit the angle spread" />
+                    </StackPanel>
+                    <Button Style="{StaticResource OptionCardCloseStyle}" Click="OptionOff_Click" Tag="AngleSpreadEnabled" />
+                </Grid>
+            </Border>
+
+            <!-- Backside reflection -->
+            <Border Style="{StaticResource OptionCardStyle}" Visibility="{Binding BacksideReflection, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Grid>
+                    <StackPanel Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <NumberBox
+                                MinWidth="150"
+                                Header="Backside collected (%)"
+                                LargeChange="10"
+                                Maximum="100"
+                                Minimum="0"
+                                SmallChange="1"
+                                SpinButtonPlacementMode="Compact"
+                                ToolTipService.ToolTip="Percentage of backside-reflected light collected by the detector (backside beams are laterally displaced and may partially miss the detection aperture)."
+                                Value="{Binding BacksidePercent, Mode=TwoWay}" />
+                            <CheckBox
+                                MinWidth="0"
+                                VerticalAlignment="Bottom"
+                                Content="Fit"
+                                IsChecked="{Binding BacksidePercentFit, Mode=TwoWay}"
+                                ToolTipService.ToolTip="Fit the backside collection percentage" />
+                        </StackPanel>
+                        <CheckBox
+                            Content="Transmission ellipsometry data"
+                            IsChecked="{Binding TransmissionEllipsometry, Mode=TwoWay}"
+                            ToolTipService.ToolTip="The ellipsometric data was measured in transmission: the model computes Psi and Delta of the beam that has passed through the sample (tp/ts, so Psi = 45° and Delta = 0 at normal incidence) instead of the reflected beam. Light reflected inside the substrate is added like the backside beams, scaled by Backside collected (%). Simulate Data and fits use it." />
+                        <InfoBar
+                            IsClosable="False"
+                            IsOpen="{Binding ShowBacksideSuppression, Mode=OneWay}"
+                            Message="{Binding BacksideSuppressionWarning, Mode=OneWay}"
+                            Severity="Warning" />
+                    </StackPanel>
+                    <Button Style="{StaticResource OptionCardCloseStyle}" Click="OptionOff_Click" Tag="BacksideReflection" />
+                </Grid>
+            </Border>
+
+            <!-- Include depolarization in fit (no values) -->
+            <Border Style="{StaticResource OptionCardStyle}" Visibility="{Binding IncludeDepolarization, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Grid>
+                    <TextBlock Style="{StaticResource OptionCardTitleStyle}" Text="Depolarization included in fit" />
+                    <Button Style="{StaticResource OptionCardCloseStyle}" Click="OptionOff_Click" Tag="IncludeDepolarization" />
+                </Grid>
+            </Border>
+
+            <!-- Angle offset (angle = measured + offset) -->
+            <Border Style="{StaticResource OptionCardStyle}" Visibility="{Binding AngleOffsetEnabled, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <NumberBox
+                            x:Name="AngleOffsetBox"
+                            MinWidth="130"
+                            Header="Angle offset (deg)"
+                            SmallChange="0.1"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="An offset added to every measured angle in the forward model (angle = measured + offset). Fit it to correct a stage/chamber angle error."
+                            Value="{Binding AngleOffset, Mode=TwoWay}" />
+                        <CheckBox
+                            MinWidth="0"
+                            VerticalAlignment="Bottom"
+                            Content="Fit"
+                            IsChecked="{Binding FitAngleOffset, Mode=TwoWay}" />
+                        <CheckBox
+                            MinWidth="0"
+                            VerticalAlignment="Bottom"
+                            Content="MSA"
+                            IsChecked="{Binding AngleOffsetIsMSA, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Multi-sample: fit a separate angle offset per sample instead of one shared value."
+                            Visibility="{Binding ShowMsa, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                    </StackPanel>
+                    <Button Style="{StaticResource OptionCardCloseStyle}" Click="OptionOff_Click" Tag="AngleOffsetEnabled" />
+                </Grid>
+            </Border>
+
+            <!-- Delta offsets -->
+            <Border Style="{StaticResource OptionCardStyle}" Visibility="{Binding DeltaOffsetEnabled, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <NumberBox
+                            MinWidth="150"
+                            Header="δΔ 1/λ (deg)"
+                            LargeChange="1"
+                            Maximum="45"
+                            Minimum="-45"
+                            SmallChange="0.1"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="Coefficient A of the 1/λ delta-offset term: δΔ contribution = A·(500/λ) degrees."
+                            Value="{Binding DeltaOffset1, Mode=TwoWay}" />
+                        <CheckBox
+                            MinWidth="0"
+                            VerticalAlignment="Bottom"
+                            Content="Fit"
+                            IsChecked="{Binding DeltaOffset1Fit, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Fit the 1/λ delta-offset coefficient" />
+                        <CheckBox
+                            MinWidth="0"
+                            VerticalAlignment="Bottom"
+                            Content="MSA"
+                            IsChecked="{Binding DeltaOffset1IsMSA, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Multi-sample: fit a separate 1/λ coefficient per sample instead of one shared value."
+                            Visibility="{Binding ShowMsa, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                        <NumberBox
+                            MinWidth="150"
+                            Header="δΔ 1/λ² (deg)"
+                            LargeChange="1"
+                            Maximum="45"
+                            Minimum="-45"
+                            SmallChange="0.1"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="Coefficient B of the 1/λ² delta-offset term: δΔ contribution = B·(500/λ)² degrees."
+                            Value="{Binding DeltaOffset2, Mode=TwoWay}" />
+                        <CheckBox
+                            MinWidth="0"
+                            VerticalAlignment="Bottom"
+                            Content="Fit"
+                            IsChecked="{Binding DeltaOffset2Fit, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Fit the 1/λ² delta-offset coefficient" />
+                        <CheckBox
+                            MinWidth="0"
+                            VerticalAlignment="Bottom"
+                            Content="MSA"
+                            IsChecked="{Binding DeltaOffset2IsMSA, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Multi-sample: fit a separate 1/λ² coefficient per sample instead of one shared value."
+                            Visibility="{Binding ShowMsa, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                    </StackPanel>
+                    <Button Style="{StaticResource OptionCardCloseStyle}" Click="OptionOff_Click" Tag="DeltaOffsetEnabled" />
+                </Grid>
+            </Border>
+
+            <!-- Angle(s) of incidence and the fit wavelengths/LEDs are set in Data Info. -->
+            <CheckBox
+                Margin="0,4,0,0"
+                Content="Enable transmission / reflection data fit"
+                IsChecked="{Binding EnableIntensityFit, Mode=TwoWay}"
+                ToolTipService.ToolTip="When on, loaded intensity data (reflectance and/or transmittance) participates in the combined fit. When off, it is shown for comparison only."
+                Visibility="{Binding HasIntensityData, Converter={StaticResource BoolToVisibilityConverter}}" />
+
+            <NumberBox
+                MinWidth="150"
+                HorizontalAlignment="Left"
+                Header="Intensity fit weight (%)"
+                LargeChange="10"
+                Minimum="0"
+                SmallChange="1"
+                SpinButtonPlacementMode="Compact"
+                ToolTipService.ToolTip="Relative weight of intensity (reflectance/transmittance) data in the combined fit. Lower this to keep the many intensity points from outweighing the few ellipsometry wavelengths."
+                Value="{Binding IntensityFitWeight, Mode=TwoWay}"
+                Visibility="{Binding ShowIntensityFitWeight, Converter={StaticResource BoolToVisibilityConverter}}" />
+        </StackPanel>
+
+          </StackPanel>
+        </ScrollViewer>
+
+        <!-- System Model mode with the System chip selected: the system-parameter editor takes the place of the
+             layer stack and its property region (a beam-splitter chip uses the normal layer editor).
+             DataContext = SystemModelViewModel (set in code). -->
+        <ScrollViewer
+            x:Name="SystemPanelHost"
+            Grid.Row="1"
+            HorizontalScrollMode="Disabled"
+            VerticalScrollBarVisibility="Auto"
+            Visibility="Collapsed">
+            <StackPanel Padding="0,0,12,0" Spacing="8">
+                <StackPanel Spacing="2">
+                    <TextBlock
+                        FontSize="14"
+                        FontWeight="SemiBold"
+                        Text="System Model (Gen4)" />
+                    <TextBlock
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding DataInfo}"
+                        TextWrapping="Wrap" />
+                </StackPanel>
+
+                <StackPanel
+                    Orientation="Horizontal"
+                    Spacing="6"
+                    Visibility="{Binding HasMeasurement, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <Button
+                        Command="{Binding FitCommand}"
+                        Content="Fit"
+                        Style="{StaticResource AccentButtonStyle}"
+                        ToolTipService.ToolTip="Fit the selected record: all included LEDs together, with each parameter's mode and Fit flags and the beam-splitter chips' layers." />
+                    <Button
+                        Command="{Binding ReplicateFs1Command}"
+                        Content="Replicate FS-1 fit"
+                        ToolTipService.ToolTip="FS-1's own procedure for the selected record: each LED on its own, in two stages from FS-1's starting values. Sets every parameter per LED." />
+                    <DropDownButton
+                        Content="Fit all records"
+                        IsEnabled="{Binding IsIdle}"
+                        ToolTipService.ToolTip="Fit every record of the file in turn; the values vs time and temperature appear on the Dynamic tab.">
+                        <DropDownButton.Flyout>
+                            <MenuFlyout Placement="Bottom">
+                                <MenuFlyoutItem Click="SystemFitAllJoint_Click" Text="Joint fit (current setup)" />
+                                <MenuFlyoutItem Click="SystemFitAllFs1_Click" Text="FS-1 fit sequence" />
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button
+                        Click="SystemExportCsv_Click"
+                        Content="Export results (CSV)..."
+                        IsEnabled="{Binding HasBatch}"
+                        ToolTipService.ToolTip="Save the Fit-all-records values (and FS-1's logged values) per record as CSV."
+                        Visibility="{Binding HasMeasurement, Converter={StaticResource BoolToVisibilityConverter}}" />
+                    <Button
+                        Command="{Binding ResetParametersCommand}"
+                        Content="Reset"
+                        ToolTipService.ToolTip="Put every system parameter back to FS-1's starting value and fit flag, per LED." />
+                </StackPanel>
+                <Grid ColumnSpacing="8" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ProgressBar
+                        VerticalAlignment="Center"
+                        IsIndeterminate="True"
+                        Visibility="{Binding IsBatchRunning, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=Invert}" />
+                    <ProgressBar
+                        VerticalAlignment="Center"
+                        Maximum="{Binding BatchTotal}"
+                        Visibility="{Binding IsBatchRunning, Converter={StaticResource BoolToVisibilityConverter}}"
+                        Value="{Binding BatchDone}" />
+                    <Button
+                        Grid.Column="1"
+                        Padding="10,2"
+                        Command="{Binding CancelCommand}"
+                        Content="Cancel"
+                        FontSize="12" />
+                </Grid>
+                <TextBlock
+                    FontSize="12"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="{Binding Status}"
+                    TextWrapping="Wrap" />
+
+                <StackPanel Spacing="2" Visibility="{Binding HasMeasurement, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <TextBlock
+                        FontSize="12"
+                        FontWeight="SemiBold"
+                        Text="{Binding FitDiffText}" />
+                    <TextBlock
+                        FontSize="11"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Per LED (×1000). Clear an LED to leave it out of fits."
+                        TextWrapping="Wrap" />
+                    <ItemsControl ItemsSource="{Binding Leds}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <VariableSizedWrapGrid ItemWidth="132" Orientation="Horizontal" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:SystemLedViewModel">
+                                <StackPanel Orientation="Horizontal" Spacing="2">
+                                    <CheckBox
+                                        MinWidth="0"
+                                        Content="{x:Bind Name}"
+                                        FontSize="12"
+                                        IsChecked="{x:Bind Included, Mode=TwoWay}" />
+                                    <TextBlock
+                                        VerticalAlignment="Center"
+                                        FontFamily="Consolas"
+                                        FontSize="11"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="{x:Bind FitDiffText, Mode=OneWay}" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <!-- System parameters: one collapsed group per element; each parameter is per LED, the same for all
+                     LEDs, or λ-dependent (c0 + c1·(500/λ) + c2·(500/λ)²). -->
+                <ItemsControl ItemsSource="{Binding Groups}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SystemParamGroupViewModel">
+                            <Expander
+                                Margin="0,0,0,4"
+                                HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch"
+                                Header="{x:Bind Name}"
+                                IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}">
+                                <ItemsControl ItemsSource="{x:Bind Rows}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:SystemParamRowViewModel">
+                                            <StackPanel Margin="0,0,0,10" Spacing="2">
+                                                <Grid ColumnSpacing="6">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock
+                                                        VerticalAlignment="Center"
+                                                        FontSize="12"
+                                                        FontWeight="SemiBold"
+                                                        Text="{x:Bind Label}"
+                                                        TextTrimming="CharacterEllipsis"
+                                                        ToolTipService.ToolTip="{x:Bind Label}" />
+                                                    <ComboBox
+                                                        Grid.Column="1"
+                                                        MinWidth="160"
+                                                        FontSize="12"
+                                                        ItemsSource="{x:Bind ModeOptions}"
+                                                        SelectedIndex="{x:Bind ModeIndex, Mode=TwoWay}"
+                                                        ToolTipService.ToolTip="Per LED: an independent value at each LED (FS-1). Same for all LEDs: one value. λ-dependent: a short series in 500/λ." />
+                                                </Grid>
+                                                <ComboBox
+                                                    MinWidth="160"
+                                                    HorizontalAlignment="Right"
+                                                    FontSize="12"
+                                                    ItemsSource="{x:Bind OrderOptions}"
+                                                    SelectedIndex="{x:Bind OrderIndex, Mode=TwoWay}"
+                                                    Visibility="{x:Bind IsSeries, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                <ItemsControl ItemsSource="{x:Bind Values}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:SystemValueViewModel">
+                                                            <Grid Margin="0,1" ColumnSpacing="6">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="96" />
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock
+                                                                    VerticalAlignment="Center"
+                                                                    FontSize="12"
+                                                                    Text="{x:Bind Name}" />
+                                                                <NumberBox
+                                                                    Grid.Column="1"
+                                                                    KeyDown="StepNumberBox_KeyDown"
+                                                                    Loaded="StepNumberBox_Loaded"
+                                                                    SmallChange="{x:Bind SmallStep}"
+                                                                    ToolTipService.ToolTip="Shift+scroll or Shift+arrow to nudge (Shift = standard step, Shift+Ctrl = 10x finer, Shift+Alt = 10x coarser)."
+                                                                    Value="{x:Bind Value, Mode=TwoWay}" />
+                                                                <CheckBox
+                                                                    Grid.Column="2"
+                                                                    MinWidth="0"
+                                                                    VerticalAlignment="Center"
+                                                                    Content="F"
+                                                                    IsChecked="{x:Bind Fit, Mode=TwoWay}" />
+                                                                <Button
+                                                                    Grid.Column="3"
+                                                                    Width="30"
+                                                                    Height="30"
+                                                                    Padding="0"
+                                                                    VerticalAlignment="Center"
+                                                                    Background="Transparent"
+                                                                    BorderThickness="0"
+                                                                    Click="SystemValueEdit_Click"
+                                                                    ToolTipService.ToolTip="Edit fit bounds (Min = Max = 0: unbounded, as on the instrument)">
+                                                                    <FontIcon FontSize="14" Glyph="&#xE713;" />
+                                                                </Button>
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Expander>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- FS-1's logged results for the selected record next to FS Studio's current values. -->
+                <Expander
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Compare with FS-1 (selected record)"
+                    IsExpanded="{Binding CompareExpanded, Mode=TwoWay}"
+                    Visibility="{Binding HasMeasurement, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <StackPanel Spacing="4">
+                        <ComboBox
+                            MinWidth="220"
+                            FontSize="12"
+                            ItemsSource="{Binding ComparisonQuantities}"
+                            SelectedIndex="{Binding ComparisonIndex, Mode=TwoWay}" />
+                        <Grid ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="64" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock FontSize="11" FontWeight="SemiBold" Text="LED" />
+                            <TextBlock Grid.Column="1" HorizontalAlignment="Right" FontSize="11" FontWeight="SemiBold" Text="FS-1" />
+                            <TextBlock Grid.Column="2" HorizontalAlignment="Right" FontSize="11" FontWeight="SemiBold" Text="FS Studio" />
+                            <TextBlock Grid.Column="3" HorizontalAlignment="Right" FontSize="11" FontWeight="SemiBold" Text="Difference" />
+                        </Grid>
+                        <ItemsControl ItemsSource="{Binding Comparison}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:SystemCompareRowViewModel">
+                                    <Grid ColumnSpacing="6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="64" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock FontSize="12" Text="{x:Bind Led}" />
+                                        <TextBlock Grid.Column="1" HorizontalAlignment="Right" FontFamily="Consolas" FontSize="12" Text="{x:Bind Fs1}" />
+                                        <TextBlock Grid.Column="2" HorizontalAlignment="Right" FontFamily="Consolas" FontSize="12" Text="{x:Bind Studio}" />
+                                        <TextBlock Grid.Column="3" HorizontalAlignment="Right" FontFamily="Consolas" FontSize="12" Text="{x:Bind Difference}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Expander>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Fit status: pinned footer, always visible without scrolling -->
+        <StackPanel
+            Grid.Row="2"
+            Padding="0,6,0,0"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+            BorderThickness="0,1,0,0"
+            Spacing="4">
+            <Grid ColumnSpacing="8" Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ProgressBar VerticalAlignment="Center" IsIndeterminate="True" />
+                <Button
+                    Grid.Column="1"
+                    Padding="10,2"
+                    Command="{Binding CancelCommand}"
+                    Content="Cancel"
+                    FontSize="12"
+                    ToolTipService.ToolTip="Stop the running operation (results so far are kept)"
+                    Visibility="{Binding IsCancellable, Converter={StaticResource BoolToVisibilityConverter}}" />
+            </Grid>
+            <TextBlock
+                x:Name="FitStatusText"
+                FontSize="12"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                MaxLines="2"
+                Text="{Binding FitStatus}"
+                TextTrimming="CharacterEllipsis"
+                TextWrapping="Wrap" />
+        </StackPanel>
+    </Grid>
+</UserControl>

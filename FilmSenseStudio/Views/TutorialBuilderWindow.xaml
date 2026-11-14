@@ -1,0 +1,237 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Window
+    x:Class="FilmSenseStudio.Views.TutorialBuilderWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Title="Tutorial Builder"
+    mc:Ignorable="d">
+    <Window.SystemBackdrop>
+        <MicaBackdrop />
+    </Window.SystemBackdrop>
+
+    <Grid Padding="14" ColumnSpacing="14" RowSpacing="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="300" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Toolbar -->
+        <StackPanel
+            Grid.Row="0"
+            Grid.ColumnSpan="2"
+            Orientation="Horizontal"
+            Spacing="8">
+            <ComboBox
+                x:Name="TutorialPicker"
+                MinWidth="260"
+                VerticalAlignment="Center"
+                SelectionChanged="TutorialPicker_SelectionChanged" />
+            <Button x:Name="SaveButton" Click="Save_Click" Content="Save" Style="{StaticResource AccentButtonStyle}" />
+            <Button x:Name="RunButton" Click="Run_Click" Content="Run" />
+            <Button x:Name="RunFromStepButton" Click="RunFromStep_Click" Content="Run from selected step" />
+            <ToggleButton
+                x:Name="PreviewToggle"
+                Click="PreviewToggle_Click"
+                Content="Preview step"
+                ToolTipService.ToolTip="Show this step's card, arrow and highlight live in the main window. Drag the card (or the arrow's grip) there to save its position." />
+            <Button x:Name="DeleteTutorialButton" Click="DeleteTutorial_Click" Content="Delete tutorial" />
+            <TextBlock
+                x:Name="StatusText"
+                VerticalAlignment="Center"
+                FontSize="12"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+
+        <!-- Tutorial metadata -->
+        <StackPanel
+            Grid.Row="1"
+            Grid.ColumnSpan="2"
+            Orientation="Horizontal"
+            Spacing="8">
+            <TextBox
+                x:Name="TutorialIdBox"
+                MinWidth="160"
+                Header="Tutorial id"
+                PlaceholderText="my-tutorial" />
+            <TextBox
+                x:Name="TutorialTitleBox"
+                MinWidth="220"
+                Header="Title" />
+            <TextBox
+                x:Name="TutorialDescBox"
+                MinWidth="320"
+                Header="Description" />
+            <CheckBox
+                x:Name="UsesSampleCheck"
+                Margin="0,26,0,0"
+                Content="Uses the SiNx sample file"
+                ToolTipService.ToolTip="Stages the built-in SiNx-on-Si example so 'Open FS Data' steps have a file to open." />
+        </StackPanel>
+
+        <!-- Step list -->
+        <Grid Grid.Row="2" Grid.Column="0" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <ListView
+                x:Name="StepsList"
+                Grid.Row="0"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="6"
+                SelectionChanged="StepsList_SelectionChanged">
+                <ListView.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding Display, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+            <StackPanel
+                Grid.Row="1"
+                Orientation="Horizontal"
+                Spacing="6">
+                <Button Click="AddStep_Click" Content="Add" />
+                <Button Click="DuplicateStep_Click" Content="Duplicate" />
+                <Button Click="DeleteStep_Click" Content="Delete" />
+                <Button Click="MoveStepUp_Click" Content="&#x25B2;" ToolTipService.ToolTip="Move up" />
+                <Button Click="MoveStepDown_Click" Content="&#x25BC;" ToolTipService.ToolTip="Move down" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Step editor -->
+        <ScrollViewer Grid.Row="2" Grid.Column="1">
+            <StackPanel x:Name="StepForm" Spacing="10">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBox
+                        x:Name="StepIdBox"
+                        MinWidth="150"
+                        Header="Step id" />
+                    <TextBox
+                        x:Name="StepTitleBox"
+                        MinWidth="280"
+                        Header="Card title" />
+                </StackPanel>
+
+                <TextBox
+                    x:Name="StepBodyBox"
+                    MinHeight="70"
+                    AcceptsReturn="True"
+                    Header="Card text (shown on screen)"
+                    TextWrapping="Wrap" />
+
+                <TextBox
+                    x:Name="StepScriptBox"
+                    MinHeight="110"
+                    AcceptsReturn="True"
+                    Header="Teaching script — the ONLY content the AI narrator may teach from"
+                    PlaceholderText="Everything the narrator is allowed to say for this step. Leave empty to fall back to the narration line / card text."
+                    TextWrapping="Wrap" />
+
+                <TextBox
+                    x:Name="StepNarrationBox"
+                    MinHeight="60"
+                    AcceptsReturn="True"
+                    Header="Narration (spoken when live AI narration is off; plain speakable words)"
+                    PlaceholderText="Leave empty to speak the title + card text."
+                    TextWrapping="Wrap" />
+
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <ComboBox
+                        x:Name="TargetCombo"
+                        MinWidth="280"
+                        Header="Target (arrow + highlight)"
+                        IsEditable="True" />
+                    <Button
+                        x:Name="PickTargetButton"
+                        Margin="0,26,0,0"
+                        Click="PickTarget_Click"
+                        Content="Pick on screen…" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock
+                        x:Name="LayoutInfoText"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Card: auto · Arrow: auto" />
+                    <Button Click="ClearCardPos_Click" Content="Reset card position" />
+                    <Button Click="ClearAnchor_Click" Content="Reset arrow anchor" />
+                    <Button Click="ClearHighlight_Click" Content="Reset highlight box" />
+                    <Button
+                        Click="MakeBoxGlobal_Click"
+                        Content="Box &#x2192; all tutorials"
+                        ToolTipService.ToolTip="Save this step's dragged highlight box as the standard box for this ELEMENT in every tutorial (the step then inherits it)." />
+                    <Button
+                        Click="ClearGlobalBox_Click"
+                        Content="Clear element box"
+                        ToolTipService.ToolTip="Remove the global highlight box saved for this element." />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <ComboBox
+                        x:Name="CompletionCombo"
+                        MinWidth="230"
+                        Header="Completes when (action)" />
+                    <ComboBox
+                        x:Name="PrepareCombo"
+                        MinWidth="200"
+                        Header="Prepare (before the step)" />
+                    <ComboBox
+                        x:Name="PlacementCombo"
+                        MinWidth="180"
+                        Header="Card placement" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <ComboBox
+                        x:Name="IllustrationCombo"
+                        MinWidth="180"
+                        Header="Illustration" />
+                    <ComboBox
+                        x:Name="CauchyHighlightCombo"
+                        MinWidth="140"
+                        Header="Cauchy term" />
+                    <TextBox
+                        x:Name="FitRowLabelBox"
+                        MinWidth="120"
+                        Header="Fit-row label" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Spacing="16">
+                    <CheckBox x:Name="ConceptualCheck" Content="Conceptual (narration leads; never compressed)" />
+                    <CheckBox x:Name="ShowNextCheck" Content="Show Next button" />
+                    <CheckBox x:Name="AllowSkipCheck" Content="Allow skip" />
+                    <CheckBox x:Name="FitDiffCheck" Content="Show Fit Diff before/after" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <NumberBox
+                        x:Name="AutoAdvanceBox"
+                        MinWidth="170"
+                        Header="Auto-advance (s, 0 = off)"
+                        Minimum="0"
+                        SpinButtonPlacementMode="Compact" />
+                    <NumberBox
+                        x:Name="HighlightDelayBox"
+                        MinWidth="180"
+                        Header="Highlight delay (s, 0 = none)"
+                        Minimum="0"
+                        SpinButtonPlacementMode="Compact" />
+                    <TextBox
+                        x:Name="StruggleTipBox"
+                        MinWidth="280"
+                        Header="Struggle tip (shown if the user stalls)" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Window>

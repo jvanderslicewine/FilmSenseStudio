@@ -1,0 +1,322 @@
+{
+ "substrate": "si",
+ "architecture": "experts_v2_physics + router (router_prob)",
+ "router_classes": [
+  "cauchy",
+  "taucLorentz",
+  "metal",
+  "tco",
+  "multiOsc1",
+  "multiOsc2"
+ ],
+ "recipe_version": 1,
+ "checkpoint_epochs": {
+  "cauchy": 27,
+  "taucLorentz": 53,
+  "metal": 44,
+  "tco": 58
+ },
+ "input": "float32 (B,8,4): N,C,S at the FS-8 LEDs (ascending wavelength) as (raw+1)/2, then depolarization D",
+ "wavelengths_nm": [
+  368.64,
+  450.78,
+  519.63,
+  593.75,
+  656.19,
+  732.33,
+  851.09,
+  944.59
+ ],
+ "aoi_deg": 65.0,
+ "classes": [
+  "cauchy",
+  "taucLorentz",
+  "metal",
+  "tco"
+ ],
+ "topk": 5,
+ "class_levels": {
+  "cauchy": 0,
+  "taucLorentz": 1,
+  "metal": 2,
+  "tco": 2
+ },
+ "occam_step": 1.2,
+ "targets": {
+  "cauchy": [
+   {
+    "name": "A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ],
+  "taucLorentz": [
+   {
+    "name": "Einf",
+    "lo": 0.8,
+    "hi": 2.5,
+    "dist": "uniform"
+   },
+   {
+    "name": "Eg",
+    "lo": 0.8,
+    "hi": 3.3,
+    "dist": "uniform"
+   },
+   {
+    "name": "dEn",
+    "lo": 0.3,
+    "hi": 7.0,
+    "dist": "log"
+   },
+   {
+    "name": "Br",
+    "lo": 0.4,
+    "hi": 6.0,
+    "dist": "log"
+   },
+   {
+    "name": "Amp",
+    "lo": 10.0,
+    "hi": 300.0,
+    "dist": "log"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ],
+  "metal": [
+   {
+    "name": "L2_on",
+    "lo": 0.0,
+    "hi": 1.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "Einf",
+    "lo": 1.0,
+    "hi": 5.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "Ep",
+    "lo": 4.0,
+    "hi": 16.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "Drude_Br",
+    "lo": 0.02,
+    "hi": 6.0,
+    "dist": "log"
+   },
+   {
+    "name": "L_Amp",
+    "lo": 0.5,
+    "hi": 30.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "L_En",
+    "lo": 1.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "L_Br",
+    "lo": 0.3,
+    "hi": 4.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "L2_Amp",
+    "lo": 0.5,
+    "hi": 30.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "L2_En",
+    "lo": 1.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "L2_Br",
+    "lo": 0.3,
+    "hi": 4.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ],
+  "tco": [
+   {
+    "name": "Einf",
+    "lo": 2.5,
+    "hi": 4.5,
+    "dist": "uniform"
+   },
+   {
+    "name": "Ep",
+    "lo": 0.5,
+    "hi": 3.5,
+    "dist": "uniform"
+   },
+   {
+    "name": "Drude_Br",
+    "lo": 0.03,
+    "hi": 0.5,
+    "dist": "log"
+   },
+   {
+    "name": "TL_Eg",
+    "lo": 3.0,
+    "hi": 4.3,
+    "dist": "uniform"
+   },
+   {
+    "name": "TL_dEn",
+    "lo": 0.3,
+    "hi": 4.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "TL_Br",
+    "lo": 0.5,
+    "hi": 4.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "TL_Amp",
+    "lo": 10.0,
+    "hi": 150.0,
+    "dist": "log"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ]
+ },
+ "labels": {
+  "cauchy": [
+   "A",
+   "B"
+  ],
+  "taucLorentz": [
+   "Einf",
+   "Eg",
+   "dEn",
+   "Br",
+   "Amp"
+  ],
+  "metal": [
+   "L2_on",
+   "Einf",
+   "Ep",
+   "Drude_Br",
+   "L_Amp",
+   "L_En",
+   "L_Br",
+   "L2_Amp",
+   "L2_En",
+   "L2_Br"
+  ],
+  "tco": [
+   "Einf",
+   "Ep",
+   "Drude_Br",
+   "TL_Eg",
+   "TL_dEn",
+   "TL_Br",
+   "TL_Amp"
+  ]
+ },
+ "complexities": [
+  "roughnessNm",
+  "gradingPct",
+  "nonUniformityPct"
+ ],
+ "fixed_complexities": {
+  "nativeOxideNm": 2.0
+ },
+ "complexity_floor": {
+  "roughnessNm": 0.5,
+  "gradingPct": 0.5,
+  "nonUniformityPct": 0.5
+ },
+ "derived": {
+  "En": "Eg + dEn",
+  "TL_En": "TL_Eg + TL_dEn"
+ }
+}

@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="FilmSenseStudio.Views.Dialogs.ReportDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Title="Analysis Report"
+    CloseButtonText="Close"
+    DefaultButton="Primary"
+    PrimaryButtonText="Save..."
+    SecondaryButtonText="Open in browser"
+    mc:Ignorable="d">
+
+    <Grid x:Name="Root" ColumnSpacing="16">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="320" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <ScrollViewer Padding="0,0,14,0" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="12">
+                <TextBlock
+                    x:Name="KindText"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    TextWrapping="Wrap" />
+
+                <TextBox
+                    x:Name="TitleBox"
+                    Header="Title"
+                    TextChanged="Option_TextChanged" />
+
+                <ComboBox
+                    x:Name="RawBox"
+                    HorizontalAlignment="Stretch"
+                    Header="Raw data"
+                    SelectionChanged="Option_SelectionChanged">
+                    <ComboBoxItem Content="Psi" />
+                    <ComboBoxItem Content="Delta" />
+                    <ComboBoxItem Content="Psi &amp; Delta" />
+                </ComboBox>
+
+                <ComboBox
+                    x:Name="MapWlBox"
+                    HorizontalAlignment="Stretch"
+                    Header="Raw-data map wavelength"
+                    SelectionChanged="Option_SelectionChanged"
+                    Visibility="Collapsed" />
+
+                <ComboBox
+                    x:Name="PointBox"
+                    HorizontalAlignment="Stretch"
+                    Header="Reported point (fit details and error bars)"
+                    SelectionChanged="Option_SelectionChanged"
+                    Visibility="Collapsed" />
+
+                <Expander
+                    x:Name="QuantityExpander"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Results across the map"
+                    IsExpanded="True"
+                    Visibility="Collapsed">
+                    <StackPanel x:Name="QuantityPanel" Spacing="2" />
+                </Expander>
+
+                <Expander
+                    x:Name="TimeWlExpander"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Wavelengths vs time"
+                    Visibility="Collapsed">
+                    <StackPanel Spacing="4">
+                        <TextBlock
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="Up to 8 wavelengths are plotted."
+                            TextWrapping="Wrap" />
+                        <ListView
+                            x:Name="TimeWlList"
+                            MaxHeight="220"
+                            SelectionChanged="Option_SelectionChanged"
+                            SelectionMode="Multiple" />
+                    </StackPanel>
+                </Expander>
+
+                <Expander
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Sections">
+                    <StackPanel Spacing="2">
+                        <CheckBox x:Name="ModelCheck" Click="Option_Click" Content="Model" IsChecked="True" />
+                        <CheckBox x:Name="ParamsCheck" Click="Option_Click" Content="Fit results" IsChecked="True" />
+                        <CheckBox x:Name="SpectrumCheck" Click="Option_Click" Content="Measured data and model fit" IsChecked="True" />
+                        <CheckBox x:Name="OpticalCheck" Click="Option_Click" Content="Optical constants" IsChecked="True" />
+                        <CheckBox
+                            x:Name="OverviewCheck"
+                            Click="Option_Click"
+                            Content="Raw-data map"
+                            IsChecked="True"
+                            Visibility="Collapsed" />
+                        <CheckBox
+                            x:Name="MsaCheck"
+                            Click="Option_Click"
+                            Content="Earlier multi-sample analysis"
+                            IsChecked="True"
+                            ToolTipService.ToolTip="When fixed parameters (typically optical constants) hold values found by an earlier multi-sample analysis, the report marks them and describes that analysis." />
+                    </StackPanel>
+                </Expander>
+
+                <Expander
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Optical constants">
+                    <StackPanel x:Name="LayerPanel" Spacing="2" />
+                </Expander>
+
+                <Expander
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Notes">
+                    <TextBox
+                        x:Name="NotesBox"
+                        Height="90"
+                        AcceptsReturn="True"
+                        PlaceholderText="Shown under the report header"
+                        TextChanged="Option_TextChanged"
+                        TextWrapping="Wrap" />
+                </Expander>
+
+                <StackPanel Spacing="2">
+                    <TextBlock Margin="0,4,0,2" Text="Save as" />
+                    <CheckBox x:Name="PdfCheck" Content="PDF" IsChecked="True" />
+                    <CheckBox x:Name="HtmlCheck" Content="HTML (one self-contained file)" />
+                    <CheckBox
+                        x:Name="TxtCheck"
+                        Content="Per-point results (.txt, tab-separated)"
+                        ToolTipService.ToolTip="Every point's results (fitted parameters, additional parameters, Fit Diff) in a text file next to the report"
+                        Visibility="Collapsed" />
+                    <ComboBox
+                        x:Name="PageBox"
+                        Margin="0,6,0,0"
+                        HorizontalAlignment="Stretch"
+                        Header="Page size"
+                        SelectionChanged="Option_SelectionChanged">
+                        <ComboBoxItem Content="Letter" />
+                        <ComboBoxItem Content="A4" />
+                    </ComboBox>
+                    <TextBlock
+                        x:Name="SaveStatusText"
+                        Margin="0,6,0,0"
+                        FontSize="12"
+                        IsTextSelectionEnabled="True"
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Grid Grid.Column="1">
+            <Border
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="4">
+                <WebView2 x:Name="Preview" />
+            </Border>
+            <StackPanel
+                x:Name="BusyPanel"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Spacing="10">
+                <ProgressRing x:Name="BusyRing" IsActive="True" />
+                <TextBlock
+                    x:Name="StatusText"
+                    MaxWidth="420"
+                    HorizontalAlignment="Center"
+                    TextAlignment="Center"
+                    TextWrapping="Wrap" />
+            </StackPanel>
+            <!--  Off-screen host for laying out the report's plots (rendered to SVG, never shown).  -->
+            <Canvas
+                x:Name="RenderHost"
+                Width="0"
+                Height="0"
+                IsHitTestVisible="False"
+                Opacity="0" />
+        </Grid>
+    </Grid>
+</ContentDialog>

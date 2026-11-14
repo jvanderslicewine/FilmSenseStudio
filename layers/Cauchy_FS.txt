@@ -1,0 +1,24 @@
+{
+  "$type": "FilmSenseStudio.Model.CauchyFsModel, FilmSenseStudio",
+  "Params": {
+    "$type": "FilmSenseStudio.Model.CauchyFsParameters, FilmSenseStudio",
+    "N633": {
+      "$type": "FilmSenseStudio.Model.Parameter, FilmSenseStudio",
+      "Name": "n633", "Unit": "", "Value": 1.46, "Min": 0.5, "Max": 5.0, "Increment": 0.5, "Fit": false, "IsMSA": false
+    },
+    "Nslope": {
+      "$type": "FilmSenseStudio.Model.Parameter, FilmSenseStudio",
+      "Name": "nSlope", "Unit": "", "Value": 0.005, "Min": -1.0, "Max": 1.0, "Increment": 1.0, "Fit": false, "IsMSA": false
+    },
+    "K633": {
+      "$type": "FilmSenseStudio.Model.Parameter, FilmSenseStudio",
+      "Name": "k633", "Unit": "", "Value": 0.0, "Min": 0.0, "Max": 10.0, "Increment": 1.0, "Fit": false, "IsMSA": false
+    },
+    "Kslope": {
+      "$type": "FilmSenseStudio.Model.Parameter, FilmSenseStudio",
+      "Name": "kSlope", "Unit": "", "Value": 2.0, "Min": 0.0, "Max": 100.0, "Increment": 1.0, "Fit": false, "IsMSA": false
+    }
+  },
+  "MaterialType": 3,
+  "HasEditableParameters": true
+}

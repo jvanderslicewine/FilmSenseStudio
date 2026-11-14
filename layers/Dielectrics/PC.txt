@@ -1,0 +1,3 @@
+Film_Sense_Layer SELLMEIER
+Polycarbonate (PC), N. Sultanova, S. Kasarova and I. Nikolov, Acta Physica Polonica A 116, 585-587 (2009)
+1.418200	0.021304	0.000000	0.000000	0.000000	0.000000

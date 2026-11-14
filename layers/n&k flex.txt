@@ -1,0 +1,4 @@
+Film_Sense_Layer N&K_FLEX
+n&k flex layer
+1.5	1.5	1.5	1.5
+0	0	0	0

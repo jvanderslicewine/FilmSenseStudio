@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.StatisticsPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <!--  Single overlay cell: the content stack + a copy button floated over its bottom-right corner.  -->
+    <Grid>
+        <Grid Padding="12" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!--  Selectors: parameter (channel / hardware / model param) + wavelength + statistic.
+                  Reflows to a vertical stack (each box full width) on a narrow panel via
+                  SelectorsGrid_SizeChanged, so the Parameter box and its header are never clipped.  -->
+            <Grid
+                x:Name="SelectorsGrid"
+                Grid.Row="0"
+                ColumnSpacing="8"
+                SizeChanged="SelectorsGrid_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ComboBox
+                    x:Name="ParameterBox"
+                    Grid.Column="0"
+                    HorizontalAlignment="Stretch"
+                    Header="Parameter"
+                    PlaceholderText="No data"
+                    SelectionChanged="OnParameterChanged" />
+                <ComboBox
+                    x:Name="WavelengthBox"
+                    Grid.Column="1"
+                    MinWidth="92"
+                    Header="Wavelength"
+                    SelectionChanged="OnWavelengthChanged" />
+                <ComboBox
+                    x:Name="StatisticBox"
+                    Grid.Column="2"
+                    Width="104"
+                    Header="Statistic"
+                    SelectionChanged="OnStatisticChanged" />
+            </Grid>
+
+            <!--  Headline value of the selected statistic  -->
+            <StackPanel Grid.Row="1" Spacing="2">
+                <TextBlock
+                    x:Name="ValueCaption"
+                    FontSize="11"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="Last" />
+                <TextBlock
+                    x:Name="ValueText"
+                    FontSize="26"
+                    FontWeight="SemiBold"
+                    Text="&#x2014;" />
+            </StackPanel>
+
+            <!--  All five stats for the selected parameter; scrolls when the tile is short.  -->
+            <ScrollViewer
+                Grid.Row="2"
+                HorizontalScrollMode="Disabled"
+                VerticalScrollBarVisibility="Auto"
+                VerticalScrollMode="Auto">
+                <!--  Bottom margin reserves clearance for the floating copy button when scrolled to the end.  -->
+                <Grid
+                    x:Name="StatsGrid"
+                    Margin="0,0,0,30"
+                    VerticalAlignment="Top"
+                    ColumnSpacing="12"
+                    RowSpacing="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock
+                        Grid.Row="0"
+                        Grid.Column="0"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Count" />
+                    <TextBlock
+                        x:Name="CountText"
+                        Grid.Row="0"
+                        Grid.Column="1"
+                        FontSize="12"
+                        Text="&#x2014;" />
+
+                    <TextBlock
+                        Grid.Row="1"
+                        Grid.Column="0"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Last" />
+                    <TextBlock
+                        x:Name="LastText"
+                        Grid.Row="1"
+                        Grid.Column="1"
+                        FontSize="12"
+                        Text="&#x2014;" />
+
+                    <TextBlock
+                        Grid.Row="2"
+                        Grid.Column="0"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Mean" />
+                    <TextBlock
+                        x:Name="MeanText"
+                        Grid.Row="2"
+                        Grid.Column="1"
+                        FontSize="12"
+                        Text="&#x2014;" />
+
+                    <TextBlock
+                        Grid.Row="3"
+                        Grid.Column="0"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Std Dev" />
+                    <TextBlock
+                        x:Name="StdDevText"
+                        Grid.Row="3"
+                        Grid.Column="1"
+                        FontSize="12"
+                        Text="&#x2014;" />
+
+                    <TextBlock
+                        Grid.Row="4"
+                        Grid.Column="0"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Min" />
+                    <TextBlock
+                        x:Name="MinText"
+                        Grid.Row="4"
+                        Grid.Column="1"
+                        FontSize="12"
+                        Text="&#x2014;" />
+
+                    <TextBlock
+                        Grid.Row="5"
+                        Grid.Column="0"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Max" />
+                    <TextBlock
+                        x:Name="MaxText"
+                        Grid.Row="5"
+                        Grid.Column="1"
+                        FontSize="12"
+                        Text="&#x2014;" />
+                </Grid>
+            </ScrollViewer>
+        </Grid>
+
+        <!--  Copy-all icon floats in the panel's bottom-right corner, anchored to the PANEL (not the
+              content row flow), so it never shifts when the Wavelength selector / headline reflow and
+              stays fully visible at any window size or zoom level.  -->
+        <Button
+            x:Name="CopyAllButton"
+            Height="26"
+            Margin="0,0,12,8"
+            Padding="6,2"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Bottom"
+            Click="OnCopyAll"
+            ToolTipService.ToolTip="Copy all statistics to the clipboard (tab-separated)">
+            <FontIcon x:Name="CopyAllIcon" FontSize="13" Glyph="&#xE8C8;" />
+        </Button>
+    </Grid>
+</UserControl>

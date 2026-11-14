@@ -1,0 +1,205 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.InstrumentApiView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:local="using:FilmSenseStudio.Views.Panels"
+    mc:Ignorable="d">
+
+    <UserControl.Resources>
+        <Style x:Key="CardStyle" TargetType="Border">
+            <Setter Property="Padding" Value="12" />
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+        </Style>
+        <Style x:Key="CardTitleStyle" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+        </Style>
+        <Style x:Key="LabelStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+        </Style>
+        <Style x:Key="ValueStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <SelectorBar x:Name="ToolTabs" SelectionChanged="ToolTabs_SelectionChanged">
+            <SelectorBarItem x:Name="StatusTab" Text="Status" />
+            <SelectorBarItem x:Name="ProcedureTab" Text="Wavelength Calibration" />
+        </SelectorBar>
+
+        <!--  The guided factory Wavelength Calibration procedure  -->
+        <local:WavelengthCalProcedureView
+            x:Name="ProcedureView"
+            Grid.Row="1"
+            Visibility="Collapsed" />
+
+    <ScrollViewer
+        x:Name="StatusPanel"
+        Grid.Row="1"
+        VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="760" HorizontalAlignment="Left" Spacing="12">
+
+            <!--  API availability  -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource CardTitleStyle}" Text="FS-API v2" />
+                    <TextBlock Style="{StaticResource ValueStyle}" Text="{Binding ApiText}" />
+                </StackPanel>
+            </Border>
+
+            <!--  Instrument state  -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <Grid>
+                        <TextBlock Style="{StaticResource CardTitleStyle}" Text="Instrument" />
+                        <Button
+                            HorizontalAlignment="Right"
+                            Command="{Binding AbortCommand}"
+                            Content="Abort"
+                            ToolTipService.ToolTip="Cancel whatever the instrument is running (measurement, dynamic or continuous run, calibration)" />
+                    </Grid>
+                    <Grid ColumnSpacing="16" RowSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="140" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Style="{StaticResource LabelStyle}" Text="Mode" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding ModeText}" />
+                        <TextBlock Grid.Row="1" Style="{StaticResource LabelStyle}" Text="Activity" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding ActivityText}" />
+                        <TextBlock Grid.Row="2" Style="{StaticResource LabelStyle}" Text="Temperature" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding TemperatureText}" />
+                        <TextBlock Grid.Row="3" Style="{StaticResource LabelStyle}" Text="Acquisition time" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding AcqTimeText}" />
+                        <TextBlock Grid.Row="4" Style="{StaticResource LabelStyle}" Text="Model" />
+                        <TextBlock Grid.Row="4" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding ModelText}" />
+                        <TextBlock Grid.Row="5" Style="{StaticResource LabelStyle}" Text="Last error" />
+                        <TextBlock Grid.Row="5" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding LastErrorText}" />
+                        <TextBlock Grid.Row="6" Style="{StaticResource LabelStyle}" Text="Hardware errors" />
+                        <TextBlock Grid.Row="6" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding HardwareErrorText}" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!--  System Calibration: the details the calibration dialog no longer shows the user
+                  (it reports only Succeeded / Failed): last run this session + current values (cmd 64).  -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Style="{StaticResource CardTitleStyle}" Text="System Calibration" />
+                    <Grid ColumnSpacing="16" RowSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="140" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Style="{StaticResource LabelStyle}" Text="Last run" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding CalOutcomeText}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="1" Style="{StaticResource LabelStyle}" Text="Instrument report" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding CalMessageText}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="2" Style="{StaticResource LabelStyle}" Text="Calibration values" />
+                        <TextBlock
+                            Grid.Row="2"
+                            Grid.Column="1"
+                            FontFamily="Consolas"
+                            Style="{StaticResource ValueStyle}"
+                            Text="{Binding CalValuesText}"
+                            TextWrapping="Wrap" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!--  Polarizer  -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="10">
+                    <TextBlock Style="{StaticResource CardTitleStyle}" Text="Polarizer" />
+                    <Grid ColumnSpacing="16" RowSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="140" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Style="{StaticResource LabelStyle}" Text="Angle" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding PolAngleText}" />
+                        <TextBlock Grid.Row="1" Style="{StaticResource LabelStyle}" Text="Position" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding PolPositionText}" />
+                        <TextBlock Grid.Row="2" Style="{StaticResource LabelStyle}" Text="Homed" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding PolHomedText}" />
+                        <TextBlock
+                            Grid.Row="3"
+                            Style="{StaticResource LabelStyle}"
+                            Text="Home flag check"
+                            ToolTipService.ToolTip="Where the home flag was seen during the last polarizer move (mean step). A measurement's ±90° swing should match the calibrated value; a large difference means steps were lost." />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding HomeCheckText}" />
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button
+                            Command="{Binding HomeCommand}"
+                            Content="Home"
+                            ToolTipService.ToolTip="Home the polarizer (ends at +45°)" />
+                        <Button
+                            Command="{Binding MoveToPresetCommand}"
+                            CommandParameter="45"
+                            Content="+45°" />
+                        <Button
+                            Command="{Binding MoveToPresetCommand}"
+                            CommandParameter="-45"
+                            Content="−45°" />
+                        <NumberBox
+                            Width="120"
+                            Margin="16,0,0,0"
+                            Maximum="360"
+                            Minimum="-360"
+                            SmallChange="1.8"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="Angle in degrees (−360 to 360)"
+                            Value="{Binding TargetAngle, Mode=TwoWay}" />
+                        <Button Command="{Binding MoveToCommand}" Content="Move to" />
+                    </StackPanel>
+                    <TextBlock
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Moves are rounded to the motor's 1.8° step. Moves are refused while the instrument is measuring or calibrating; a measurement started afterwards moves the polarizer back to +45° first."
+                        TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <TextBlock
+                FontSize="13"
+                Text="{Binding StatusText}"
+                TextWrapping="Wrap" />
+        </StackPanel>
+    </ScrollViewer>
+    </Grid>
+</UserControl>

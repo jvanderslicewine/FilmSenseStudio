@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.SignalDisplayPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:FilmSenseStudio.Controls"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <!--  The Signal Display (the Measurement panel's Signal Display flyout): each LED's live signal drawn from its
+          wavelength calibration, and the alignment monitor as in the Measurement panel (bullseye, average signal bar,
+          X/Y, angle detector). Live alignment runs while it is open (MeasurementViewModel.WantLiveSignal).
+          DataContext = the MeasurementViewModel.  -->
+    <!--  Side by side: the LEDs' signal (the wider), and the X-Y alignment target with its signal bar (the monitor
+          without its text column keeps one size, so it scales steadily), Align Sample under it (with a mapping stage:
+          its Z auto-align). Above them, in a header row of one height, a caption and the alignment values
+          (fixed-width cells, so changing digits don't move anything).  -->
+    <Grid ColumnSpacing="24" RowSpacing="8">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="3*" />
+            <ColumnDefinition Width="2*" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="40" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <TextBlock
+            VerticalAlignment="Bottom"
+            FontSize="13"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Text="Each LED's signal" />
+        <Grid Grid.Row="1">
+            <controls:LedSpectrumChart Intensities="{Binding LedIntensities}" Lineshapes="{Binding LedLineshapes}" />
+            <TextBlock
+                x:Name="NoteText"
+                Margin="12"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                FontSize="12"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                TextAlignment="Center"
+                TextWrapping="Wrap" />
+        </Grid>
+
+        <Grid Grid.Column="1" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Bottom">
+                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Align X" />
+                <TextBlock FontFamily="Consolas" FontSize="15" Text="{Binding AlignXValueText}" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" VerticalAlignment="Bottom">
+                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Align Y" />
+                <TextBlock FontFamily="Consolas" FontSize="15" Text="{Binding AlignYValueText}" />
+            </StackPanel>
+            <StackPanel
+                Grid.Column="2"
+                VerticalAlignment="Bottom"
+                Visibility="{Binding HasAngleDetector, Converter={StaticResource BoolToVisibilityConverter}}">
+                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Angle" />
+                <TextBlock FontFamily="Consolas" FontSize="15" Text="{Binding AngleValueText}" />
+            </StackPanel>
+            <StackPanel Grid.Column="3" VerticalAlignment="Bottom">
+                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Signal" />
+                <TextBlock FontFamily="Consolas" FontSize="15" Text="{Binding SignalValueText}" />
+            </StackPanel>
+        </Grid>
+        <Grid Grid.Row="1" Grid.Column="1" RowSpacing="10">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Viewbox
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Stretch="Uniform">
+                <controls:AlignmentMonitorControl ShowAlignButton="False" ShowReadouts="False" />
+            </Viewbox>
+            <StackPanel
+                Grid.Row="1"
+                DataContext="{Binding Map}"
+                Spacing="4"
+                Visibility="{Binding HasStage, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Button
+                    MinHeight="40"
+                    HorizontalAlignment="Stretch"
+                    Command="{Binding AlignZCommand}"
+                    Style="{StaticResource AccentButtonStyle}"
+                    ToolTipService.ToolTip="Align the sample: the stage's Z auto-align (from the load position it goes to the center first)">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon FontSize="16" Glyph="&#xE81D;" />
+                        <TextBlock FontSize="15" Text="Align Sample" />
+                    </StackPanel>
+                </Button>
+                <TextBlock
+                    FontSize="12"
+                    Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                    Text="{Binding Status}"
+                    TextAlignment="Center"
+                    TextWrapping="Wrap"
+                    Visibility="{Binding Status, Converter={StaticResource StringToVisibilityConverter}}" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</UserControl>

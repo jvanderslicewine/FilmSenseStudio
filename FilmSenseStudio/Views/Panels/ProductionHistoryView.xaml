@@ -1,0 +1,208 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.ProductionHistoryView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <!--  Factory Setup ▸ Production History: every calibration value reported for each system, checked
+          against the other systems (red = outside the production limits). Content built in code-behind.  -->
+    <Grid RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!--  Filters, count, and the folder / clear menu  -->
+        <Grid ColumnSpacing="6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <ComboBox
+                x:Name="QuantityFilter"
+                MinWidth="200"
+                FontSize="12"
+                SelectionChanged="Filter_SelectionChanged"
+                ToolTipService.ToolTip="What to show: with one system selected, All data shows each of its calibrations in full. Or one quantity — an LED's lineshape, or a calibration value such as the straight-through Fit Diff — across every calibration, by date, with its average and σ." />
+            <ComboBox
+                x:Name="SystemFilter"
+                Grid.Column="1"
+                MinWidth="130"
+                FontSize="12"
+                SelectionChanged="Filter_SelectionChanged"
+                ToolTipService.ToolTip="System: all systems (one quantity at a time), or one unit. A name reused by a new instrument (calibrated more than 2 weeks after the previous one) is listed separately, dated." />
+            <ComboBox
+                x:Name="TypeFilter"
+                Grid.Column="2"
+                MinWidth="110"
+                FontSize="12"
+                SelectionChanged="Filter_SelectionChanged"
+                ToolTipService.ToolTip="Instrument type the unit was calibrated as (FS-8 or FS-4)." />
+            <ComboBox
+                x:Name="PinholeFilter"
+                Grid.Column="3"
+                MinWidth="120"
+                FontSize="12"
+                SelectionChanged="Filter_SelectionChanged"
+                ToolTipService.ToolTip="Source pinhole the unit was calibrated with (e.g. a unit later fitted with the 200 µm pinhole keeps its earlier 500 µm calibrations)." />
+            <TextBlock
+                x:Name="CountText"
+                Grid.Column="4"
+                VerticalAlignment="Center"
+                FontSize="12"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                TextTrimming="CharacterEllipsis" />
+            <Button
+                Grid.Column="5"
+                Padding="8,4"
+                ToolTipService.ToolTip="Production history: its folder, clear">
+                <FontIcon FontSize="14" Glyph="&#xE700;" />
+                <Button.Flyout>
+                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                        <MenuFlyoutItem
+                            x:Name="ArchivePathItem"
+                            IsEnabled="False"
+                            Text="Folder:" />
+                        <MenuFlyoutItem Click="OpenArchive_Click" Text="Open folder">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE838;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutItem
+                            Click="ChangeArchive_Click"
+                            Text="Change folder…"
+                            ToolTipService.ToolTip="The Wavelength Cal folder holds every calibration's run files (one subfolder per unit) and the production history (ProductionHistory.json). Choosing another folder switches to the history in that folder.">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE8DA;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem
+                            Click="ClearHistory_Click"
+                            Text="Clear all…"
+                            ToolTipService.ToolTip="Clear the entire production history (requires the factory password). Copy ProductionHistory.json first if you want a backup.">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE74D;" />
+                            </MenuFlyoutItem.Icon>
+                        </MenuFlyoutItem>
+                    </MenuFlyout>
+                </Button.Flyout>
+            </Button>
+        </Grid>
+
+        <!--  Alarm settings: one set for every production alarm. An edit lasts until restart; Save makes it the default.  -->
+        <Expander
+            Grid.Row="1"
+            HorizontalAlignment="Stretch"
+            HorizontalContentAlignment="Stretch"
+            Header="Alarm settings"
+            IsExpanded="False">
+            <StackPanel Spacing="10">
+                <Grid ColumnSpacing="24" RowSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="6">
+                        <TextBlock FontWeight="SemiBold" Text="Production check (vs the other systems)" />
+                        <NumberBox
+                            Width="220"
+                            HorizontalAlignment="Left"
+                            Header="Fit Diff tolerance (σ)"
+                            Minimum="0.5"
+                            SmallChange="0.5"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="A Fit Diff above the production average + this many σ is flagged (only a worse fit counts). Default 2 — tighter than the other values."
+                            Value="{Binding FitDiffToleranceSigma, Mode=TwoWay}" />
+                        <NumberBox
+                            Width="220"
+                            HorizontalAlignment="Left"
+                            Header="Parameter tolerance (σ)"
+                            Minimum="0.5"
+                            SmallChange="0.5"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="Any other value (LED lineshape parameters, calibration values) more than this many σ from the production average is flagged. Default 3."
+                            Value="{Binding ParamToleranceSigma, Mode=TwoWay}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="6">
+                        <TextBlock FontWeight="SemiBold" Text="Wavelength Calibration limits (Fit Diff ×1000)" />
+                        <NumberBox
+                            Width="220"
+                            HorizontalAlignment="Left"
+                            Header="Straight-through calibration"
+                            Minimum="0.001"
+                            SmallChange="0.05"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="The straight-through calibration's Fit Diff must be at or below this (×1000; default 0.4 = 0.0004)."
+                            Value="{Binding StraightThroughLimit, Mode=TwoWay}" />
+                        <NumberBox
+                            Width="220"
+                            HorizontalAlignment="Left"
+                            Header="System Calibration (first)"
+                            Minimum="0.001"
+                            SmallChange="0.05"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="The first System Calibration's Sys. Cal. Fit Diff must be at or below this (×1000; default 0.7 = 0.0007)."
+                            Value="{Binding SystemCalLimit, Mode=TwoWay}" />
+                        <NumberBox
+                            Width="220"
+                            HorizontalAlignment="Left"
+                            Header="Wavelength-cal fit (lineshape fit)"
+                            Minimum="0.001"
+                            SmallChange="0.1"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="The thermal-oxide pads' Fit Diff after fitting the LED lineshapes must be at or below this (×1000; default 4.0 = 0.004)."
+                            Value="{Binding WvlFitLimit, Mode=TwoWay}" />
+                        <NumberBox
+                            Width="220"
+                            HorizontalAlignment="Left"
+                            Header="System Calibration (final)"
+                            Minimum="0.001"
+                            SmallChange="0.05"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="The final System Calibration's Sys. Cal. Fit Diff must be at or below this (×1000; default 0.7 = 0.0007)."
+                            Value="{Binding FinalCalLimit, Mode=TwoWay}" />
+                    </StackPanel>
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Button
+                        Padding="12,3"
+                        Command="{Binding SaveAlarmsCommand}"
+                        Content="Save"
+                        ToolTipService.ToolTip="Make these settings the defaults. Unsaved changes apply only until the software is restarted." />
+                    <TextBlock
+                        x:Name="AlarmStatus"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Text="{Binding AlarmStatusText}"
+                        ToolTipService.ToolTip="{Binding AlarmStatusTip}" />
+                </StackPanel>
+            </StackPanel>
+        </Expander>
+
+        <TextBlock
+            Grid.Row="2"
+            FontSize="12"
+            Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+            Text="{Binding StatusText}"
+            TextWrapping="Wrap"
+            Visibility="{Binding StatusText, Converter={StaticResource StringToVisibilityConverter}}" />
+
+        <ScrollViewer
+            Grid.Row="3"
+            HorizontalScrollBarVisibility="Auto"
+            HorizontalScrollMode="Auto"
+            VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="HistoryContent" Padding="0,0,12,12" Spacing="2" />
+        </ScrollViewer>
+    </Grid>
+</UserControl>

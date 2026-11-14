@@ -1,0 +1,79 @@
+{
+  "$type": "FilmSenseStudio.Model.CauchyModel, FilmSenseStudio",
+  "Params": {
+    "A": {
+      "Name": "A",
+      "Unit": "",
+      "Value": 1.488,
+      "Min": 0.5,
+      "Max": 5.0,
+      "Increment": 0.0,
+      "Fit": false,
+      "IsMSA": false,
+      "CoupledTo": null,
+      "CouplingExpression": null
+    },
+    "B": {
+      "Name": "B",
+      "Unit": "",
+      "Value": 0.0044,
+      "Min": 0.0,
+      "Max": 0.05,
+      "Increment": 0.0,
+      "Fit": false,
+      "IsMSA": false,
+      "CoupledTo": null,
+      "CouplingExpression": null
+    },
+    "C": {
+      "Name": "C",
+      "Unit": "",
+      "Value": 0.0,
+      "Min": 0.0,
+      "Max": 0.05,
+      "Increment": 0.0,
+      "Fit": false,
+      "IsMSA": false,
+      "CoupledTo": null,
+      "CouplingExpression": null
+    },
+    "kAmp": {
+      "Name": "kAmp",
+      "Unit": "",
+      "Value": 0.0,
+      "Min": 0.0,
+      "Max": 10.0,
+      "Increment": 0.0,
+      "Fit": false,
+      "IsMSA": false,
+      "CoupledTo": null,
+      "CouplingExpression": null
+    },
+    "Exp": {
+      "Name": "Exp",
+      "Unit": "",
+      "Value": 1.5,
+      "Min": 0.01,
+      "Max": 50.0,
+      "Increment": 0.0,
+      "Fit": false,
+      "IsMSA": false,
+      "CoupledTo": null,
+      "CouplingExpression": null
+    },
+    "Eg": {
+      "Name": "Eg",
+      "Unit": "",
+      "Value": 3.5,
+      "Min": 0.5,
+      "Max": 10.0,
+      "Increment": 0.0,
+      "Fit": false,
+      "IsMSA": false,
+      "CoupledTo": null,
+      "CouplingExpression": null
+    }
+  },
+  "MaterialType": 2,
+  "HasEditableParameters": true
+}

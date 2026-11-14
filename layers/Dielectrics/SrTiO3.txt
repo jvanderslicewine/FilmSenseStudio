@@ -1,0 +1,3 @@
+Film_Sense_Layer SELLMEIER
+Strontium Titanate, M. J. Dodge, Handbook of Optics, 3rd edition, Vol. 4. McGraw-Hill 2009
+3.042143	0.021783	1.170065	0.087207	30.833260	1101.314580

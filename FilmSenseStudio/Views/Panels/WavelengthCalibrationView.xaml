@@ -1,0 +1,435 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.WavelengthCalibrationView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:FilmSenseStudio.Controls"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:vm="using:FilmSenseStudio.ViewModels"
+    mc:Ignorable="d">
+
+    <Grid ColumnSpacing="16">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="330" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!--  ================= Left column: connection + settings =================  -->
+        <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="10">
+
+                <!--  Instrument connection lives in the global status-bar control (bottom-left gear); the
+                      calibration reads the shared address + connection state from there.  -->
+
+                <!--  Instrument + calibration mode  -->
+                <Border
+                    Padding="10"
+                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6">
+                    <StackPanel Spacing="8">
+                        <ComboBox
+                            MinWidth="290"
+                            Header="Instrument"
+                            IsEnabled="{Binding IsNotRunning}"
+                            SelectedIndex="{Binding InstrumentIndex, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Selecting the instrument sets the spectrometer defaults (with the Pinhole below) and the LED set for calibration.">
+                            <ComboBoxItem Content="FS-4  (4 LEDs)" />
+                            <ComboBoxItem Content="FS-8  (8 LEDs)" />
+                        </ComboBox>
+                        <ComboBox
+                            MinWidth="290"
+                            Header="Pinhole"
+                            IsEnabled="{Binding CanChoosePinhole}"
+                            SelectedIndex="{Binding PinholeIndex, Mode=TwoWay}"
+                            ToolTipService.ToolTip="The source pinhole sets the integration time: FS-4 79 ms (500 µm) or 286 ms (200 µm); FS-8 144 ms (500 µm) or 288 ms (200 µm). Changing it clears the current results.">
+                            <ComboBoxItem Content="500 µm  (standard)" />
+                            <ComboBoxItem Content="200 µm" />
+                        </ComboBox>
+                        <ComboBox
+                            MinWidth="290"
+                            Header="Calibration mode"
+                            IsEnabled="{Binding IsNotRunning}"
+                            SelectedIndex="{Binding CalModeIndex, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Standard: the legacy factory sequence — each LED is lit and measured one at a time. Continuous: one dark, then one capture with the instrument in its normal operating state (every wavelength running) and all lineshapes fitted from that single spectrum — shows the LEDs under normal drive conditions; neighboring bands overlap slightly in the tails. Continuous files save to a 'Continuous' subfolder so standard cal files are never overwritten.">
+                            <ComboBoxItem Content="Standard  (one LED at a time)" />
+                            <ComboBoxItem Content="Continuous  (all LEDs on)" />
+                        </ComboBox>
+                        <NumberBox
+                            Header="Frames to average"
+                            IsEnabled="{Binding IsNotRunning}"
+                            Minimum="1"
+                            SmallChange="1"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="Continuous mode: how many all-LEDs-on frames are captured and averaged into the spectrum the lineshapes are fitted from. More frames smooth shot noise and the beat between the LED modulation and the spectrometer integration window."
+                            Value="{Binding ContinuousFrames, Mode=TwoWay}"
+                            Visibility="{Binding IsContinuousMode, Converter={StaticResource BoolToVisibilityConverter}}" />
+                    </StackPanel>
+                </Border>
+
+                <!--  Option panels below are collapsed by default: most technicians never need them.  -->
+
+                <!--  Fit Settings: the lineshape model, which of its terms are fitted vs held, and
+                      Simulate (refit recorded spectra — preview, and building the production history)  -->
+                <Expander
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Fit Settings"
+                    IsExpanded="False">
+                    <StackPanel Spacing="8">
+                        <ComboBox
+                            MinWidth="290"
+                            Header="Line shape"
+                            SelectedIndex="{Binding LineshapeIndex, Mode=TwoWay}">
+                            <ComboBoxItem Content="New Fit" />
+                            <ComboBoxItem Content="Old Fit" IsEnabled="False" />
+                            <ComboBoxItem Content="Gaussian-Only Fit" IsEnabled="False" />
+                        </ComboBox>
+
+                        <!--  Which lineshape terms to FIT vs HOLD FIXED. Unchecking a term holds it at the
+                              value box to its right (grayed while the term is being fit).  -->
+                        <Grid ColumnSpacing="8" RowSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <CheckBox
+                                Grid.Row="0"
+                                Grid.Column="0"
+                                VerticalAlignment="Center"
+                                Content="Fit asymmetry (S)"
+                                IsChecked="{Binding FitSymmetry, Mode=TwoWay}"
+                                ToolTipService.ToolTip="Fit the lineshape symmetry term S (−1..1, 0 = symmetric). Uncheck to hold it fixed at the value on the right (default 0 = symmetric)." />
+                            <NumberBox
+                                Grid.Row="0"
+                                Grid.Column="1"
+                                Width="92"
+                                IsEnabled="{Binding SymmetryFixEnabled}"
+                                SmallChange="0.1"
+                                SpinButtonPlacementMode="Compact"
+                                ToolTipService.ToolTip="Value S is held at when 'Fit asymmetry' is off."
+                                Value="{Binding SymmetryFixValue, Mode=TwoWay}" />
+
+                            <CheckBox
+                                Grid.Row="1"
+                                Grid.Column="0"
+                                VerticalAlignment="Center"
+                                Content="Fit mixing (E_L2, E_R2)"
+                                IsChecked="{Binding FitMixing, Mode=TwoWay}"
+                                ToolTipService.ToolTip="Fit the two Gaussian/exponential mixing exponents E_L2 and E_R2 (1 = pure exponential tail, 2 = Gaussian). Uncheck to hold both fixed at the value on the right (default 1.5 — the production method the Production check compares against)." />
+                            <NumberBox
+                                Grid.Row="1"
+                                Grid.Column="1"
+                                Width="92"
+                                IsEnabled="{Binding MixingFixEnabled}"
+                                SmallChange="0.1"
+                                SpinButtonPlacementMode="Compact"
+                                ToolTipService.ToolTip="Value E_L2 and E_R2 are held at when 'Fit mixing' is off."
+                                Value="{Binding MixingFixValue, Mode=TwoWay}" />
+                        </Grid>
+                        <CheckBox
+                            Content="Seeded fit start"
+                            IsChecked="{Binding UseSeededFitStart, Mode=TwoWay}"
+                            ToolTipService.ToolTip="OFF (default): fit each LED exactly like the legacy factory tool — two-stage cold start; reproduces historical calibrations bit-for-bit. ON: single pass starting from the factory lineshape table — can settle marginally deeper on dim LEDs, giving slightly different (marginally better-fitting) tail parameters." />
+
+                        <Button
+                            HorizontalAlignment="Stretch"
+                            Click="LoadPreviousCal_Click"
+                            Content="Load previous cal…"
+                            ToolTipService.ToolTip="Load a wavelength-cal parameter file (WvlCal.txt / WvlCal nc.txt / WvlCalData.txt) and overlay its LED curves on the plot — solid thin curves at their recorded amplitudes, for visual comparison against the live spectrum and a fresh calibration's dashed fits" />
+                        <Button
+                            HorizontalAlignment="Stretch"
+                            Click="SimulateCalibration_Click"
+                            Content="Simulate…"
+                            IsEnabled="{Binding IsNotRunning}"
+                            ToolTipService.ToolTip="Refit recorded calibrations without hardware: choose units whose Spectra.txt to load. Each is fitted with the production method (mixing terms held at 1.5), whatever the settings above; the last is shown like a finished calibration (results, production check), and you can add them all to the production history — how the first production references are built. No run files are saved, and Send is a dry run." />
+                    </StackPanel>
+                </Expander>
+
+                <!--  Graph Options: what the spectrum plot overlays  -->
+                <Expander
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Graph Options"
+                    IsExpanded="False">
+                    <StackPanel Spacing="4">
+                        <CheckBox
+                            Content="Show fits"
+                            IsChecked="{Binding ShowFits, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Overlay the fitted lineshapes on the live spectrum after calibration; each curve's amplitude re-fits to every frame, tracking the LEDs' intensity fluctuations" />
+                        <CheckBox
+                            Content="Normalize"
+                            IsChecked="{Binding NormalizePlot, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Draw the fitted and loaded lineshapes ÷ their amplitude (unit peak, right axis) so calibrations compare by shape alone; the measured spectrum stays in counts. Amplitude only reflects that capture's brightness — integration time, fiber coupling, LED drive — not the calibration itself." />
+                        <CheckBox
+                            Content="Raw frames"
+                            IsChecked="{Binding ShowRawFrames, Mode=TwoWay}"
+                            ToolTipService.ToolTip="Continuous mode: also draw each captured raw frame behind the running average, during capture and on the held result plot." />
+                    </StackPanel>
+                </Expander>
+
+                <!--  Spectrometer Settings: acquisition, background, and the spectrometer's own setup  -->
+                <Expander
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Spectrometer Settings"
+                    IsExpanded="False">
+                    <StackPanel Spacing="8">
+                        <NumberBox
+                            Header="Integration time (ms)"
+                            IsEnabled="{Binding IsNotRunning}"
+                            Minimum="1"
+                            SmallChange="1"
+                            SpinButtonPlacementMode="Compact"
+                            Value="{Binding IntegrationTimeMs, Mode=TwoWay}" />
+                        <NumberBox
+                            Header="Scans to average"
+                            IsEnabled="{Binding IsNotRunning}"
+                            Minimum="1"
+                            SmallChange="1"
+                            SpinButtonPlacementMode="Compact"
+                            Value="{Binding ScansToAvg, Mode=TwoWay}" />
+                        <ComboBox
+                            HorizontalAlignment="Stretch"
+                            Header="Boxcar smoothing"
+                            IsEnabled="{Binding IsNotRunning}"
+                            SelectedIndex="{Binding SmoothIndex, Mode=TwoWay}">
+                            <ComboBoxItem Content="None" />
+                            <ComboBoxItem Content="5 pixel" />
+                            <ComboBoxItem Content="9 pixel" />
+                            <ComboBoxItem Content="17 pixel" />
+                            <ComboBoxItem Content="33 pixel" />
+                        </ComboBox>
+                        <ComboBox
+                            HorizontalAlignment="Stretch"
+                            Header="XTiming resolution"
+                            IsEnabled="{Binding IsNotRunning}"
+                            SelectedIndex="{Binding XTimingIndex, Mode=TwoWay}"
+                            ToolTipService.ToolTip="High slows the detector clock 4x for the best optical resolution (needs ≥30 ms integration — satisfied by the FS defaults).">
+                            <ComboBoxItem Content="Low" />
+                            <ComboBoxItem Content="Medium" />
+                            <ComboBoxItem Content="High" />
+                        </ComboBox>
+                        <TextBlock
+                            FontSize="11"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="Temperature compensation: enabled"
+                            ToolTipService.ToolTip="Always on for FS calibration: the optical-black pixels track detector dark current with temperature." />
+
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Button
+                                Grid.Column="0"
+                                HorizontalAlignment="Stretch"
+                                Command="{Binding CaptureBackgroundCommand}"
+                                Content="Capture background…"
+                                ToolTipService.ToolTip="Capture a spectrometer dark for scope use: you'll be asked to remove or block the light source, then it averages a few dark scans and the live view shows counts − background. Independent of the LEDs; clear it to see raw counts again." />
+                            <Button
+                                Grid.Column="1"
+                                Command="{Binding ClearBackgroundCommand}"
+                                Content="Clear"
+                                ToolTipService.ToolTip="Discard the captured background — the live view returns to raw counts." />
+                        </Grid>
+
+                        <!--  The spectrometer's identity + factory wavelength coefficients (read-only).  -->
+                        <Expander
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Stretch"
+                            Header="Spectrometer setup"
+                            IsExpanded="False">
+                            <StackPanel Spacing="8">
+                                <TextBlock
+                                    FontSize="11"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="{Binding SpectrometerInfo}"
+                                    TextWrapping="Wrap" />
+                                <TextBlock
+                                    FontSize="11"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="Wavelength calibration coefficients — λ(p) = C1·p + C2·p² + C3 + C4·p³ (read from the spectrometer)"
+                                    TextWrapping="Wrap" />
+                                <Grid ColumnSpacing="6" RowSpacing="6">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox
+                                        Grid.Row="0"
+                                        Grid.Column="0"
+                                        Header="Coefficient 1"
+                                        IsReadOnly="True"
+                                        Text="{Binding Coeff1}" />
+                                    <TextBox
+                                        Grid.Row="0"
+                                        Grid.Column="1"
+                                        Header="Coefficient 2"
+                                        IsReadOnly="True"
+                                        Text="{Binding Coeff2}" />
+                                    <TextBox
+                                        Grid.Row="1"
+                                        Grid.Column="0"
+                                        Header="Coefficient 3"
+                                        IsReadOnly="True"
+                                        Text="{Binding Coeff3}" />
+                                    <TextBox
+                                        Grid.Row="1"
+                                        Grid.Column="1"
+                                        Header="Coefficient 4"
+                                        IsReadOnly="True"
+                                        Text="{Binding Coeff4}" />
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </Expander>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!--  ================= Right column: live plot + calibration =================  -->
+        <Grid Grid.Column="1" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" MinHeight="260" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <controls:ScatterPlot
+                x:Name="SpectrumPlot"
+                Grid.Row="1"
+                ShowLegend="True" />
+
+            <!--  Run bar (Background lives in Spectrometer Settings — the calibration takes its own)  -->
+            <Grid Grid.Row="2" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Button
+                    Grid.Column="0"
+                    MinWidth="120"
+                    Command="{Binding RunCalibrationCommand}"
+                    Content="Calibrate"
+                    Style="{StaticResource AccentButtonStyle}" />
+                <Button
+                    Grid.Column="1"
+                    Command="{Binding CancelCalibrationCommand}"
+                    Content="Cancel"
+                    Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibilityConverter}}" />
+                <StackPanel
+                    Grid.Column="3"
+                    VerticalAlignment="Center"
+                    Spacing="2">
+                    <TextBlock
+                        FontSize="12"
+                        Text="{Binding StatusText}"
+                        TextTrimming="CharacterEllipsis" />
+                    <ProgressBar
+                        Maximum="100"
+                        Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibilityConverter}}"
+                        Value="{Binding ProgressPercent}" />
+                    <!-- Shown only while no spectrometer is open: the ordinary "nothing plugged in"
+                         case no longer raises the hardware-error modal, so this is the retry path. -->
+                    <Button
+                        HorizontalAlignment="Left"
+                        Command="{Binding RetrySpectrometerCommand}"
+                        Content="Retry spectrometer"
+                        ToolTipService.ToolTip="Re-open the StellarNet spectrometer (attach it first)."
+                        Visibility="{Binding SpectrometerReady, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=Invert}" />
+                </StackPanel>
+                <Button
+                    Grid.Column="4"
+                    MinWidth="140"
+                    Command="{Binding SendToInstrumentCommand}"
+                    Content="Send to instrument"
+                    ToolTipService.ToolTip="Transmit the fitted LED lineshapes to the connected Film Sense instrument (requires a completed calibration and a connection)" />
+                <!--  Verification-era tool, HIDDEN now that the fitter is validated against the
+                      recorded cals (three datasets, both instrument types). Flip to Visible to
+                      replay/verify another legacy recording.  -->
+                <Button
+                    Grid.Column="5"
+                    Click="VerifyRecordedCal_Click"
+                    Content="Verify file…"
+                    Visibility="Collapsed"
+                    ToolTipService.ToolTip="Open a Spectra.txt recorded by the OLD wavelength-cal tool, fit its spectra with this app's fitter, and compare against the recorded results (WvlCal nc.txt / WvlCal.txt / WvlCalData.txt in the same folder)" />
+            </Grid>
+
+            <!--  Per-capture confirmation: every acquisition is verified (length / finite / not a
+                  dead read) and summarized so setting changes show a measurable effect.  -->
+            <TextBlock
+                Grid.Row="3"
+                FontFamily="Consolas"
+                FontSize="12"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="{Binding CaptureStatsText}"
+                TextTrimming="CharacterEllipsis"
+                ToolTipService.ToolTip="Confirmation that each capture really delivered a spectrum: capture counter, acquisition duration (tracks integration × scans), peak and its wavelength, mean, baseline noise σ (drops with averaging/smoothing), and saturation warnings." />
+
+            <!--  Results, checked against the production history (Factory Setup ▸ Production History)  -->
+            <Border
+                Grid.Row="4"
+                MaxHeight="320"
+                Padding="8"
+                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="6">
+                <Grid RowSpacing="4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock
+                        x:Name="ResultsTab"
+                        Grid.Row="0"
+                        VerticalAlignment="Center"
+                        FontWeight="SemiBold"
+                        Text="Results"
+                        ToolTipService.ToolTip="Each value is checked against the other systems in the production history (red = outside the limits; hover for the average and range). The history and its alarm settings: Factory Setup ▸ Production History." />
+
+                    <Button
+                        x:Name="CopyResultsButton"
+                        Grid.Row="0"
+                        Height="26"
+                        Padding="6,2"
+                        HorizontalAlignment="Right"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Click="CopyResults_Click"
+                        ToolTipService.ToolTip="Copy the results table (all columns, including Fit Diff) as tab-separated text — paste into a spreadsheet or notes">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <FontIcon FontSize="13" Glyph="&#xE8C8;" />
+                            <TextBlock FontSize="12" Text="Copy" />
+                        </StackPanel>
+                    </Button>
+                    <ScrollViewer
+                        x:Name="ResultsPanel"
+                        Grid.Row="1"
+                        VerticalScrollBarVisibility="Auto">
+                        <!--  Results table, built in code-behind: each value is checked against the production history (red = outside the limits; hover for the average and range).  -->
+                        <StackPanel x:Name="ResultsContent" Spacing="2" />
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

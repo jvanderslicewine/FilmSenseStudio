@@ -1,0 +1,518 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="FilmSenseStudio.Views.OptionsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:tkcontrols="using:CommunityToolkit.WinUI.Controls"
+    mc:Ignorable="d">
+
+    <ScrollViewer Padding="24,16,24,24">
+        <StackPanel
+            MaxWidth="900"
+            HorizontalAlignment="Stretch"
+            Spacing="6">
+
+            <TextBlock
+                Margin="0,0,0,12"
+                Style="{StaticResource TitleTextBlockStyle}"
+                Text="Options" />
+
+            <!-- DISPLAY -->
+            <TextBlock
+                Margin="2,4,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Display" />
+
+            <tkcontrols:SettingsCard Description="Choose how Sense Studio looks. Dark is the default." Header="Appearance">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE790;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ComboBox SelectedIndex="{Binding ThemeIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Light" />
+                    <ComboBoxItem Content="Dark" />
+                    <ComboBoxItem Content="Use system setting" />
+                </ComboBox>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Number of decimal places shown for values in graphs and model outputs." Header="Significant digits">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8EF;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <NumberBox
+                    MinWidth="120"
+                    Maximum="8"
+                    Minimum="0"
+                    SpinButtonPlacementMode="Inline"
+                    Value="{Binding Decimals, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Significant figures shown for the ± confidence limit on fit parameters in the Results panel." Header="Error bar significant figures">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8EF;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <NumberBox
+                    MinWidth="120"
+                    Maximum="6"
+                    Minimum="1"
+                    SpinButtonPlacementMode="Inline"
+                    Value="{Binding ErrorSigFigs, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <!-- UNITS -->
+            <TextBlock
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Units" />
+
+            <tkcontrols:SettingsCard Header="Thickness">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE799;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ComboBox SelectedIndex="{Binding ThicknessIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Nanometers (nm)" />
+                    <ComboBoxItem Content="Angstroms (&#x00C5;)" />
+                    <ComboBoxItem Content="Micrometers (&#x00B5;m)" />
+                </ComboBox>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Display unit for the substrate (bulk) thickness, shown separately from thin films." Header="Substrate thickness">
+                <ComboBox SelectedIndex="{Binding SubstrateThicknessIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Millimeters (mm)" />
+                    <ComboBoxItem Content="Micrometers (&#x00B5;m)" />
+                    <ComboBoxItem Content="Nanometers (nm)" />
+                </ComboBox>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Spectral x-axis units. Electron volts plot photon energy (E = 1240 / lambda)." Header="Wavelength">
+                <ComboBox SelectedIndex="{Binding WavelengthIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Nanometers (nm)" />
+                    <ComboBoxItem Content="Micrometers (&#x00B5;m)" />
+                    <ComboBoxItem Content="Electron volts (eV)" />
+                </ComboBox>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Header="Optical properties">
+                <ComboBox SelectedIndex="{Binding OpticalIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="n, k" />
+                    <ComboBoxItem Content="e1, e2" />
+                </ComboBox>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Header="Length">
+                <ComboBox SelectedIndex="{Binding LengthIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Millimeters (mm)" />
+                    <ComboBoxItem Content="Micrometers (&#x00B5;m)" />
+                </ComboBox>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Header="Time">
+                <ComboBox SelectedIndex="{Binding TimeIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Milliseconds (ms)" />
+                    <ComboBoxItem Content="Seconds (s)" />
+                </ComboBox>
+            </tkcontrols:SettingsCard>
+
+            <!-- CONNECTIONS -->
+            <TextBlock
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Connections" />
+
+            <tkcontrols:SettingsCard Description="TCP/IP host name or address of the ellipsometer (command port 4000)." Header="Instrument address">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE968;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <TextBox MinWidth="180" Text="{Binding InstrumentAddress, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Connect to the instrument automatically when the app starts." Header="Connect on startup">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE71B;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="{Binding AutoConnect, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Run the software simulation instead of connecting to a physical instrument. When off, the app only ever connects to the real instrument — an unreachable address reports an error instead of silently simulating." Header="Use simulation">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE957;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="{Binding UseSimulation, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <!-- INSTRUMENT & MEASUREMENT -->
+            <TextBlock
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Instrument &amp; Measurement" />
+
+            <tkcontrols:SettingsCard Description="Default acquisition time used for new measurements." Header="Acquisition time (s)">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE916;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <NumberBox
+                    MinWidth="120"
+                    LargeChange="1"
+                    Minimum="0.1"
+                    SmallChange="0.1"
+                    SpinButtonPlacementMode="Inline"
+                    Value="{Binding DefaultAcquisitionTime, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Analysis model selected by default after connecting (by name)." Header="Default model">
+                <TextBox MinWidth="180" Text="{Binding DefaultModel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="How Map mode shows and takes the mapping stage's position (the readout and Move to…). X, Y in mm is the default; R, θ gives the radius in mm and the angle in degrees, counterclockwise from +X." Header="Stage coordinates">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE81D;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ComboBox MinWidth="140" SelectedIndex="{Binding StageCoordinatesIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="X, Y" />
+                    <ComboBoxItem Content="R, θ" />
+                </ComboBox>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Send files to the connected instrument, as the Settings buttons on its web page do. Update Software installs an FS-1_update package (for roll-out). Upload Files sends files such as a new fs-1 program, Trans.txt or WvlCal.txt (for testing). The instrument restarts when the files call for it, and FS Studio connects again. Needs firmware 9.07 or later." Header="Instrument software">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE898;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Click="UpdateSoftware_Click" Content="Update Software…" />
+                    <Button Click="UploadFiles_Click" Content="Upload Files…" />
+                </StackPanel>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Ask for a name as soon as each measurement is captured (Single Point, and Real Time on Stop). When off, measurements are named by their date and time; rename them any time in the Measurement history." Header="Name file at measurement time">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE70F;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="{Binding NameAtMeasurement, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Every measurement is kept in the Measurement history automatically. Deleted measurements stay in its recycle bin this many days, then are removed for good." Header="Measurement history recycle bin (days)">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE74D;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <NumberBox
+                    MinWidth="100"
+                    Maximum="3650"
+                    Minimum="1"
+                    SpinButtonPlacementMode="Compact"
+                    Value="{Binding RecycleBinDays, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Measurements deleted from the Measurement history: restore them, or remove them for good." Header="Deleted measurements">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE7A7;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <Button MinWidth="140" ToolTipService.ToolTip="Open the recycle bin">
+                    <TextBlock Text="{Binding RecycleBin.BinButtonText}" />
+                    <Button.Flyout>
+                        <Flyout Opening="BinFlyout_Opening" Placement="BottomEdgeAlignedRight">
+                            <StackPanel Width="360" Spacing="8">
+                                <TextBlock FontSize="13" FontWeight="SemiBold" Text="Recycle bin" />
+                                <TextBlock
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="{Binding RecycleBin.RetentionText}"
+                                    TextWrapping="Wrap" />
+                                <TextBlock
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                    Text="The recycle bin is empty."
+                                    Visibility="{Binding RecycleBin.IsBinEmpty, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                <ListView
+                                    MaxHeight="360"
+                                    ItemsSource="{Binding RecycleBin.BinItems}"
+                                    SelectionMode="None">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Padding="0,4" ColumnSpacing="4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock FontSize="13" Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock
+                                                        FontSize="11"
+                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                        Text="{Binding DeletedText}" />
+                                                </StackPanel>
+                                                <Button
+                                                    Grid.Column="1"
+                                                    Padding="6"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    Click="BinRestore_Click"
+                                                    Tag="{Binding}"
+                                                    ToolTipService.ToolTip="Restore to the measurement history">
+                                                    <FontIcon FontSize="13" Glyph="&#xE7A7;" />
+                                                </Button>
+                                                <Button
+                                                    Grid.Column="2"
+                                                    Padding="6"
+                                                    Background="Transparent"
+                                                    BorderThickness="0"
+                                                    Click="BinDeleteForever_Click"
+                                                    Tag="{Binding}"
+                                                    ToolTipService.ToolTip="Delete permanently">
+                                                    <FontIcon
+                                                        FontSize="13"
+                                                        Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                                        Glyph="&#xE74D;" />
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <Button
+                                    HorizontalAlignment="Right"
+                                    Click="EmptyBin_Click"
+                                    Content="Empty recycle bin" />
+                            </StackPanel>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+            </tkcontrols:SettingsCard>
+
+            <!-- TUTORIALS -->
+            <TextBlock
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Tutorials" />
+
+            <ItemsControl x:Name="TutorialsList">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="6" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <tkcontrols:SettingsCard
+                            Description="{Binding Description}"
+                            Header="{Binding Title}">
+                            <tkcontrols:SettingsCard.HeaderIcon>
+                                <FontIcon Glyph="&#xE7C3;" />
+                            </tkcontrols:SettingsCard.HeaderIcon>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock
+                                    VerticalAlignment="Center"
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="Completed"
+                                    Visibility="{Binding CompletedVisibility}" />
+                                <Button
+                                    Click="StartTutorial_Click"
+                                    Content="{Binding StartLabel}"
+                                    Tag="{Binding Id}" />
+                            </StackPanel>
+                        </tkcontrols:SettingsCard>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <tkcontrols:SettingsCard Description="Create your own guided walkthroughs: type what each step teaches, pick the action that completes it, and click the actual control the arrow should point at. Saved tutorials appear in the list above." Header="Tutorial builder">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE70F;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <Button Click="OpenTutorialBuilder_Click" Content="Open builder" />
+            </tkcontrols:SettingsCard>
+
+            <!-- AI ASSISTANT -->
+            <TextBlock
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="AI Assistant" />
+
+            <tkcontrols:SettingsCard Description="Tutorial narration is composed and voiced live from what you're actually doing, instead of pre-recorded lines. Your OpenAI key covers both the words and the voice." Header="Live AI narration">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE720;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    MinWidth="0"
+                    OffContent=""
+                    OnContent=""
+                    IsOn="{Binding LiveNarrationEnabled, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Your own OpenAI API key: writes the live narration lines and speaks them in the neural voice. Stored in the Windows credential locker. Test plays a voice sample." Header="OpenAI API key">
+                <StackPanel Spacing="6">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <PasswordBox
+                            x:Name="OpenAiKeyBox"
+                            Width="280"
+                            PasswordChanged="OpenAiKeyBox_PasswordChanged"
+                            PlaceholderText="sk-..." />
+                        <Button
+                            x:Name="TestOpenAiButton"
+                            Click="TestOpenAi_Click"
+                            Content="Test" />
+                    </StackPanel>
+                    <TextBlock
+                        x:Name="OpenAiTestResult"
+                        MaxWidth="380"
+                        FontSize="12"
+                        TextWrapping="Wrap"
+                        Visibility="Collapsed" />
+                </StackPanel>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Optional alternative text backend, reserved for future assistant features. Not required for live narration." Header="Anthropic API key (optional)">
+                <StackPanel Spacing="6">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <PasswordBox
+                            x:Name="AnthropicKeyBox"
+                            Width="280"
+                            PasswordChanged="AnthropicKeyBox_PasswordChanged"
+                            PlaceholderText="sk-ant-..." />
+                        <Button
+                            x:Name="TestAnthropicButton"
+                            Click="TestAnthropic_Click"
+                            Content="Test" />
+                    </StackPanel>
+                    <TextBlock
+                        x:Name="AnthropicTestResult"
+                        MaxWidth="380"
+                        FontSize="12"
+                        TextWrapping="Wrap"
+                        Visibility="Collapsed" />
+                </StackPanel>
+            </tkcontrols:SettingsCard>
+
+            <!-- FIRST-TIME SETUP -->
+            <TextBlock
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="First-Time Setup" />
+
+            <tkcontrols:SettingsCard Description="Open the guided setup wizard when the app starts (until setup is marked complete)." Header="Show setup wizard on startup">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE7C3;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="{Binding ShowSetupWizardOnStartup, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Folder containing factory QC reports ({serial}.qc.json)." Header="QC reports folder">
+                <TextBox MinWidth="280" Text="{Binding QcReportsFolder, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Launch the instrument setup wizard now." Header="Setup wizard">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Click="RunSetupWizard_Click" Content="Run setup wizard" />
+                    <Button Click="ResetSetupCompletion_Click" Content="Reset setup completion" />
+                </StackPanel>
+            </tkcontrols:SettingsCard>
+
+            <!-- FACTORY SETUP -->
+            <TextBlock
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Factory Setup" />
+
+            <tkcontrols:SettingsCard Description="Show the Factory Setup screen (production tools such as wavelength calibration) in the navigation menu. Enabling requires the factory password." Header="Factory Setup mode">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE99A;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ToggleSwitch
+                    x:Name="FactorySetupToggle"
+                    IsOn="{Binding FactorySetupModeEnabled, Mode=OneWay}"
+                    Toggled="FactorySetupToggle_Toggled" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard
+                Description="Open the Factory Setup screen when the software starts."
+                Header="Open Factory Setup on startup"
+                IsEnabled="{Binding FactorySetupModeEnabled}">
+                <ToggleSwitch IsOn="{Binding OpenFactorySetupOnStartup, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <!-- ANALYSIS SETTINGS -->
+            <TextBlock
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Analysis Settings" />
+
+            <tkcontrols:SettingsCard Description="Automatically fit the model in the Analysis window to the data after a measurement completes." Header="Auto-Fit">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE9F5;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="{Binding AutoFit, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="The glass the AI fit uses when it finds a glass or SiO2 substrate, with its optical constants fixed. With none set, the AI asks each time." Header="AI fit default glass">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE81E;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding AiGlassText}" />
+                    <Button Click="AiGlassChoose_Click" Content="Choose..." />
+                    <Button
+                        Click="AiGlassClear_Click"
+                        Content="Clear"
+                        IsEnabled="{Binding HasAiGlass}" />
+                </StackPanel>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="How the LED spectral lineshape is integrated in the model. Auto (default) is FS-1's adaptive LED convolution, so Fit Diff, results and error bars match FS-1. The others are FS Studio's original sampling; Average and Sparse make fits roughly 2x / 4x faster (most noticeable in map fits)." Header="LED correction accuracy">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE9D9;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ComboBox MinWidth="260" SelectedIndex="{Binding LedQuadratureIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="High accuracy (~15 points per LED)" />
+                    <ComboBoxItem Content="Average (~9 points per LED)" />
+                    <ComboBoxItem Content="Sparse (~5 points per LED)" />
+                    <ComboBoxItem Content="Auto (default)" />
+                </ComboBox>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="Default for NEWLY opened data. Automatic: Standard for FS-4/FS-8 LED data, Stealing for full-spectrum data (the reported film thickness then includes half the roughness). Each model stores its own approach — change it on the roughness layer — and saved projects always reopen exactly as saved." Header="Roughness thickness approach (default)">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE7A8;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ComboBox MinWidth="130" SelectedIndex="{Binding RoughnessApproachIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Automatic" />
+                    <ComboBoxItem Content="Standard" />
+                    <ComboBoxItem Content="Stealing" />
+                </ComboBox>
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Description="When a file is opened with an old or non-compliant extension, offer to rename it to the FS Studio formats: data .fs, layer .nk, model .mod, project .proj. The file contents are never changed." Header="Offer to rename old file formats">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8E5;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="{Binding OfferFormatUpgrade, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <!-- DIAGNOSTICS -->
+            <TextBlock
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Diagnostics" />
+
+            <tkcontrols:SettingsCard Description="{Binding LogPath}" Header="Diagnostic log">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE9D9;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <Button Command="{Binding OpenLogCommand}" Content="Open log folder" />
+            </tkcontrols:SettingsCard>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

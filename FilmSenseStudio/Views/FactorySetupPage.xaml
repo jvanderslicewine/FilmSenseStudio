@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="FilmSenseStudio.Views.FactorySetupPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <!--  Sub-dashboard: a compact icon rail of factory tools (same idiom as the app shell's
+          left navigation, minus the pane toggle — a second hamburger next to the shell's looks
+          wrong). Tool names show as tooltips; the small title above the content names the tool.
+          Future tools append as further NavigationViewItems + Tag cases.  -->
+    <NavigationView
+        x:Name="ToolNav"
+        AlwaysShowHeader="False"
+        IsBackButtonVisible="Collapsed"
+        IsPaneOpen="False"
+        IsPaneToggleButtonVisible="False"
+        IsSettingsVisible="False"
+        PaneDisplayMode="LeftCompact"
+        SelectionChanged="ToolNav_SelectionChanged">
+        <NavigationView.MenuItems>
+            <NavigationViewItem
+                Content="Wavelength Calibration"
+                IsSelected="True"
+                Tag="wavelengthcal"
+                ToolTipService.ToolTip="Wavelength calibration — fit the LED spectral lineshapes with a StellarNet spectrometer">
+                <NavigationViewItem.Icon>
+                    <FontIcon Glyph="&#xE706;" />
+                </NavigationViewItem.Icon>
+            </NavigationViewItem>
+            <NavigationViewItem
+                Content="Instrument (FS-API)"
+                Tag="instrument"
+                ToolTipService.ToolTip="Instrument (FS-API v2) — live state, polarizer control and the Wavelength Calibration procedure (firmware 9.x and later)">
+                <NavigationViewItem.Icon>
+                    <FontIcon Glyph="&#xE7F4;" />
+                </NavigationViewItem.Icon>
+            </NavigationViewItem>
+            <NavigationViewItem
+                Content="Production History"
+                Tag="productionhistory"
+                ToolTipService.ToolTip="Production History — every calibration value reported for each system, checked against the other systems; alarm settings">
+                <NavigationViewItem.Icon>
+                    <FontIcon Glyph="&#xE81C;" />
+                </NavigationViewItem.Icon>
+            </NavigationViewItem>
+        </NavigationView.MenuItems>
+
+        <Grid Padding="16,8,16,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <TextBlock
+                x:Name="ToolTitle"
+                Margin="0,0,0,8"
+                FontSize="16"
+                FontWeight="SemiBold"
+                Text="Wavelength Calibration" />
+            <ContentPresenter x:Name="ToolHost" Grid.Row="1" />
+        </Grid>
+    </NavigationView>
+</Page>

@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "FilmSenseStudio (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "FilmSenseStudio (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

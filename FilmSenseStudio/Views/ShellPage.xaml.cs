@@ -1,0 +1,282 @@
+using FilmSenseStudio.Services;
+using FilmSenseStudio.Tutorial;
+using Microsoft.UI;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.UI;
+
+namespace FilmSenseStudio.Views;
+
+public sealed partial class ShellPage : Page
+{
+    private readonly NavigationService _navigation;
+    private readonly DispatcherQueue _dispatcher;
+    private readonly DispatcherTimer _clockTimer;
+
+    public ShellPage()
+    {
+        InitializeComponent();
+
+        _dispatcher = DispatcherQueue.GetForCurrentThread();
+        _navigation = new NavigationService(ContentFrame);
+
+        _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _clockTimer.Tick += (_, _) => ClockText.Text = DateTime.Now.ToString("HH:mm:ss");
+
+        AppServices.FsApi.ConnectionStateChanged += OnConnectionStateChanged;
+
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        SetupNavigator.WizardRequested += OnWizardRequested;
+        TutorialNavigator.TutorialRequested += OnTutorialRequested;
+        TutorialBuilderBridge.Changed += OnBuilderBridgeChanged;
+        ViewModels.PlotStudioState.OpenRequested += OnPlotStudioRequested;
+        FactorySetupSettings.Current.Changed += OnFactorySetupSettingsChanged;
+        ApplyFactorySetupVisibility();
+
+        if (SetupSettings.Current.ShowWizardOnStartup && !SetupSettings.Current.HasCompletedSetup)
+        {
+            _navigation.Navigate(typeof(SetupWizardPage));
+        }
+        else if (FactorySetupSettings.Current.ModeEnabled && FactorySetupSettings.Current.OpenOnStartup)
+        {
+            // Select the nav item (not Navigate directly) so the rail highlight overrides the
+            // Dashboard item's hardcoded IsSelected and SelectionChanged performs the navigation.
+            NavView.SelectedItem = FactorySetupNavItem;
+        }
+        else
+        {
+            _navigation.Navigate(typeof(DashboardPage));
+        }
+
+        ClockText.Text = DateTime.Now.ToString("HH:mm:ss");
+        _clockTimer.Start();
+        UpdateConnectionStatus(AppServices.FsApi.ConnectionState);
+
+        // Auto-connect to the last-used instrument on startup (if enabled and not in simulation).
+        var s = InstrumentSettings.Current;
+        if (s.AutoConnect && !s.UseSimulation && !string.IsNullOrWhiteSpace(s.Address)
+            && AppServices.FsApi.ConnectionState == FsConnectionState.Disconnected)
+        {
+            _ = TryConnectAsync(s.Address);
+        }
+    }
+
+    // ---- global instrument connection control (status bar) ----------------
+
+    private async System.Threading.Tasks.Task TryConnectAsync(string? address)
+    {
+        address = (address ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(address)) return;
+        // The address is the one the app shows and reconnects to while connecting; if it doesn't connect, the previous
+        // one comes back, so the remembered (persisted) address is always the last instrument that connected.
+        string previous = InstrumentSettings.Current.Address;
+        InstrumentSettings.Current.Address = address;
+        UpdateConnectionStatus(FsConnectionState.Connecting);
+        bool connected = false;
+        try { connected = await AppServices.FsApi.ConnectAsync(address); }
+        catch { /* state-change event drives the UI; ConnectAsync logs the detail */ }
+        if (!connected && !string.IsNullOrWhiteSpace(previous)) InstrumentSettings.Current.Address = previous;
+    }
+
+    private void ConnectButton_Click(object sender, RoutedEventArgs e)
+        => _ = TryConnectAsync(InstrumentSettings.Current.Address);
+
+    private void GearConnect_Click(object sender, RoutedEventArgs e)
+    {
+        ConnFlyout?.Hide();
+        _ = TryConnectAsync(AddressBox.Text);
+    }
+
+    private async void GearDisconnect_Click(object sender, RoutedEventArgs e)
+    {
+        ConnFlyout?.Hide();
+        try { await AppServices.FsApi.DisconnectAsync(); } catch { }
+    }
+
+    private void AutoConnectToggle_Toggled(object sender, RoutedEventArgs e)
+        => InstrumentSettings.Current.AutoConnect = AutoConnectToggle.IsOn;
+
+    private async void SimToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        try { await AppServices.Instrument.SetUseSimulationAsync(SimToggle.IsOn); } catch { }
+        UpdateConnectionStatus(AppServices.FsApi.ConnectionState);
+    }
+
+    // Populate the flyout from current settings each time it opens (the address: the last instrument that connected).
+    private void ConnFlyout_Opening(object? sender, object e)
+    {
+        AddressBox.Text = InstrumentSettings.Current.Address;
+        AutoConnectToggle.IsOn = InstrumentSettings.Current.AutoConnect;
+        SimToggle.IsOn = InstrumentSettings.Current.UseSimulation;
+    }
+
+    /// <summary>The address box has the keyboard, its text selected: type the IP, then Enter connects.</summary>
+    private void ConnFlyout_Opened(object? sender, object e)
+    {
+        AddressBox.Focus(FocusState.Programmatic);
+        AddressBox.SelectAll();
+    }
+
+    private void AddressBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Enter) return;
+        e.Handled = true;
+        GearConnect_Click(sender, e);
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        _clockTimer.Stop();
+        AppServices.FsApi.ConnectionStateChanged -= OnConnectionStateChanged;
+        SetupNavigator.WizardRequested -= OnWizardRequested;
+        TutorialNavigator.TutorialRequested -= OnTutorialRequested;
+        TutorialBuilderBridge.Changed -= OnBuilderBridgeChanged;
+        ViewModels.PlotStudioState.OpenRequested -= OnPlotStudioRequested;
+        FactorySetupSettings.Current.Changed -= OnFactorySetupSettingsChanged;
+    }
+
+    // Changed fires on the UI thread (the Options toggles run there).
+    private void OnFactorySetupSettingsChanged(object? sender, EventArgs e) => ApplyFactorySetupVisibility();
+
+    private void ApplyFactorySetupVisibility()
+    {
+        bool enabled = FactorySetupSettings.Current.ModeEnabled;
+        FactorySetupNavItem.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+
+        // If the mode is switched OFF while the Factory Setup page is showing, return home.
+        if (!enabled && ContentFrame.Content is FactorySetupPage)
+        {
+            NavigateToDashboardItem();
+            _navigation.Navigate(typeof(DashboardPage));
+        }
+    }
+
+    private void OnWizardRequested() => _navigation.Navigate(typeof(SetupWizardPage));
+
+    /// <summary>Tutorial Builder asked for target capture or a preview: both need the Dashboard
+    /// (its coach host consumes the pending request once loaded).</summary>
+    private void OnBuilderBridgeChanged()
+    {
+        if (!TutorialBuilderBridge.CapturePending
+            && TutorialBuilderBridge.PreviewPending is null
+            && TutorialBuilderBridge.PreviewStep is null)
+            return;
+        if (ContentFrame.Content is DashboardPage) return;
+        NavigateToDashboardItem();
+        _navigation.Navigate(typeof(DashboardPage));
+    }
+
+    private void NavigateToDashboardItem()
+    {
+        foreach (var obj in NavView.MenuItems)
+        {
+            if (obj is NavigationViewItem item && item.Tag as string == "dashboard")
+            {
+                NavView.SelectedItem = item;
+                break;
+            }
+        }
+    }
+
+    private void OnTutorialRequested(string tutorialId)
+    {
+        // Prefer Dashboard so coach tips can target Analysis / Graphs / Results.
+        foreach (var obj in NavView.MenuItems)
+        {
+            if (obj is NavigationViewItem item && item.Tag as string == "dashboard")
+            {
+                NavView.SelectedItem = item;
+                break;
+            }
+        }
+
+        if (ContentFrame.Content is DashboardPage dash)
+        {
+            dash.StartTutorial(tutorialId);
+            return;
+        }
+
+        _navigation.Navigate(typeof(DashboardPage), tutorialId);
+    }
+
+    /// <summary>"Add to Plot Studio" (from any plot) asks the shell to show the Plot Studio page.</summary>
+    private void OnPlotStudioRequested()
+    {
+        foreach (var obj in NavView.MenuItems)
+        {
+            if (obj is NavigationViewItem item && item.Tag as string == "plotstudio")
+            {
+                if (!ReferenceEquals(NavView.SelectedItem, item))
+                    NavView.SelectedItem = item;
+                break;
+            }
+        }
+    }
+
+    private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        // Settings merged into Options (the nav settings gear is hidden).
+        if (args.SelectedItem is NavigationViewItem item)
+        {
+            switch (item.Tag)
+            {
+                case "options":
+                    _navigation.Navigate(typeof(OptionsPage));
+                    break;
+                case "plotstudio":
+                    _navigation.Navigate(typeof(PlotStudioPage));
+                    break;
+                case "factorysetup":
+                    _navigation.Navigate(typeof(FactorySetupPage));
+                    break;
+                default:
+                    _navigation.Navigate(typeof(DashboardPage));
+                    break;
+            }
+        }
+    }
+
+    private void OnConnectionStateChanged(object? sender, FsConnectionState state)
+    {
+        if (_dispatcher.HasThreadAccess)
+        {
+            UpdateConnectionStatus(state);
+        }
+        else
+        {
+            _dispatcher.TryEnqueue(() => UpdateConnectionStatus(state));
+        }
+    }
+
+    private void UpdateConnectionStatus(FsConnectionState state)
+    {
+        bool simulation = AppServices.Instrument.UseSimulation;
+        var orange = Color.FromArgb(255, 230, 145, 56);
+
+        string addr = InstrumentSettings.Current.Address;
+        (string text, Color color) = state switch
+        {
+            FsConnectionState.Connected when simulation => ("Simulation", orange),
+            FsConnectionState.Connected => (string.IsNullOrWhiteSpace(addr) ? "Connected" : $"Connected · {addr}", Color.FromArgb(255, 63, 185, 80)),
+            FsConnectionState.Connecting => ("Connecting…", Color.FromArgb(255, 227, 179, 65)),
+            FsConnectionState.Error => ("Connection error", Color.FromArgb(255, 248, 81, 73)),
+            _ => ("Disconnected", Color.FromArgb(255, 139, 148, 158)),
+        };
+
+        StatusText.Text = text;
+        StatusDot.Fill = new SolidColorBrush(color);
+
+        // Show the prominent Connect button only when there's nothing connected (and not while a
+        // connection attempt is in flight). Simulation counts as "connected" — no Connect needed.
+        bool showConnect = state is FsConnectionState.Disconnected or FsConnectionState.Error;
+        if (ConnectButton != null)
+            ConnectButton.Visibility = showConnect ? Visibility.Visible : Visibility.Collapsed;
+    }
+}

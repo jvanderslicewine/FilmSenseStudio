@@ -1,0 +1,3 @@
+Film_Sense_Layer SELLMEIER
+Sellmeier for Fused Silica, from Jellison
+1.099050	0.008514	0.000000	0.000000	0.000000	0.000000

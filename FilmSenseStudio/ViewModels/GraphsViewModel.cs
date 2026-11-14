@@ -1,0 +1,1363 @@
+#nullable disable
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using CommunityToolkit.Mvvm.ComponentModel;
+using FilmSenseStudio.Analysis;
+using FilmSenseStudio.Controls;
+using FilmSenseStudio.Data;
+using FilmSenseStudio.Services;
+using Microsoft.UI;
+using Windows.UI;
+
+namespace FilmSenseStudio.ViewModels;
+
+/// <summary>
+/// Drives the Graphs panel: spectral (Psi/Delta/N/C/S) and trajectory plots, double-Y axis,
+/// measured-vs-generated overlay, and the optical-constants (n/k) plot.
+/// </summary>
+public sealed partial class GraphsViewModel : ObservableObject
+{
+    private static readonly Color[] AnglePalette =
+    {
+        Colors.DeepSkyBlue, Colors.Orange, Colors.MediumSpringGreen, Colors.Violet, Colors.Gold,
+        Colors.Tomato, Colors.Aquamarine, Colors.HotPink,
+    };
+
+    private static readonly Color GeneratedColor = Colors.White;
+
+    // FilmSense brand defaults for Psi / Delta on the standard graphs.
+    private static readonly Color FsPsiRed = Color.FromArgb(255, 0xA6, 0x19, 0x2E);
+    private static readonly Color FsDeltaGold = Color.FromArgb(255, 0xD4, 0xAF, 0x37);
+
+    /// <summary>
+    /// Color for channel <paramref name="channel"/> (0=primary, 1=secondary, 2=tertiary) of sample
+    /// <paramref name="sampleIndex"/>. Each sample rotates the palette by 3 (coprime with its length of 8),
+    /// so in multi-sample overlays every dataset gets a distinct color while the channels within one
+    /// sample stay distinct too. Sample 0 keeps the historical palette[0..2] colors.
+    /// </summary>
+    private static Color SampleColor(int sampleIndex, int channel)
+        => AnglePalette[(Math.Max(0, sampleIndex) * 3 + channel) % AnglePalette.Length];
+
+    private readonly AnalysisSession _session = AppServices.Analysis;
+
+    public GraphsViewModel() : this(bindShortcuts: true) { }
+
+    /// <summary>
+    /// <paramref name="bindShortcuts"/> = false makes a SECONDARY instance (the dashboard's compact dynamic
+    /// preview) that only builds series — it must NOT seize the app-wide Ctrl+Y / Ctrl+P / Ctrl+D handlers,
+    /// which belong to the primary Graphs panel.
+    /// </summary>
+    public GraphsViewModel(bool bindShortcuts)
+    {
+        if (!bindShortcuts) return;
+
+        // App-wide shortcuts act on this instance's display state:
+        // Ctrl+Y toggles the double Y axis; Ctrl+P / Ctrl+D show Psi / Delta alone, and
+        // pressing again flips to the OTHER channel (Psi ⇄ Delta). Ctrl+Y returns to both.
+        AppShortcuts.ToggleDoubleY = () => DoubleYAxis = !DoubleYAxis;
+        AppShortcuts.TogglePsiOnly = () => ToggleSingleChannel("Psi");
+        AppShortcuts.ToggleDeltaOnly = () => ToggleSingleChannel("Delta");
+
+        // Once a fit is done the model is worth seeing between the measured wavelengths: Smooth plot comes on
+        // (the user can switch it off again; the next fit brings it back).
+        var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        _session.FitCompleted += (_, outcome) =>
+        {
+            if (outcome is not { Succeeded: true }) return;
+            if (dispatcher == null || dispatcher.HasThreadAccess) SmoothPlot = true;
+            else dispatcher.TryEnqueue(() => SmoothPlot = true);
+        };
+        // Clear model: no model curve to smooth -- Smooth Plot goes off (the next fit turns it back on)
+        _session.ModelCleared += (_, _) =>
+        {
+            if (dispatcher == null || dispatcher.HasThreadAccess) SmoothPlot = false;
+            else dispatcher.TryEnqueue(() => SmoothPlot = false);
+        };
+    }
+
+    private void ToggleSingleChannel(string channel)
+    {
+        if (IsTrajectory) IsTrajectory = false;   // Psi/Delta live on the spectral view
+
+        string other = channel == "Psi" ? "Delta" : "Psi";
+        string target = !DoubleYAxis && SelectedDataParameter == channel ? other : channel;
+        if (DataParameters.Contains(target)) SelectedDataParameter = target;
+        DoubleYAxis = false;
+    }
+
+    [ObservableProperty]
+    private bool _isTrajectory;
+
+    [ObservableProperty]
+    private string _selectedDataParameter = "Psi";
+
+    [ObservableProperty]
+    private bool _doubleYAxis;
+
+    /// <summary>When on, a measured+generated pair is collapsed to a single residual curve (measured − model).</summary>
+    [ObservableProperty]
+    private bool _differenceMode;
+
+    [ObservableProperty]
+    private bool _graphAllSamples;
+
+    /// <summary>True while the Dynamic tab is active: the data menu folds in hardware/scalar and
+    /// per-point fit-result params, and the plot is driven by (param, wavelength) vs time.</summary>
+    [ObservableProperty]
+    private bool _isDynamicMode;
+
+    /// <summary>Per-point fit-result names (n/k/Thickness/MSE) folded into the dynamic param menu; set by the panel.</summary>
+    public IReadOnlyList<string> DynamicModelResultNames { get; set; } = System.Array.Empty<string>();
+
+    partial void OnIsDynamicModeChanged(bool value) => RebuildDataParameters(resetSelection: true);
+
+    public ObservableCollection<string> DataParameters { get; } = new() { "Psi", "Delta", "N", "C", "S", "DOP" };
+
+    public event Action SeriesInvalidated;
+
+    partial void OnIsTrajectoryChanged(bool value)
+    {
+        RebuildDataParameters(resetSelection: true);
+        SeriesInvalidated?.Invoke();
+    }
+
+    partial void OnSelectedDataParameterChanged(string value) => SeriesInvalidated?.Invoke();
+    partial void OnDoubleYAxisChanged(bool value) => SeriesInvalidated?.Invoke();
+    partial void OnPlotVsAngleChanged(bool value) => SeriesInvalidated?.Invoke();
+    partial void OnDifferenceModeChanged(bool value) => SeriesInvalidated?.Invoke();
+    partial void OnGraphAllSamplesChanged(bool value) => SeriesInvalidated?.Invoke();
+
+    /// <summary>X axis = angle of incidence: one curve per wavelength (multi-angle data only).</summary>
+    [ObservableProperty]
+    private bool _plotVsAngle;
+
+    /// <summary>True when any loaded dataset carries more than one angle (gates the vs-angle toggle).</summary>
+    public bool HasMultipleAngles
+    {
+        get
+        {
+            foreach (var smp in _session.Store.Samples)
+            {
+                if (smp.IsIntensity && (smp.Intensity?.AnglesOfIncidence.Count ?? 0) > 1) return true;
+                if (!smp.IsIntensity && (smp.Data?.AnglesOfIncidence.Count ?? 0) > 1) return true;
+            }
+
+            return (_session.MeasuredData?.AnglesOfIncidence.Count ?? 0) > 1;
+        }
+    }
+
+    /// <summary>Re-evaluates the vs-angle gate after data changes (auto-off when it no longer applies).</summary>
+    public void RefreshAngleModeState()
+    {
+        OnPropertyChanged(nameof(HasMultipleAngles));
+        if (PlotVsAngle && !HasMultipleAngles)
+            PlotVsAngle = false;
+    }
+
+    /// <summary>Optical-properties channel filter: 0 = n + k, 1 = n only, 2 = k only.</summary>
+    [ObservableProperty]
+    private int _nkChannelMode;
+
+    partial void OnNkChannelModeChanged(int value) => SeriesInvalidated?.Invoke();
+
+    /// <summary>
+    /// Smooth Plot: the model draws as a SMOOTH dense-grid curve (2 nm for parameterized layers, capped
+    /// at the coarsest tabulated layer's resolution) while the measured multi-wavelength data draws as
+    /// circles — the spectroscopic view of how the model fits the discrete LED wavelengths.
+    /// </summary>
+    [ObservableProperty]
+    private bool _smoothPlot;
+
+    partial void OnSmoothPlotChanged(bool value)
+    {
+        _session.SmoothPlotEnabled = value;
+        _ = _session.GenerateAsync();   // (re)builds or clears the dense model curves; GeneratedChanged refreshes
+    }
+
+    public void Invalidate() => SeriesInvalidated?.Invoke();
+
+    /// <summary>True when samples exist and ALL are selected — drives the "All samples" toggle's checked state.</summary>
+    public bool AllSamplesSelected => _session.Store.Count > 0 && _session.Store.Samples.All(s => s.IsSelected);
+
+    /// <summary>Selects every loaded sample (and enables overlay) so the spectral plot shows them all.</summary>
+    public void SelectAllSamples()
+    {
+        foreach (var s in _session.Store.Samples) s.IsSelected = true;
+        GraphAllSamples = true;
+        OnPropertyChanged(nameof(AllSamplesSelected));
+        Invalidate();
+    }
+
+    /// <summary>Re-fires the All-samples toggle state (call after a chip click changes a sample's IsSelected).</summary>
+    public void RefreshAllSamplesState() => OnPropertyChanged(nameof(AllSamplesSelected));
+
+    // ---- Main plot (spectral / trajectory) ------------------------------
+
+    private sealed class PlotPair
+    {
+        public SampleDataType Kind;
+        public EllipsometryData EllMeas;
+        public EllipsometryData EllGen;
+        public EllipsometryData EllSmooth;   // dense-grid model curve (Smooth Plot), or null
+        public IntensityData IntMeas;
+        public IntensityData IntGen;
+        public string Label = string.Empty;
+    }
+
+    /// <summary>
+    /// What the main graph shows while it has no data: the axes of the CURRENT channel selection
+    /// (Psi 0–90°, Delta over its [-90, 270) wrap, N/C/S −1…1, R/T 0…1; a trajectory plots channel
+    /// vs channel; vs-angle mode uses 40–80°), so the empty graph already reads as that graph.
+    /// </summary>
+    public Controls.EmptyAxesSpec EmptyMainAxes()
+    {
+        string p = string.IsNullOrEmpty(SelectedDataParameter) ? "Psi" : SelectedDataParameter;
+        if (IsTrajectory)
+        {
+            var (xKey, yKey) = ParseTrajectory(p);
+            return Controls.EmptyAxesSpec.ChannelVsChannel(AxisTitleFor(xKey), AxisTitleFor(yKey));
+        }
+
+        if (PlotVsAngle && !IsDynamicMode)
+        {
+            var (yMin, yMax, yTick) = Controls.EmptyAxesSpec.ChannelRange(p);
+            return new Controls.EmptyAxesSpec(40, 80, 10, p, yMin, yMax, yTick);
+        }
+
+        if (DoubleYAxis && p is not ("R" or "T"))
+            return p is "Psi" or "Delta"
+                ? Controls.EmptyAxesSpec.Spectral("Psi", "Delta")
+                : Controls.EmptyAxesSpec.Spectral("N", "S");   // N & C share the primary axis
+        return Controls.EmptyAxesSpec.Spectral(p);
+    }
+
+    private string EmptyMainXTitle()
+    {
+        if (IsTrajectory && !string.IsNullOrEmpty(SelectedDataParameter))
+            return AxisTitleFor(ParseTrajectory(SelectedDataParameter).xKey);
+        return PlotVsAngle && !IsDynamicMode ? "Angle of incidence (°)" : UnitConverter.WavelengthAxisTitle;
+    }
+
+    private string EmptyMainTitle()
+    {
+        string p = string.IsNullOrEmpty(SelectedDataParameter) ? "Psi" : SelectedDataParameter;
+        if (IsTrajectory) return $"Trajectory ({p})";
+        if (p is "R") return "Reflectance";
+        if (p is "T") return "Transmittance";
+        return DoubleYAxis ? (p is "Psi" or "Delta" ? "Psi & Delta" : "N, C & S") : p;
+    }
+
+    /// <summary>The n,k graph's empty axes: n (or e1) on the primary axis, k (or e2) on the second.</summary>
+    public Controls.EmptyAxesSpec EmptyNkAxes()
+    {
+        string pl = UnitConverter.PrimaryOpticalLabel, sl = UnitConverter.SecondaryOpticalLabel;
+        return NkChannelMode switch
+        {
+            1 => Controls.EmptyAxesSpec.Spectral(pl),
+            2 => Controls.EmptyAxesSpec.Spectral(sl),
+            _ => Controls.EmptyAxesSpec.Spectral(pl, sl),
+        };
+    }
+
+    public (List<PlotSeries> series, string xTitle, string dataTitle) BuildMainSeries()
+    {
+        if (_session.CurrentSystemModel is { } system) return BuildSystemSpectralSeries(system);
+
+        var series = new List<PlotSeries>();
+        var pairs = GetPlotPairs();
+        if (pairs.Count == 0 || string.IsNullOrEmpty(SelectedDataParameter))
+            return (series, EmptyMainXTitle(), EmptyMainTitle());   // empty axes: see EmptyMainAxes
+
+        if (IsTrajectory)
+        {
+            foreach (var p in pairs.Where(p => p.Kind == SampleDataType.Ellipsometry))
+            {
+                if (p.EllMeas != null) AddTrajectory(series, p.EllMeas, isGenerated: false);
+                if (p.EllGen != null) AddTrajectory(series, p.EllGen, isGenerated: true);
+            }
+
+            var (xKey, _) = ParseTrajectory(SelectedDataParameter);
+            return (series, AxisTitleFor(xKey), $"Trajectory ({SelectedDataParameter})");
+        }
+
+        // X = angle of incidence: one curve per wavelength (Brewster scans, angle sweeps).
+        if (PlotVsAngle && !IsDynamicMode)
+        {
+            bool bundledA = SelectedDataParameter is "R" or "T";
+            int sa = 0;
+            foreach (var p in pairs)
+            {
+                if (p.Kind == SampleDataType.Ellipsometry)
+                {
+                    if (bundledA)
+                    {
+                        var meas = SelectedDataParameter == "R" ? p.EllMeas?.Reflectance : p.EllMeas?.Transmittance;
+                        var gen = SelectedDataParameter == "R" ? p.EllGen?.Reflectance : p.EllGen?.Transmittance;
+                        if (meas != null) AddReflectanceVsAngle(series, meas, isGenerated: false, p.Label, sa);
+                        if (gen != null) AddReflectanceVsAngle(series, gen, isGenerated: true, p.Label, sa);
+                    }
+                    else
+                    {
+                        if (p.EllMeas != null) AddSpectralVsAngle(series, p.EllMeas, isGenerated: false, p.Label, sa);
+                        if (p.EllGen != null) AddSpectralVsAngle(series, p.EllGen, isGenerated: true, p.Label, sa);
+                    }
+                }
+                else
+                {
+                    if (p.IntMeas != null) AddReflectanceVsAngle(series, p.IntMeas, isGenerated: false, p.Label, sa);
+                    if (p.IntGen != null) AddReflectanceVsAngle(series, p.IntGen, isGenerated: true, p.Label, sa);
+                }
+
+                sa++;
+            }
+
+            string angleTitle = bundledA
+                ? (SelectedDataParameter == "R" ? "Reflectance vs angle" : "Transmittance vs angle")
+                : $"{SelectedDataParameter} vs angle";
+            return (series, "Angle of incidence (\u00b0)", angleTitle);
+        }
+
+        // Bundled view channel: plot the ellipsometry datasets' attached R/T instead of Psi/Delta.
+        bool bundledChannel = SelectedDataParameter is "R" or "T";
+
+        bool anyEll = false, anyInt = false;
+        int si = 0;   // sample index: rotates the palette so each overlaid dataset gets its own color
+        foreach (var p in pairs)
+        {
+            if (p.Kind == SampleDataType.Ellipsometry)
+            {
+                if (bundledChannel)
+                {
+                    var meas = SelectedDataParameter == "R" ? p.EllMeas?.Reflectance : p.EllMeas?.Transmittance;
+                    var gen = SelectedDataParameter == "R" ? p.EllGen?.Reflectance : p.EllGen?.Transmittance;
+                    if (meas != null) { AddReflectance(series, meas, isGenerated: false, p.Label, si); anyInt = true; }
+                    if (gen != null) AddReflectance(series, gen, isGenerated: true, p.Label, si);
+                }
+                else if (DifferenceMode && p.EllMeas != null && p.EllGen != null)
+                {
+                    AddSpectralDifference(series, p.EllMeas, p.EllGen, p.Label, si);
+                    anyEll = true;
+                }
+                else
+                {
+                    // Smooth Plot: measured data as solid points, model as a smooth SOLID dense-grid curve.
+                    bool smooth = SmoothPlot && p.EllSmooth != null;
+                    if (p.EllMeas != null) AddSpectral(series, p.EllMeas, isGenerated: false, p.Label, si, markersOnly: smooth);
+                    var gen = smooth ? p.EllSmooth : p.EllGen;
+                    if (gen != null) AddSpectral(series, gen, isGenerated: true, p.Label, si, markersOnly: false, smoothCurve: smooth);
+                    anyEll = true;
+                }
+            }
+            else
+            {
+                if (p.IntMeas != null) AddReflectance(series, p.IntMeas, isGenerated: false, p.Label, si);
+                if (p.IntGen != null) AddReflectance(series, p.IntGen, isGenerated: true, p.Label, si);
+                anyInt = true;
+            }
+
+            si++;
+        }
+
+        bool showingResidual = DifferenceMode && anyEll && !bundledChannel;
+
+        // The title says WHAT is plotted and FOR WHICH data file: "Psi & Delta for Ta2O5 on SiO2".
+        string fileStem = System.IO.Path.GetFileNameWithoutExtension(
+            Services.AppServices.Analysis.LastFileName ?? string.Empty);
+        string forFile = string.IsNullOrWhiteSpace(fileStem) ? string.Empty : $" for {fileStem}";
+        string spectralName = DoubleYAxis
+            ? (SelectedDataParameter is "Psi" or "Delta" ? "Psi & Delta" : "N, C & S")
+            : SelectedDataParameter;
+        string title = bundledChannel
+            ? (SelectedDataParameter == "R" ? "Reflectance" : "Transmittance") + forFile
+            : (anyInt && !anyEll ? $"Reflectance / Transmittance{forFile}"
+                : showingResidual ? $"Residual ({SelectedDataParameter}: meas − model)" : $"{spectralName}{forFile}");
+        return (series, UnitConverter.WavelengthAxisTitle, title);
+    }
+
+    /// <summary>The ellipsometry dataset currently driving the spectral view (for the R/T channel).</summary>
+    private EllipsometryData ActiveEllipsometry()
+    {
+        if (_session.Store.Count > 0)
+        {
+            var active = _session.Store.ActiveSample;
+            if (active != null && !active.IsIntensity && active.Data != null) return active.Data;
+            var ell = _session.Store.Samples.FirstOrDefault(s => !s.IsIntensity && s.Data != null);
+            return ell?.Data ?? _session.MeasuredData;
+        }
+
+        return _session.MeasuredData;
+    }
+
+    /// <summary>
+    /// Rebuilds the data-channel dropdown. In spectral mode the base list (Psi/Delta/N/C/S) is
+    /// extended with R/T when the active ellipsometry dataset has bundled reflectance/transmittance.
+    /// </summary>
+    public void RefreshDataParameters() => RebuildDataParameters(resetSelection: false);
+
+    /// <summary>
+    /// Guards <see cref="RebuildDataParameters"/> against re-entrancy: editing <see cref="DataParameters"/>
+    /// makes the bound ComboBox push a new <see cref="SelectedDataParameter"/>, whose change handler calls
+    /// back into this method. Modifying the collection again while the outer CollectionChanged is still
+    /// dispatching throws a WinRT "collection modification in progress" COMException, so the nested call
+    /// must bail — the outer pass already computes the correct final list.
+    /// </summary>
+    private bool _rebuildingDataParameters;
+
+    private void RebuildDataParameters(bool resetSelection)
+    {
+        if (_rebuildingDataParameters) return;
+        _rebuildingDataParameters = true;
+        try
+        {
+            RebuildDataParametersCore(resetSelection);
+        }
+        finally
+        {
+            _rebuildingDataParameters = false;
+        }
+    }
+
+    private void RebuildDataParametersCore(bool resetSelection)
+    {
+        List<string> desired;
+        if (_session.CurrentSystemModel is { } system)
+        {
+            desired = SystemDataParameters(system);
+        }
+        else if (IsDynamicMode)
+        {
+            // Dynamic tab: per-wavelength channels + folded-in hardware/scalar params, plus per-point
+            // fit-result params (n/k/Thickness/MSE) when a model fit has been computed. Live and loaded
+            // expose slightly different channels (the live stream carries Psi/Delta/P; a loaded series
+            // also carries N/C/S/DOP/Int derived from them).
+            if (AppServices.Measurement.IsCapturing)
+            {
+                desired = new List<string> { "Psi", "Delta", "P" };
+                foreach (var s in LiveScalarNames()) if (!desired.Contains(s)) desired.Add(s);
+            }
+            else
+            {
+                desired = new List<string> { "Psi", "Delta", "N", "C", "S", "DOP", "Int" };
+                var dyn = _session.CurrentDynamic;
+                if (dyn?.DynamicScalars != null)
+                    foreach (var k in dyn.DynamicScalars.Keys) if (!desired.Contains(k)) desired.Add(k);
+            }
+
+            if (DynamicModelResultNames != null)
+                foreach (var m in DynamicModelResultNames) if (!desired.Contains(m)) desired.Add(m);
+        }
+        else if (IsTrajectory)
+        {
+            desired = new List<string> { "N vs C", "S vs C", "S vs N", "Psi vs Delta" };
+        }
+        else
+        {
+            var ell = ActiveEllipsometry();
+            // Psi-only data (no Delta measured): its Delta/C/S/DOP arrays are placeholders, so
+            // offering them would plot fabricated zeros against real model curves.
+            desired = ell is { HasDelta: false }
+                ? new List<string> { "Psi", "N" }
+                : new List<string> { "Psi", "Delta", "N", "C", "S", "DOP" };
+            if (ell?.Reflectance != null) desired.Add("R");
+            if (ell?.Transmittance != null) desired.Add("T");
+        }
+
+        // Sync incrementally (do NOT Clear) so the bound ComboBox never momentarily drops its
+        // selection - a full Clear() pushes SelectedItem=null back into SelectedDataParameter and
+        // crashes the plot build. Remove extras, then insert missing items in the desired order.
+        for (int i = DataParameters.Count - 1; i >= 0; i--)
+            if (!desired.Contains(DataParameters[i])) DataParameters.RemoveAt(i);
+
+        for (int i = 0; i < desired.Count; i++)
+        {
+            if (i >= DataParameters.Count)
+                DataParameters.Add(desired[i]);
+            else if (DataParameters[i] != desired[i])
+                DataParameters.Insert(i, desired[i]);
+        }
+
+        if (resetSelection || string.IsNullOrEmpty(SelectedDataParameter) || !desired.Contains(SelectedDataParameter))
+            SelectedDataParameter = desired.Count > 0 ? desired[0] : "Psi";
+    }
+
+    /// <summary>Known non-per-wavelength stream channels surfaced as selectable dynamic params.</summary>
+    private static readonly HashSet<string> LiveScalarAllow =
+        new(StringComparer.OrdinalIgnoreCase) { "AlignX", "AlignY", "AveInt", "AvgInt", "Intensity", "Temp" };
+
+    private static List<string> LiveScalarNames()
+    {
+        var result = new List<string>();
+        foreach (var nm in AppServices.Measurement.Dynamic.GetNames())
+            if (LiveScalarAllow.Contains(nm)) result.Add(nm);
+        return result;
+    }
+
+    private static bool IsChannelToken(string token)
+    {
+        if (string.IsNullOrEmpty(token)) return false;
+        if (token.Equals("Psi", StringComparison.OrdinalIgnoreCase) ||
+            token.Equals("Delta", StringComparison.OrdinalIgnoreCase) ||
+            token.Equals("Int", StringComparison.OrdinalIgnoreCase)) return true;
+        return token.Length == 1 && "NCSPI".IndexOf(char.ToUpperInvariant(token[0])) >= 0;
+    }
+
+    // ---- Dynamic plot driver: (param, wavelength) -> time series -------------
+
+    /// <summary>The wavelength grid (nm) for the dynamic view: the loaded series, or the live scan's grid.</summary>
+    public IReadOnlyList<double> DynamicWavelengthGrid()
+    {
+        if (AppServices.Measurement.IsCapturing)
+        {
+            var w = AppServices.Measurement.Wavelengths;
+            return w != null ? (IReadOnlyList<double>)w : System.Array.Empty<double>();
+        }
+        var dyn = _session.CurrentDynamic;
+        return dyn?.Wavelengths != null ? dyn.Wavelengths : (IReadOnlyList<double>)System.Array.Empty<double>();
+    }
+
+    /// <summary>True when the param is a wavelength-independent series (a scalar or a per-point fit result).</summary>
+    public bool DynamicParamIsWavelengthFree(string param)
+    {
+        if (string.IsNullOrEmpty(param)) return true;
+        if (DynamicModelResultNames != null && DynamicModelResultNames.Contains(param)) return true;
+        if (AppServices.Measurement.IsCapturing)
+            return LiveScalarAllow.Contains(param);
+        var dyn = _session.CurrentDynamic;
+        return dyn?.DynamicScalars != null && dyn.DynamicScalars.ContainsKey(param);
+    }
+
+    /// <summary>
+    /// Builds the dynamic time series for the selected (<paramref name="param"/>, wavelength). Routes a
+    /// per-point fit-result param to the model series (X = point #), a scalar param to its own series
+    /// (wavelength ignored), and a per-wavelength channel to one or all wavelengths overlaid (X = time).
+    /// </summary>
+    /// <summary>
+    /// Builds the dynamic (vs-time) series for a parameter. <paramref name="wavelengths"/> selects which
+    /// per-wavelength channels overlay — null or empty means ALL measured wavelengths; otherwise just those
+    /// (matched to the nearest measured λ). When <paramref name="uptoIndex"/> is given, each series is
+    /// truncated to the first (uptoIndex + 1) time points — the "reveal as time goes" playback effect.
+    /// </summary>
+    public (List<PlotSeries> series, string xTitle, string dataTitle) BuildDynamicSeriesFor(
+        string param, IReadOnlyList<double> wavelengths, AnalysisSession.DynamicAnalysisResults results,
+        int? uptoIndex = null)
+    {
+        var r = BuildDynamicSeriesForCore(param, wavelengths, results);
+        if (uptoIndex is int lim)
+            return (r.series.Select(s => CloneTruncated(s, lim + 1)).ToList(), r.xTitle, r.dataTitle);
+        return r;
+    }
+
+    /// <summary>Clones a series with its X/Y/YError arrays cut to at most <paramref name="n"/> leading points
+    /// (time-ordered), preserving all styling. Used for progressive "reveal over time" playback.</summary>
+    private static PlotSeries CloneTruncated(PlotSeries s, int n)
+    {
+        if (n < 0) n = 0;
+        static double[] Slice(double[] a, int n) => a == null ? null : (a.Length <= n ? a : a.Take(n).ToArray());
+        return new PlotSeries
+        {
+            X = Slice(s.X, n) ?? System.Array.Empty<double>(),
+            Y = Slice(s.Y, n) ?? System.Array.Empty<double>(),
+            YError = Slice(s.YError, n),
+            Color = s.Color,
+            Thickness = s.Thickness,
+            Name = s.Name,
+            IsDashed = s.IsDashed,
+            LineStyle = s.LineStyle,
+            IsScatter = s.IsScatter,
+            IsOutline = s.IsOutline,
+            MarkerSize = s.MarkerSize,
+            YAxisId = s.YAxisId,
+            YAxisLabel = s.YAxisLabel,
+        };
+    }
+
+    private (List<PlotSeries> series, string xTitle, string dataTitle) BuildDynamicSeriesForCore(
+        string param, IReadOnlyList<double> wavelengths, AnalysisSession.DynamicAnalysisResults results)
+    {
+        var empty = new List<PlotSeries>();
+        if (string.IsNullOrEmpty(param)) return (empty, "Time [s]", "Dynamic");
+
+        // 1) Per-point fit-result param (n/k/Thickness/MSE).
+        if (results?.Series != null && results.Series.ContainsKey(param))
+            return BuildDynamicModelSeries(results, param);
+
+        bool live = AppServices.Measurement.IsCapturing;
+
+        // 2) Scalar / hardware param (no wavelength).
+        if (live)
+        {
+            if (LiveScalarAllow.Contains(param) && AppServices.Measurement.Dynamic.GetNames().Contains(param))
+                return BuildDynamicSeries(param);
+        }
+        else
+        {
+            var dyn = _session.CurrentDynamic;
+            if (dyn?.DynamicScalars != null && dyn.DynamicScalars.ContainsKey(param))
+                return BuildDynamicMeasurementSeries(dyn, param);
+        }
+
+        // 3) Per-wavelength channel: the selected wavelengths overlaid (null/empty ⇒ all).
+        var grid = DynamicWavelengthGrid();
+        if (grid.Count == 0) return (empty, "Time [s]", $"Dynamic ({param})");
+        List<double> targets = (wavelengths == null || wavelengths.Count == 0)
+            ? grid.ToList()
+            : grid.Where(w => wavelengths.Any(sw => Math.Abs(w - sw) < 0.5)).ToList();
+        if (targets.Count == 0) targets = grid.ToList();   // selection matched nothing → fall back to all
+
+        var series = new List<PlotSeries>();
+        int ci = 0;
+        foreach (var wl in targets)
+        {
+            var sub = live ? BuildLiveChannelAt(param, wl)
+                           : BuildDynamicMeasurementSeries(_session.CurrentDynamic, $"{param} {wl:0}nm");
+            foreach (var s in sub.series)
+            {
+                s.Color = AnglePalette[ci % AnglePalette.Length];
+                s.Name = $"{param} {wl:0}nm";
+                s.YAxisLabel = param;
+                series.Add(s);
+            }
+            ci++;
+        }
+        return (series, "Time [s]", $"Dynamic ({param})");
+    }
+
+    /// <summary>Resolves a live-stream per-wavelength series by matching a wavelength to its LED label.</summary>
+    private (List<PlotSeries> series, string xTitle, string dataTitle) BuildLiveChannelAt(string channel, double wl)
+    {
+        var empty = (new List<PlotSeries>(), "Time [s]", "Dynamic");
+        var names = AppServices.Measurement.Dynamic.GetNames();
+        var wls = AppServices.Measurement.Wavelengths;
+        if (wls == null || wls.Length == 0) return empty;
+
+        // LED labels in first-appearance order, parallel to the wavelength grid.
+        var ledOrder = new List<string>();
+        foreach (var nm in names)
+        {
+            int sp = Math.Max(nm.LastIndexOf(' '), nm.LastIndexOf('_'));
+            if (sp <= 0) continue;
+            string led = nm.Substring(0, sp);
+            if (!IsChannelToken(nm.Substring(sp + 1))) continue;
+            if (!ledOrder.Any(l => l.Equals(led, StringComparison.OrdinalIgnoreCase))) ledOrder.Add(led);
+        }
+        if (ledOrder.Count == 0) return empty;
+
+        int k = 0; double best = double.MaxValue;
+        for (int i = 0; i < wls.Length; i++)
+        {
+            double d = Math.Abs(wls[i] - wl);
+            if (d < best) { best = d; k = i; }
+        }
+        if (k >= ledOrder.Count) return empty;
+        return BuildDynamicSeries($"{ledOrder[k]} {channel}");
+    }
+
+    private List<PlotPair> GetPlotPairs()
+    {
+        var list = new List<PlotPair>();
+        // Overlay when "graph all" is on OR whenever more than one sample is selected (so multi-select
+        // always plots every selected sample, not just the active one).
+        bool all = (_session.IsMultiSample || _session.HasIntensitySamples)
+                   && (GraphAllSamples || _session.Store.GetSelectedSamples().Count > 1);
+
+        if (_session.Store.Count > 0 && all)
+        {
+            var selected = _session.Store.GetSelectedSamples();
+            for (int i = 0; i < selected.Count; i++)
+                list.Add(PairFromSample(selected[i], i));
+        }
+        else if (_session.Store.Count > 0)
+        {
+            // Single view follows the active sample (defaults to sample 0: the first ellipsometry
+            // dataset for appended R/T, or the reflectance dataset when opened standalone).
+            var active = _session.Store.ActiveSample ?? _session.Store.Samples.FirstOrDefault();
+            if (active != null) list.Add(PairFromSample(active, IndexInSelected(active)));
+        }
+        else if (_session.MeasuredData != null)
+        {
+            list.Add(new PlotPair
+            {
+                Kind = SampleDataType.Ellipsometry,
+                EllMeas = _session.MeasuredData,
+                EllGen = _session.GeneratedData,
+                EllSmooth = _session.SmoothGeneratedData,
+            });
+        }
+
+        return list;
+    }
+
+    private int IndexInSelected(Data.SampleEntry sample)
+    {
+        var selected = _session.Store.GetSelectedSamples();
+        return selected.IndexOf(sample);
+    }
+
+    private PlotPair PairFromSample(Data.SampleEntry s, int generatedIndex)
+    {
+        if (s.IsIntensity)
+        {
+            IntensityData gen = generatedIndex >= 0 && generatedIndex < _session.PerSampleGeneratedIntensity.Count
+                ? _session.PerSampleGeneratedIntensity[generatedIndex]
+                : _session.PerSampleGeneratedIntensity.FirstOrDefault(x => x != null);
+            return new PlotPair { Kind = s.DataType, IntMeas = s.Intensity, IntGen = gen, Label = s.Label };
+        }
+
+        EllipsometryData genE = generatedIndex >= 0 && generatedIndex < _session.PerSampleGenerated.Count
+            ? _session.PerSampleGenerated[generatedIndex]
+            : _session.GeneratedData;
+        EllipsometryData genS = generatedIndex >= 0 && generatedIndex < _session.PerSampleSmoothGenerated.Count
+            ? _session.PerSampleSmoothGenerated[generatedIndex]
+            : _session.SmoothGeneratedData;
+        return new PlotPair { Kind = SampleDataType.Ellipsometry, EllMeas = s.Data, EllGen = genE, EllSmooth = genS, Label = s.Label };
+    }
+
+    /// <summary>Evenly spaced wavelength picks for angle-mode curves (dense simulated grids stay readable).</summary>
+    private static int[] PickWavelengthIndexes(int count, int cap = 8)
+    {
+        if (count <= cap) return Enumerable.Range(0, count).ToArray();
+        var idx = new int[cap];
+        for (int i = 0; i < cap; i++)
+            idx[i] = (int)Math.Round(i * (count - 1) / (double)(cap - 1));
+        return idx.Distinct().ToArray();
+    }
+
+    /// <summary>Selected ellipsometric channel vs angle of incidence — one curve per wavelength.</summary>
+    private void AddSpectralVsAngle(List<PlotSeries> series, EllipsometryData d, bool isGenerated, string label, int sampleIndex)
+    {
+        if (d?.Wavelengths == null || d.Wavelengths.Length == 0) return;
+        var src = SelectedDataParameter switch
+        {
+            "Delta" => d.Delta,
+            "N" => d.N,
+            "C" => d.C,
+            "S" => d.S,
+            "DOP" => d.Depolarization,
+            _ => d.Psi,
+        };
+        if (src == null || src.Count < 2) return;
+
+        var angles = d.AnglesOfIncidence;
+        int aCount = Math.Min(angles.Count, src.Count);
+        int k = 0;
+        foreach (int wi in PickWavelengthIndexes(d.Wavelengths.Length))
+        {
+            var xs = new List<double>(aCount);
+            var ys = new List<double>(aCount);
+            for (int a = 0; a < aCount; a++)
+            {
+                var arr = src[a];
+                if (arr == null || wi >= arr.Length) continue;
+                xs.Add(angles[a]);
+                ys.Add(arr[wi]);
+            }
+
+            if (xs.Count >= 2)
+            {
+                series.Add(new PlotSeries
+                {
+                    X = xs.ToArray(),
+                    Y = ys.ToArray(),
+                    Name = isGenerated
+                        ? $"/{SelectedDataParameter} Model {UnitConverter.WavelengthToDisplay(d.Wavelengths[wi]):G4}"
+                        : (string.IsNullOrEmpty(label)
+                            ? $"{SelectedDataParameter} {UnitConverter.WavelengthToDisplay(d.Wavelengths[wi]):G4}"
+                            : $"{label}: {UnitConverter.WavelengthToDisplay(d.Wavelengths[wi]):G4}"),
+                    Color = isGenerated ? GeneratedColor : SampleColor(sampleIndex, k),
+                    Thickness = 2.2,
+                    IsDashed = isGenerated,
+                    YAxisId = "Primary",
+                    YAxisLabel = SelectedDataParameter,
+                });
+            }
+
+            k++;
+        }
+    }
+
+    /// <summary>Intensity channels vs angle of incidence — one curve per wavelength (both
+    /// polarizations for polarized data).</summary>
+    private void AddReflectanceVsAngle(List<PlotSeries> series, IntensityData d, bool isGenerated, string label, int sampleIndex)
+    {
+        if (d?.Wavelengths == null || d.Wavelengths.Length == 0) return;
+        var angles = d.AnglesOfIncidence;
+        int aCount = Math.Min(angles.Count, d.Values.Count);
+        if (aCount < 2) return;
+
+        void AddChannel(List<double[]> src, string chan, int slotOffset)
+        {
+            int k = 0;
+            foreach (int wi in PickWavelengthIndexes(d.Wavelengths.Length))
+            {
+                var xs = new List<double>(aCount);
+                var ys = new List<double>(aCount);
+                for (int a = 0; a < aCount; a++)
+                {
+                    var arr = a < src.Count ? src[a] : null;
+                    if (arr == null || wi >= arr.Length) continue;
+                    xs.Add(angles[a]);
+                    ys.Add(arr[wi]);
+                }
+
+                if (xs.Count >= 2)
+                {
+                    series.Add(new PlotSeries
+                    {
+                        X = xs.ToArray(),
+                        Y = ys.ToArray(),
+                        Name = isGenerated
+                            ? $"/{chan} Model {UnitConverter.WavelengthToDisplay(d.Wavelengths[wi]):G4}"
+                            : (string.IsNullOrEmpty(label)
+                                ? $"{chan} {UnitConverter.WavelengthToDisplay(d.Wavelengths[wi]):G4}"
+                                : $"{label}: {chan} {UnitConverter.WavelengthToDisplay(d.Wavelengths[wi]):G4}"),
+                        Color = isGenerated ? GeneratedColor : SampleColor(sampleIndex, k + slotOffset),
+                        Thickness = 2.2,
+                        IsDashed = isGenerated,
+                        YAxisId = "Primary",
+                        YAxisLabel = d.DisplayChannel,
+                    });
+                }
+
+                k++;
+            }
+        }
+
+        AddChannel(d.Values, d.IsPolarized ? d.ChannelPLabel : d.DisplayChannel, 0);
+        if (d.IsPolarized)
+            AddChannel(d.SValues, d.ChannelSLabel, 1);
+    }
+
+    private void AddReflectance(List<PlotSeries> series, IntensityData d, bool isGenerated, string label, int sampleIndex = 0)
+    {
+        if (d?.Wavelengths == null || d.Wavelengths.Length == 0) return;
+        var angles = d.SelectedAngles.Count > 0 ? d.SelectedAngles : d.AnglesOfIncidence;
+        var x = UnitConverter.WavelengthArrayToDisplay(d.Wavelengths);
+
+        foreach (var angle in angles)
+        {
+            int idx = d.AnglesOfIncidence.IndexOf(angle);
+            if (idx < 0 || idx >= d.Values.Count) continue;
+            var y = d.Values[idx];
+            if (y == null || y.Length == 0) continue;
+
+            bool polarized = d.IsPolarized && idx < d.SValues.Count;
+            string chanP = polarized ? d.ChannelPLabel : d.DisplayChannel;
+            string name = isGenerated
+                ? "/" + (angles.Count > 1 ? $"{chanP} Model {angle:F1}°" : $"{chanP} Model")
+                : (string.IsNullOrEmpty(label)
+                    ? (angles.Count > 1 ? $"{chanP} {angle:F1}°" : chanP)
+                    : $"{label}: {chanP}");
+
+            series.Add(new PlotSeries
+            {
+                X = x,
+                Y = y,
+                Name = name,
+                Color = isGenerated ? GeneratedColor : SampleColor(sampleIndex, 0),
+                Thickness = 2.2,
+                IsDashed = isGenerated,
+                YAxisId = "Primary",
+                YAxisLabel = d.DisplayChannel,
+            });
+
+            if (polarized)
+            {
+                var ys = d.SValues[idx];
+                if (ys == null || ys.Length == 0) continue;
+                series.Add(new PlotSeries
+                {
+                    X = x,
+                    Y = ys,
+                    Name = isGenerated
+                        ? "/" + (angles.Count > 1 ? $"{d.ChannelSLabel} Model {angle:F1}°" : $"{d.ChannelSLabel} Model")
+                        : (string.IsNullOrEmpty(label)
+                            ? (angles.Count > 1 ? $"{d.ChannelSLabel} {angle:F1}°" : d.ChannelSLabel)
+                            : $"{label}: {d.ChannelSLabel}"),
+                    Color = isGenerated ? GeneratedColor : SampleColor(sampleIndex, 1),
+                    Thickness = 2.2,
+                    IsDashed = isGenerated,
+                    YAxisId = "Primary",
+                    YAxisLabel = d.DisplayChannel,
+                });
+            }
+        }
+    }
+
+    private void AddSpectral(List<PlotSeries> series, EllipsometryData d, bool isGenerated, string label, int sampleIndex = 0, bool markersOnly = false, bool smoothCurve = false)
+    {
+        // Smooth Plot points follow the red/green family convention: Psi is ALWAYS a red shade and
+        // Delta ALWAYS a green shade (shades rotate per sample), matching the n/k plot's families.
+        // Standard curves: the FilmSense brand DEFAULT — Psi = FS red, Delta = FS gold (the first
+        // sample; additional samples keep the rotating palette so they stay distinguishable).
+        Color PsiColor() => markersOnly ? NkRedShades[sampleIndex % NkRedShades.Length]
+            : sampleIndex == 0 ? FsPsiRed : SampleColor(sampleIndex, 0);
+        Color DeltaColor() => markersOnly ? NkGreenShades[sampleIndex % NkGreenShades.Length]
+            : sampleIndex == 0 ? FsDeltaGold : SampleColor(sampleIndex, 1);
+
+        if (DoubleYAxis)
+        {
+            if (SelectedDataParameter is "Psi" or "Delta")
+            {
+                AddParamSeries(series, d, "psi", "Primary", "Psi", isGenerated, label, PsiColor(), markersOnly, smoothCurve);
+                AddParamSeries(series, d, "delta", "Secondary", "Delta", isGenerated, label, DeltaColor(), markersOnly, smoothCurve);
+            }
+            else
+            {
+                AddParamSeries(series, d, "n", "Primary", "N", isGenerated, label, SampleColor(sampleIndex, 0), markersOnly, smoothCurve);
+                AddParamSeries(series, d, "c", "Primary", "C", isGenerated, label, SampleColor(sampleIndex, 2), markersOnly, smoothCurve);
+                AddParamSeries(series, d, "s", "Secondary", "S", isGenerated, label, SampleColor(sampleIndex, 1), markersOnly, smoothCurve);
+            }
+        }
+        else
+        {
+            string key = SelectedDataParameter.ToLowerInvariant();
+            string axisLabel = SelectedDataParameter;
+            var color = key == "psi" ? PsiColor() : key == "delta" ? DeltaColor() : SampleColor(sampleIndex, 0);
+            AddParamSeries(series, d, key, "Primary", axisLabel, isGenerated, label, color, markersOnly, smoothCurve);
+        }
+    }
+
+    private void AddParamSeries(List<PlotSeries> series, EllipsometryData d, string key, string axisId, string axisLabel, bool isGenerated, string sampleLabel, Color color, bool markersOnly = false, bool smoothCurve = false)
+    {
+        var angles = d.SelectedAngles.Count > 0 ? d.SelectedAngles : d.AnglesOfIncidence;
+        int ai = 0;
+        foreach (var angle in angles)
+        {
+            int idx = d.AnglesOfIncidence.IndexOf(angle);
+            if (idx < 0) continue;
+
+            double[] y;
+            try { y = d.GetData(key, idx); }
+            catch { continue; }
+            if (y == null || y.Length == 0) continue;
+
+            // Legend names stay minimal: "Psi", not "Psi [deg] 65.0deg" — the angle only appears
+            // when several angles are actually plotted, the sample label only in multi-sample.
+            string name;
+            if (isGenerated)
+            {
+                name = string.Empty;
+            }
+            else
+            {
+                string baseName = angles.Count > 1 ? $"{axisLabel} {angle:F1}°" : axisLabel;
+                name = string.IsNullOrEmpty(sampleLabel) ? baseName : $"{sampleLabel}: {baseName}";
+            }
+
+            // Model curves carry a real name (identifiable in Plot Studio / tooltips) but the
+            // leading "/" keeps them OUT of the standard graph legend.
+            if (isGenerated)
+                name = "/" + (angles.Count > 1 ? $"{axisLabel} Model {angle:F1}°" : $"{axisLabel} Model");
+
+            series.Add(new PlotSeries
+            {
+                X = UnitConverter.WavelengthArrayToDisplay(d.Wavelengths),
+                Y = y,
+                Name = name,
+                Color = isGenerated ? GeneratedColor : color,
+                Thickness = 2.2,
+                // Smooth Plot: the dense model curve draws SOLID (a dashed line visually exaggerates
+                // small point-to-curve offsets); the ordinary generated overlay stays dashed.
+                IsDashed = isGenerated && !smoothCurve,
+                // Smooth Plot: measured points draw as SOLID filled dots under the smooth model curve,
+                // sized to stay clearly visible against the dense curve.
+                IsScatter = markersOnly,
+                IsOutline = false,
+                MarkerSize = 12.0,
+                YAxisId = axisId,
+                YAxisLabel = axisLabel,
+            });
+
+            ai++;
+        }
+    }
+
+    /// <summary>Difference Mode: collapse a measured+generated pair into the residual (measured − model)
+    /// for the active parameter(s), mirroring AddSpectral's axis layout.</summary>
+    private void AddSpectralDifference(List<PlotSeries> series, EllipsometryData meas, EllipsometryData gen, string label, int sampleIndex = 0)
+    {
+        if (DoubleYAxis)
+        {
+            if (SelectedDataParameter is "Psi" or "Delta")
+            {
+                AddDiffParamSeries(series, meas, gen, "psi", "Primary", "Δ Psi", label, SampleColor(sampleIndex, 0));
+                AddDiffParamSeries(series, meas, gen, "delta", "Secondary", "Δ Delta", label, SampleColor(sampleIndex, 1));
+            }
+            else
+            {
+                AddDiffParamSeries(series, meas, gen, "n", "Primary", "Δ N", label, SampleColor(sampleIndex, 0));
+                AddDiffParamSeries(series, meas, gen, "c", "Primary", "Δ C", label, SampleColor(sampleIndex, 2));
+                AddDiffParamSeries(series, meas, gen, "s", "Secondary", "Δ S", label, SampleColor(sampleIndex, 1));
+            }
+        }
+        else
+        {
+            string key = SelectedDataParameter.ToLowerInvariant();
+            string axisLabel = $"Δ {SelectedDataParameter}";
+            AddDiffParamSeries(series, meas, gen, key, "Primary", axisLabel, label, SampleColor(sampleIndex, 0));
+        }
+    }
+
+    private void AddDiffParamSeries(List<PlotSeries> series, EllipsometryData meas, EllipsometryData gen, string key, string axisId, string axisLabel, string sampleLabel, Color color)
+    {
+        var angles = meas.SelectedAngles.Count > 0 ? meas.SelectedAngles : meas.AnglesOfIncidence;
+        foreach (var angle in angles)
+        {
+            int mi = meas.AnglesOfIncidence.IndexOf(angle);
+            int gi = gen.AnglesOfIncidence.IndexOf(angle);
+            if (mi < 0 || gi < 0) continue;
+
+            double[] ym, yg;
+            try { ym = meas.GetData(key, mi); yg = gen.GetData(key, gi); }
+            catch { continue; }
+            if (ym == null || yg == null || ym.Length == 0) continue;
+
+            int n = System.Math.Min(ym.Length, yg.Length);
+            var diff = new double[n];
+            for (int i = 0; i < n; i++) diff[i] = ym[i] - yg[i];
+
+            string name = string.IsNullOrEmpty(sampleLabel)
+                ? (angles.Count > 1 ? $"{axisLabel} {angle:F1}°" : axisLabel)
+                : $"{sampleLabel}: {axisLabel}";
+            series.Add(new PlotSeries
+            {
+                X = UnitConverter.WavelengthArrayToDisplay(meas.Wavelengths),
+                Y = diff,
+                Name = name,
+                Color = color,
+                Thickness = 2.2,
+                YAxisId = axisId,
+                YAxisLabel = axisLabel,
+            });
+        }
+    }
+
+    private void AddTrajectory(List<PlotSeries> series, EllipsometryData d, bool isGenerated)
+    {
+        var (xKey, yKey) = ParseTrajectory(SelectedDataParameter);
+        var angles = d.SelectedAngles.Count > 0 ? d.SelectedAngles : d.AnglesOfIncidence;
+
+        foreach (var angle in angles)
+        {
+            int idx = d.AnglesOfIncidence.IndexOf(angle);
+            if (idx < 0) continue;
+
+            double[] xData, yData;
+            try { xData = d.GetData(xKey, idx); yData = d.GetData(yKey, idx); }
+            catch { continue; }
+            if (xData == null || yData == null) continue;
+
+            int n = Math.Min(xData.Length, yData.Length);
+            for (int i = 0; i < n; i++)
+            {
+                double wl = i < d.Wavelengths.Length ? d.Wavelengths[i] : 550;
+                series.Add(new PlotSeries
+                {
+                    X = new[] { xData[i] },
+                    Y = new[] { yData[i] },
+                    Name = string.Empty,
+                    IsScatter = true,
+                    IsOutline = isGenerated,
+                    MarkerSize = isGenerated ? 12 : 7,
+                    Color = PlotColors.WavelengthToColor(wl),
+                });
+            }
+        }
+    }
+
+    private static (string xKey, string yKey) ParseTrajectory(string pair)
+    {
+        // "Y vs X" -> Y on vertical, X on horizontal
+        var parts = pair.Split(new[] { " vs " }, StringSplitOptions.None);
+        if (parts.Length != 2) return ("c", "n");
+        return (parts[1].Trim().ToLowerInvariant(), parts[0].Trim().ToLowerInvariant());
+    }
+
+    private static string AxisTitleFor(string key) => key switch
+    {
+        "n" => "N",
+        "c" => "C",
+        "s" => "S",
+        "psi" => "Psi",
+        "delta" => "Delta",
+        _ => key.ToUpperInvariant(),
+    };
+
+    // ---- dynamic time-series plot ---------------------------------------
+
+    public (List<PlotSeries> series, string xTitle, string dataTitle) BuildDynamicSeries(string paramName)
+    {
+        var series = new List<PlotSeries>();
+        if (string.IsNullOrEmpty(paramName))
+            return (series, "Time [s]", "Dynamic");
+
+        var (x, y) = AppServices.Measurement.Dynamic.GetSeries(paramName);
+        if (x.Length == 0) return (series, "Time [s]", $"Dynamic ({paramName})");
+
+        series.Add(new PlotSeries
+        {
+            X = x,
+            Y = y,
+            Name = paramName,
+            Color = Colors.OrangeRed,
+            Thickness = 2.0,
+            YAxisId = "Primary",
+            YAxisLabel = paramName,
+        });
+
+        return (series, "Time [s]", $"Dynamic ({paramName})");
+    }
+
+    /// <summary>
+    /// Builds the dynamic time-series from per-point analysis-model fit results (n/k/Thickness/MSE
+    /// over the loaded dynamic series). X is the point index.
+    /// </summary>
+    public (List<PlotSeries> series, string xTitle, string dataTitle) BuildDynamicModelSeries(
+        AnalysisSession.DynamicAnalysisResults results, string paramName)
+    {
+        var series = new List<PlotSeries>();
+        if (results == null || string.IsNullOrEmpty(paramName)
+            || !results.Series.TryGetValue(paramName, out var y) || y.Length == 0)
+            return (series, "Point #", "Dynamic");
+
+        var x = new double[y.Length];
+        for (int i = 0; i < x.Length; i++) x[i] = i + 1;
+
+        series.Add(new PlotSeries
+        {
+            X = x,
+            Y = y,
+            Name = paramName,
+            Color = Colors.OrangeRed,
+            Thickness = 2.0,
+            YAxisId = "Primary",
+            YAxisLabel = paramName,
+        });
+
+        return (series, "Point #", $"Dynamic ({paramName})");
+    }
+
+    /// <summary>Per-wavelength measurement channels offered for a loaded dynamic time series.</summary>
+    private static readonly string[] DynamicMeasChannels = { "Psi", "Delta", "N", "C", "S", "DOP", "Int" };
+
+    /// <summary>
+    /// Measurement-parameter names for a loaded dynamic dataset: "{Channel} {wl}nm" for each
+    /// channel × wavelength (Psi/Delta/N/C/S/DOP/Int), plus any scalar channels (AlignX/AlignY/Temp).
+    /// Empty when the dataset isn't a dynamic time series. Lets the Dynamic plot keep showing the raw
+    /// measured signals vs time after a run stops (when there may be no model to derive results from).
+    /// </summary>
+    public IReadOnlyList<string> DynamicMeasurementNames(EllipsometryData data)
+    {
+        var names = new List<string>();
+        if (data == null || !data.IsDynamic || data.Wavelengths == null) return names;
+        foreach (var ch in DynamicMeasChannels)
+            foreach (var wl in data.Wavelengths)
+                names.Add($"{ch} {wl:0}nm");
+        if (data.DynamicScalars != null)
+            foreach (var key in data.DynamicScalars.Keys)
+                names.Add(key);
+        return names;
+    }
+
+    /// <summary>
+    /// Builds a measurement time-series (X = time [s]) for a "{Channel} {wl}nm" name or a scalar name,
+    /// read directly from a loaded dynamic dataset's per-time-point arrays.
+    /// </summary>
+    public (List<PlotSeries> series, string xTitle, string dataTitle) BuildDynamicMeasurementSeries(
+        EllipsometryData data, string name)
+    {
+        var series = new List<PlotSeries>();
+        if (data == null || !data.IsDynamic || data.DynamicTimes == null || string.IsNullOrEmpty(name))
+            return (series, "Time [s]", "Dynamic");
+
+        var raw = ExtractDynamicMeasurement(data, name);
+        if (raw == null || raw.Length == 0) return (series, "Time [s]", $"Dynamic ({name})");
+
+        int n = Math.Min(raw.Length, data.DynamicTimes.Length);
+        var x = new double[n];
+        var y = new double[n];
+        Array.Copy(data.DynamicTimes, x, n);
+        Array.Copy(raw, y, n);
+
+        series.Add(new PlotSeries
+        {
+            X = x,
+            Y = y,
+            Name = name,
+            Color = Colors.OrangeRed,
+            Thickness = 2.0,
+            YAxisId = "Primary",
+            YAxisLabel = name,
+        });
+        return (series, "Time [s]", $"Dynamic ({name})");
+    }
+
+    /// <summary>Pulls the time series for a scalar name, or a "{Channel} {wl}nm" per-wavelength channel.</summary>
+    private static double[] ExtractDynamicMeasurement(EllipsometryData data, string name)
+    {
+        if (data.DynamicScalars != null && data.DynamicScalars.TryGetValue(name, out var scalar))
+            return scalar;
+
+        int sp = name.LastIndexOf(' ');
+        if (sp <= 0) return null;
+        string ch = name.Substring(0, sp);
+        string wlTok = name.Substring(sp + 1);
+        if (wlTok.EndsWith("nm", StringComparison.OrdinalIgnoreCase))
+            wlTok = wlTok.Substring(0, wlTok.Length - 2);
+        if (!double.TryParse(wlTok, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double wl))
+            return null;
+
+        int w = DynNearestWlIndex(data.Wavelengths, wl);
+        if (w < 0) return null;
+
+        List<double[]> src = ch switch
+        {
+            "Psi" => data.Psi,
+            "Delta" => data.Delta,
+            "N" => data.N,
+            "C" => data.C,
+            "S" => data.S,
+            "DOP" => data.Depolarization,
+            "Int" => data.Intensity,
+            _ => null,
+        };
+        if (src == null) return null;
+
+        var y = new double[src.Count];
+        for (int t = 0; t < src.Count; t++)
+            y[t] = (src[t] != null && w < src[t].Length) ? src[t][w] : double.NaN;
+        return y;
+    }
+
+    /// <summary>Index of the wavelength nearest <paramref name="wl"/> nm (handles rounded labels).</summary>
+    private static int DynNearestWlIndex(double[] wavelengths, double wl)
+    {
+        if (wavelengths == null || wavelengths.Length == 0) return -1;
+        int best = -1; double bestD = double.MaxValue;
+        for (int i = 0; i < wavelengths.Length; i++)
+        {
+            double d = Math.Abs(wavelengths[i] - wl);
+            if (d < bestD) { bestD = d; best = i; }
+        }
+        return best;
+    }
+
+    // ---- n/k plot -------------------------------------------------------
+
+    // n is ALWAYS a shade of red and k ALWAYS a shade of green, so with several overlaid layers/samples
+    // the two families stay instantly recognizable. Index 0 = the active layer's solid curves; overlays
+    // walk the remaining (dashed) shades, ordered strong → light → dark → … so consecutive overlays
+    // contrast sharply instead of blending.
+    private static readonly Color[] NkRedShades =
+    {
+        Colors.OrangeRed, Colors.Pink, Colors.DarkRed, Colors.LightSalmon,
+        Colors.DeepPink, Colors.MistyRose, Colors.Firebrick, Colors.PaleVioletRed,
+    };
+
+    private static readonly Color[] NkGreenShades =
+    {
+        Colors.LimeGreen, Colors.PaleGreen, Colors.DarkGreen, Colors.MediumSpringGreen,
+        Colors.YellowGreen, Colors.Honeydew, Colors.SeaGreen, Colors.GreenYellow,
+    };
+
+    public (List<PlotSeries> series, string xTitle, string dataTitle) BuildNkSeries()
+    {
+        var series = new List<PlotSeries>();
+        var ri = _session.RefractiveIndex;
+        if (ri == null || ri.Wavelengths == null || ri.Wavelengths.Length == 0)
+            return (series, UnitConverter.WavelengthAxisTitle, "Optical Properties");
+
+        var wl = UnitConverter.WavelengthArrayToDisplay(ri.Wavelengths);
+        var (primary, secondary) = UnitConverter.OpticalToDisplay(ri.N, ri.K);
+        string primaryLabel = UnitConverter.PrimaryOpticalLabel;
+        string secondaryLabel = UnitConverter.SecondaryOpticalLabel;
+
+        // Channel filter (n + k / n only / k only). With a single visible channel everything moves to
+        // the PRIMARY axis so the plot doesn't show an empty second axis.
+        bool showN = NkChannelMode != 2;
+        bool showK = NkChannelMode != 1;
+        string kAxisId = showN ? "Secondary" : "Primary";
+
+        // The ACTIVE layer's curves carry the sample they belong to (multi-sample sessions) AND
+        // the layer's name ("n, Ta2O5") so the identity survives into legends / Plot Studio;
+        // for uniaxial layers, distinguish ordinary (XY) and extraordinary (Z) arms.
+        string samplePrefix = _session.IsMultiSample && _session.Store.ActiveSample is { } act
+            ? $"{act.DisplayLabel} · "
+            : string.Empty;
+        string layerTag = string.IsNullOrWhiteSpace(ri.LayerLabel) ? "" : $", {ri.LayerLabel}";
+        string pBase = $"{samplePrefix}{primaryLabel}{layerTag}";
+        string sBase = $"{samplePrefix}{secondaryLabel}{layerTag}";
+        string pName = ri.IsUniaxial ? $"{pBase} (XY)" : pBase;
+        string sName = ri.IsUniaxial ? $"{sBase} (XY)" : sBase;
+
+        if (showN)
+            series.Add(new PlotSeries { X = wl, Y = primary, Name = pName, Color = NkRedShades[0], Thickness = 2.2, YAxisId = "Primary", YAxisLabel = primaryLabel });
+        if (showK)
+            series.Add(new PlotSeries { X = wl, Y = secondary, Name = sName, Color = NkGreenShades[0], Thickness = 2.2, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+
+        if (ri.IsUniaxial)
+        {
+            var (primaryZ, secondaryZ) = UnitConverter.OpticalToDisplay(ri.NZ, ri.KZ);
+            if (showN)
+                series.Add(new PlotSeries { X = wl, Y = primaryZ, Name = $"{pBase} (Z)", Color = NkRedShades[1], Thickness = 2.2, IsDashed = true, YAxisId = "Primary", YAxisLabel = primaryLabel });
+            if (showK)
+                series.Add(new PlotSeries { X = wl, Y = secondaryZ, Name = $"{sBase} (Z)", Color = NkGreenShades[1], Thickness = 2.2, IsDashed = true, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+        }
+
+        // Index gradient: the center curve above is the host index; overlay the TOP and BOTTOM
+        // interface indices computed by the session (linear scale or EMA void mix). Conversion
+        // happens on the interface n,k so dielectric-function display stays right.
+        bool gradient = ri.HasGradient;
+        if (gradient)
+        {
+            var (pTop, sTop) = UnitConverter.OpticalToDisplay(ri.GradientTopN, ri.GradientTopK);
+            var (pBot, sBot) = UnitConverter.OpticalToDisplay(ri.GradientBottomN, ri.GradientBottomK);
+
+            if (showN)
+            {
+                series.Add(new PlotSeries { X = wl, Y = pTop, Name = $"{pName} (top)", Color = NkRedShades[1], Thickness = 1.8, IsDashed = true, YAxisId = "Primary", YAxisLabel = primaryLabel });
+                series.Add(new PlotSeries { X = wl, Y = pBot, Name = $"{pName} (bottom)", Color = NkRedShades[2 % NkRedShades.Length], Thickness = 1.8, IsDashed = true, YAxisId = "Primary", YAxisLabel = primaryLabel });
+            }
+
+            if (showK)
+            {
+                series.Add(new PlotSeries { X = wl, Y = sTop, Name = $"{sName} (top)", Color = NkGreenShades[1], Thickness = 1.8, IsDashed = true, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+                series.Add(new PlotSeries { X = wl, Y = sBot, Name = $"{sName} (bottom)", Color = NkGreenShades[2 % NkGreenShades.Length], Thickness = 1.8, IsDashed = true, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+            }
+        }
+
+        // Comparison overlays: each right-clicked layer's material, computed over the SAME wavelength
+        // grid as the selected layer and drawn dashed — n in the next red shade, k in the next green
+        // shade (label carries sample + layer). Guarded so a misbehaving material can't take down the
+        // whole n/k plot.
+        int ci = ri.IsUniaxial ? 2 : (gradient ? 3 : 1);   // shades already used by the active layer's curves
+        foreach (var c in _session.NkComparisons)
+        {
+            if (c?.Material == null) continue;
+            try
+            {
+                var (cn, ck, _) = c.Material.CalculateOpticalConstants(ri.Wavelengths);
+                if (cn == null || ck == null) continue;
+                var (cp, cs) = UnitConverter.OpticalToDisplay(cn, ck);
+                var nColor = NkRedShades[ci % NkRedShades.Length];
+                var kColor = NkGreenShades[ci % NkGreenShades.Length];
+                if (showN)
+                    series.Add(new PlotSeries { X = wl, Y = cp, Name = $"{c.Label} · {primaryLabel}", Color = nColor, Thickness = 1.6, IsDashed = true, YAxisId = "Primary", YAxisLabel = primaryLabel });
+                if (showK)
+                    series.Add(new PlotSeries { X = wl, Y = cs, Name = $"{c.Label} · {secondaryLabel}", Color = kColor, Thickness = 1.6, IsDashed = true, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+                ci++;
+            }
+            catch
+            {
+                // Skip an overlay whose material can't compute on this grid.
+            }
+        }
+
+        string channelText = showN && showK ? $"{primaryLabel}/{secondaryLabel}" : showN ? primaryLabel : secondaryLabel;
+        string layerSuffix = string.IsNullOrWhiteSpace(ri.LayerLabel) ? "" : $" - {ri.LayerLabel}";
+        return (series, UnitConverter.WavelengthAxisTitle, $"Optical Properties ({channelText}){layerSuffix}");
+    }
+}

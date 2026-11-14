@@ -1,0 +1,3 @@
+Film_Sense_Layer SELLMEIER
+Poly Methyl Methacrylate (PMMA), Marcin Szczurowski - Private communications
+0.996540	0.007870	0.189640	0.021910	0.004110	3.857270

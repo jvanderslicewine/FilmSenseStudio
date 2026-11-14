@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="FilmSenseStudio.Views.Dialogs.CopyOpticalDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Title="Copy optical properties"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    PrimaryButtonText="Copy to clipboard"
+    mc:Ignorable="d">
+
+    <StackPanel MinWidth="340" Spacing="12">
+        <RadioButton
+            x:Name="RangeRadio"
+            Content="Custom wavelength range"
+            GroupName="mode"
+            IsChecked="True" />
+
+        <Grid Margin="28,0,0,0" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <NumberBox
+                x:Name="MinBox"
+                Grid.Column="0"
+                Header="Min" />
+            <NumberBox
+                x:Name="MaxBox"
+                Grid.Column="1"
+                Header="Max" />
+            <NumberBox
+                x:Name="StepBox"
+                Grid.Column="2"
+                Header="Step"
+                Minimum="0.001" />
+        </Grid>
+        <TextBlock
+            x:Name="UnitHint"
+            Margin="28,0,0,0"
+            FontSize="12"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+        <RadioButton
+            x:Name="MeasuredRadio"
+            Content="Measured wavelengths"
+            GroupName="mode" />
+    </StackPanel>
+</ContentDialog>

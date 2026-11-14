@@ -1,0 +1,38 @@
+{
+  "instrumentModel": "FS-8",
+  "serialNumber": "260507",
+  "reportDate": "2026-05-20",
+  "softwareVersion": "4.00",
+  "calibration": {
+    "nominalAngleDeg": 65.142,
+    "nominalNativeOxThicknessNm": 1.5268
+  },
+  "referenceSample": {
+    "intensity": 23.016,
+    "alignXDeg": 0.003,
+    "alignYDeg": 0.001,
+    "pads": [
+      {
+        "name": "Native Ox",
+        "fitDiff": 0.0014,
+        "fitDiffTolerance": 0.002,
+        "thicknessNm": 1.801,
+        "thicknessToleranceNm": 0.4
+      },
+      {
+        "name": "100nm Ox",
+        "fitDiff": 0.0054,
+        "fitDiffTolerance": 0.004,
+        "thicknessNm": 100.95,
+        "thicknessToleranceNm": 0.8
+      },
+      {
+        "name": "1000nm Ox",
+        "fitDiff": 0.0084,
+        "fitDiffTolerance": 0.020,
+        "thicknessNm": 1007.2,
+        "thicknessToleranceNm": 3.0
+      }
+    ]
+  }
+}

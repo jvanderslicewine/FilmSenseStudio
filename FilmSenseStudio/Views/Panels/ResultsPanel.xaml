@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.ResultsPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:local="using:FilmSenseStudio.Views.Panels"
+    xmlns:vm="using:FilmSenseStudio.ViewModels"
+    mc:Ignorable="d">
+
+    <Grid Padding="14,8,14,8" RowSpacing="2">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid
+            Grid.Row="0"
+            Padding="10,2"
+            ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="150" />
+                <ColumnDefinition Width="24" />
+            </Grid.ColumnDefinitions>
+            <TextBlock
+                Grid.Column="0"
+                FontSize="12"
+                FontWeight="SemiBold"
+                Text="Parameter" />
+            <TextBlock
+                Grid.Column="1"
+                VerticalAlignment="Center"
+                FontSize="12"
+                FontWeight="SemiBold"
+                Text="Value ± Error"
+                ToolTipService.ToolTip="Value with its 1-sigma fit uncertainty (from the fit covariance matrix). Rows draw red when the uncertainty exceeds one tenth of the value." />
+        </Grid>
+
+        <ListView
+            Grid.Row="1"
+            ItemsSource="{Binding Results}"
+            SelectionMode="None">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="MinHeight" Value="0" />
+                    <Setter Property="Padding" Value="10,1" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="vm:ResultRow">
+                    <Grid ColumnSpacing="8" ToolTipService.ToolTip="{x:Bind Detail}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="150" />
+                            <ColumnDefinition Width="24" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            Grid.Column="0"
+                            FontSize="12"
+                            Foreground="{x:Bind local:ResultsPanel.RowBrush(Poor, Derived)}"
+                            Text="{x:Bind Name}"
+                            TextTrimming="CharacterEllipsis" />
+                        <TextBlock
+                            Grid.Column="1"
+                            FontFamily="Consolas"
+                            FontSize="12"
+                            Foreground="{x:Bind local:ResultsPanel.RowBrush(Poor, Derived)}"
+                            Text="{x:Bind ValueWithError}" />
+                        <Button
+                            Grid.Column="2"
+                            Width="20"
+                            Height="20"
+                            Padding="0"
+                            VerticalAlignment="Center"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Click="RemoveDerived_Click"
+                            ToolTipService.ToolTip="Remove this parameter"
+                            Visibility="{x:Bind local:ResultsPanel.RemoveVisibility(Derived, Name)}">
+                            <FontIcon FontSize="9" Glyph="&#xE711;" />
+                        </Button>
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+
+        <!--  Additional Parameters: user-curated quantities computed FROM the fitted model (not
+              fit parameters). They appear as gray rows below the fit results; each entry keeps the
+              reference wavelength chosen when it was added. Validate = model-validation tools
+              (parameter sensitivity sweep, correlation matrix).  -->
+        <StackPanel
+            Grid.Row="2"
+            Margin="0,6,0,0"
+            HorizontalAlignment="Left"
+            Orientation="Horizontal"
+            Spacing="8">
+            <Button ToolTipService.ToolTip="Add a quantity derived from the current model and data (shown gray below the fit results). Layer-dependent kinds open a layer submenu; wavelength-dependent kinds ask for their wavelength.">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon FontSize="12" Glyph="&#xE710;" />
+                    <TextBlock Text="Add Parameter" />
+                </StackPanel>
+                <Button.Flyout>
+                    <MenuFlyout Opening="AddDerivedFlyout_Opening" Placement="Top" />
+                </Button.Flyout>
+            </Button>
+            <Button
+                Click="ModelReport_Click"
+                ToolTipService.ToolTip="Grade the model: fit quality, missing physics, parameter reliability, n,k range and thickness uniqueness.">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon FontSize="12" Glyph="&#xE9D2;" />
+                    <TextBlock Text="Validate Model" />
+                </StackPanel>
+            </Button>
+        </StackPanel>
+    </Grid>
+</UserControl>

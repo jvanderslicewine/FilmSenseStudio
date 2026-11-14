@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.WavelengthCalProcedureView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:calib="using:FilmSenseStudio.Calibration"
+    xmlns:controls="using:FilmSenseStudio.Controls"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <!--  Factory Setup ▸ Instrument ▸ Wavelength Calibration: the guided procedure. DataContext = the procedure
+          singleton (a run survives leaving the page); this run's results are rendered in code-behind.  -->
+    <Grid ColumnSpacing="16">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="230" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!--  Step list  -->
+        <Border
+            Padding="6"
+            VerticalAlignment="Top"
+            Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="6">
+            <ItemsControl ItemsSource="{Binding Steps}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="calib:ProcedureStepItem">
+                        <StackPanel
+                            Padding="6,5"
+                            Orientation="Horizontal"
+                            Spacing="8">
+                            <FontIcon FontSize="13" Glyph="{Binding Status, Converter={StaticResource SetupStepStatusToGlyphConverter}}" />
+                            <TextBlock
+                                VerticalAlignment="Center"
+                                FontSize="13"
+                                Text="{x:Bind Title}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </Border>
+
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel
+                MaxWidth="820"
+                Padding="0,0,12,12"
+                HorizontalAlignment="Left"
+                Spacing="12">
+                <TextBlock
+                    FontSize="18"
+                    FontWeight="SemiBold"
+                    Text="{Binding StepTitle}" />
+
+                <InfoBar
+                    IsClosable="False"
+                    IsOpen="True"
+                    Message="{Binding Warning}"
+                    Severity="Warning"
+                    Visibility="{Binding Warning, Converter={StaticResource StringToVisibilityConverter}}" />
+
+                <TextBlock
+                    FontSize="15"
+                    Text="{Binding Instruction}"
+                    TextWrapping="Wrap" />
+
+                <!--  Start: system type and pinhole  -->
+                <StackPanel
+                    Orientation="Horizontal"
+                    Spacing="12"
+                    Visibility="{Binding ShowSetup, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <ComboBox
+                        MinWidth="140"
+                        Header="System type"
+                        IsEnabled="{Binding IsIdle}"
+                        SelectedIndex="{Binding InstrumentIndex, Mode=TwoWay}">
+                        <x:String>FS-4</x:String>
+                        <x:String>FS-8</x:String>
+                    </ComboBox>
+                    <ComboBox
+                        MinWidth="140"
+                        Header="Pinhole"
+                        IsEnabled="{Binding IsIdle}"
+                        SelectedIndex="{Binding PinholeIndex, Mode=TwoWay}">
+                        <x:String>500 µm (standard)</x:String>
+                        <x:String>200 µm</x:String>
+                    </ComboBox>
+                    <Button
+                        MinWidth="110"
+                        VerticalAlignment="Bottom"
+                        Command="{Binding StartCommand}"
+                        Content="Start"
+                        Style="{StaticResource AccentButtonStyle}" />
+                </StackPanel>
+
+                <!--  Alignment  -->
+                <StackPanel Spacing="6" Visibility="{Binding ShowAlignment, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <controls:AlignmentMonitorControl x:Name="AlignMonitor" ShowAlignButton="False" />
+                    <TextBlock
+                        FontSize="13"
+                        Text="{Binding Gate.StatusText}"
+                        TextWrapping="Wrap" />
+                </StackPanel>
+
+                <!--  Progress  -->
+                <StackPanel Spacing="4" Visibility="{Binding ShowProgress, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <ProgressBar
+                        IsIndeterminate="{Binding ProgressIndeterminate}"
+                        Maximum="{Binding ProgressMaximum}"
+                        Value="{Binding ProgressValue}" />
+                    <TextBlock
+                        FontSize="13"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{Binding ProgressText}"
+                        TextWrapping="Wrap" />
+                </StackPanel>
+
+                <TextBlock
+                    FontSize="13"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="{Binding Detail}"
+                    TextWrapping="Wrap"
+                    Visibility="{Binding Detail, Converter={StaticResource StringToVisibilityConverter}}" />
+
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Button
+                        MinWidth="110"
+                        Command="{Binding PrimaryCommand}"
+                        Content="{Binding PrimaryText}"
+                        Style="{StaticResource AccentButtonStyle}"
+                        Visibility="{Binding WaitingForOperator, Converter={StaticResource BoolToVisibilityConverter}}" />
+                    <Button
+                        Command="{Binding CancelCommand}"
+                        Content="Cancel procedure"
+                        Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibilityConverter}}" />
+                </StackPanel>
+
+                <!--  This run's results (from its production-history record)  -->
+                <StackPanel x:Name="RunResults" Spacing="2" />
+
+                <!--  Procedure settings: session edits until Save  -->
+                <Expander
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Stretch"
+                    Header="Procedure settings"
+                    IsExpanded="False">
+                    <StackPanel x:Name="SettingsPanel" Spacing="10" />
+                </Expander>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

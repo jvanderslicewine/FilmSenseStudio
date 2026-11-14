@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="FilmSenseStudio.Views.PlotStudioPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:FilmSenseStudio.Controls">
+
+    <Grid Padding="12" ColumnSpacing="12">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="340" />
+        </Grid.ColumnDefinitions>
+
+        <controls:ScatterPlot
+            x:Name="StudioPlot"
+            Grid.Column="0"
+            ShowLegend="True" />
+
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="10">
+                <TextBlock FontWeight="SemiBold" Text="Series" />
+                <StackPanel x:Name="SeriesPanel" Spacing="6" />
+
+                <!-- Calibration-log curves: switch their X axis; Shift+drag on the plot selects records -->
+                <StackPanel
+                    x:Name="CalPanel"
+                    Margin="0,6,0,0"
+                    Spacing="6"
+                    Visibility="Collapsed">
+                    <ComboBox
+                        x:Name="CalXBox"
+                        HorizontalAlignment="Stretch"
+                        Header="Calibration log X axis"
+                        SelectionChanged="CalXBox_SelectionChanged"
+                        ToolTipService.ToolTip="Re-plots the calibration-log curves against another column of the log; selected records stay highlighted" />
+                    <TextBlock
+                        x:Name="CalSelectionText"
+                        FontSize="12"
+                        IsTextSelectionEnabled="True"
+                        TextWrapping="Wrap" />
+                    <Button
+                        x:Name="CalClearButton"
+                        Click="CalClearSelection_Click"
+                        Content="Clear selection" />
+                </StackPanel>
+
+                <Button Margin="0,6,0,0" HorizontalAlignment="Left">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon FontSize="12" Glyph="&#xE710;" />
+                        <TextBlock Text="Add curve" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <Flyout x:Name="AddCurveFlyout" Placement="Left">
+                            <StackPanel Width="300" Spacing="8">
+                                <TextBox
+                                    x:Name="FormulaBox"
+                                    Header="Formula"
+                                    KeyDown="FormulaBox_KeyDown"
+                                    PlaceholderText="[1] - [2]    ([1]+[2])/2    [1]^2"
+                                    ToolTipService.ToolTip="Curves are numbered in the Series list. Operators + - * / ^, functions sin cos tan exp ln log10 sqrt abs, the variable x, and constants pi, e." />
+                                <Button Click="ComputeFormula_Click" Content="Add curve" />
+                                <TextBlock
+                                    x:Name="FormulaError"
+                                    FontSize="12"
+                                    Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                    TextWrapping="Wrap" />
+                                <TextBlock
+                                    Margin="0,4,0,0"
+                                    FontSize="12"
+                                    Opacity="0.7"
+                                    Text="Or import data" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button
+                                        Click="PasteData_Click"
+                                        Content="Paste X-Y"
+                                        ToolTipService.ToolTip="Paste tab/comma-separated columns (first column = X; an optional header row names the series; a column named like 'psi_err' becomes error bars for the column before it)" />
+                                    <Button
+                                        Click="LoadFile_Click"
+                                        Content="From file..."
+                                        ToolTipService.ToolTip="Load X-Y columns from a text file (same rules as Paste X-Y)" />
+                                </StackPanel>
+                                <Button
+                                    Click="CalibrationLog_Click"
+                                    Content="Calibration log..."
+                                    ToolTipService.ToolTip="Plot any parameter of an FS-1 calibration log (STcal_auto.txt, STcal_warmup.txt) vs time or temperature, for one or more wavelengths, with an optional second-axis parameter and differencing from the first point" />
+                            </StackPanel>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+
+                <TextBlock
+                    Margin="0,8,0,0"
+                    FontWeight="SemiBold"
+                    Text="Color palette" />
+                <ComboBox
+                    x:Name="PaletteBox"
+                    HorizontalAlignment="Stretch"
+                    DropDownClosed="PaletteBox_DropDownClosed"
+                    SelectionChanged="PaletteBox_SelectionChanged"
+                    ToolTipService.ToolTip="Selecting a palette recolors the curves in order (re-selecting it re-applies after manual recolors). Right-click selected series for 'Colors from palette' on just those. 'Save colors...' captures the current curve colors as a new palette." />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button
+                        Click="SavePalette_Click"
+                        Content="Save colors..."
+                        ToolTipService.ToolTip="Save the current curve colors, in order, as a named palette" />
+                    <Button Click="DeletePalette_Click" Content="Delete" />
+                </StackPanel>
+
+                <TextBlock
+                    Margin="0,8,0,0"
+                    FontWeight="SemiBold"
+                    Text="Size" />
+                <ComboBox
+                    x:Name="SizeBox"
+                    HorizontalAlignment="Stretch"
+                    SelectionChanged="SizeBox_SelectionChanged"
+                    ToolTipService.ToolTip="Text sizes, font, ticks/grid, and figure dimensions — independent of the color palette" />
+
+                <TextBlock
+                    Margin="0,8,0,0"
+                    FontWeight="SemiBold"
+                    Text="Session" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button
+                        Click="SaveSession_Click"
+                        Content="Save..."
+                        ToolTipService.ToolTip="Save the whole studio (curves, styling, annotations) to a .fsplot file" />
+                    <Button Click="OpenSession_Click" Content="Open..." />
+                    <Button Click="ClearStudio_Click" Content="Clear" />
+                </StackPanel>
+
+                <TextBlock
+                    Margin="0,10,0,0"
+                    FontSize="12"
+                    Opacity="0.65"
+                    Text="Series: click to select, Shift-click for a range, Ctrl-click to toggle; drag a row to reorder (a selected row drags the whole selection); right-click the selection for colors, line styles, trendlines, math, and analysis. On the plot: double-click a title to rename, right-click an axis for Axis Options, and right-click the plot for log / eV axes, cursors, annotations, and PNG / SVG export."
+                    TextWrapping="Wrap" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

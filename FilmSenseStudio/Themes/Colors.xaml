@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        Sense Studio palette.
+        Surfaces reuse the built-in WinUI system brushes (Mica + Card layers) so they
+        stay correct in dark/light. We only introduce a restrained RED accent here,
+        used sparingly for primary actions and active-state emphasis.
+    -->
+    <ResourceDictionary.ThemeDictionaries>
+
+        <!-- DARK (default) -->
+        <ResourceDictionary x:Key="Default">
+            <Color x:Key="FsAccentColor">#FF5A52</Color>
+            <Color x:Key="FsAccentHoverColor">#FF6F68</Color>
+            <Color x:Key="FsAccentPressedColor">#E0463F</Color>
+
+            <SolidColorBrush x:Key="FsAccentBrush" Color="{StaticResource FsAccentColor}" />
+            <SolidColorBrush x:Key="FsAccentHoverBrush" Color="{StaticResource FsAccentHoverColor}" />
+            <SolidColorBrush x:Key="FsAccentPressedBrush" Color="{StaticResource FsAccentPressedColor}" />
+            <SolidColorBrush x:Key="FsAccentForegroundBrush" Color="#FFFFFF" />
+
+            <SolidColorBrush x:Key="FsConnectedBrush" Color="#3FB950" />
+            <SolidColorBrush x:Key="FsBusyBrush" Color="#E3B341" />
+            <SolidColorBrush x:Key="FsDisconnectedBrush" Color="#8B949E" />
+
+            <SolidColorBrush x:Key="FsStatusBarBackgroundBrush" Color="#12000000" />
+
+            <!-- Re-tint accent (CTA) buttons red. Used sparingly on Start Measurement / Run Fit. -->
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="{StaticResource FsAccentColor}" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="{StaticResource FsAccentHoverColor}" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="{StaticResource FsAccentPressedColor}" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#F2FFFFFF" />
+        </ResourceDictionary>
+
+        <!-- LIGHT -->
+        <ResourceDictionary x:Key="Light">
+            <Color x:Key="FsAccentColor">#C62828</Color>
+            <Color x:Key="FsAccentHoverColor">#B71C1C</Color>
+            <Color x:Key="FsAccentPressedColor">#9F1818</Color>
+
+            <SolidColorBrush x:Key="FsAccentBrush" Color="{StaticResource FsAccentColor}" />
+            <SolidColorBrush x:Key="FsAccentHoverBrush" Color="{StaticResource FsAccentHoverColor}" />
+            <SolidColorBrush x:Key="FsAccentPressedBrush" Color="{StaticResource FsAccentPressedColor}" />
+            <SolidColorBrush x:Key="FsAccentForegroundBrush" Color="#FFFFFF" />
+
+            <SolidColorBrush x:Key="FsConnectedBrush" Color="#2E7D32" />
+            <SolidColorBrush x:Key="FsBusyBrush" Color="#B7791F" />
+            <SolidColorBrush x:Key="FsDisconnectedBrush" Color="#6E7781" />
+
+            <SolidColorBrush x:Key="FsStatusBarBackgroundBrush" Color="#0A000000" />
+
+            <!-- Re-tint accent (CTA) buttons red. Used sparingly on Start Measurement / Run Fit. -->
+            <SolidColorBrush x:Key="AccentButtonBackground" Color="{StaticResource FsAccentColor}" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="{StaticResource FsAccentHoverColor}" />
+            <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="{StaticResource FsAccentPressedColor}" />
+            <SolidColorBrush x:Key="AccentButtonForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#F2FFFFFF" />
+        </ResourceDictionary>
+
+        <!-- HIGH CONTRAST -->
+        <ResourceDictionary x:Key="HighContrast">
+            <Color x:Key="FsAccentColor">#FF0000</Color>
+            <Color x:Key="FsAccentHoverColor">#FF0000</Color>
+            <Color x:Key="FsAccentPressedColor">#FF0000</Color>
+
+            <SolidColorBrush x:Key="FsAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="FsAccentHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="FsAccentPressedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="FsAccentForegroundBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="FsConnectedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="FsBusyBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="FsDisconnectedBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+            <SolidColorBrush x:Key="FsStatusBarBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+        </ResourceDictionary>
+
+    </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

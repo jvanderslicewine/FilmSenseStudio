@@ -1,0 +1,211 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="FilmSenseStudio.Views.Dialogs.OscillatorEditorDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:FilmSenseStudio.Controls"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:tk="using:CommunityToolkit.WinUI.Controls"
+    xmlns:vm="using:FilmSenseStudio.ViewModels"
+    Title="Edit Dispersion (Oscillator)"
+    CloseButtonText="Cancel"
+    DefaultButton="None"
+    PrimaryButtonText="Replace Layer Material"
+    mc:Ignorable="d">
+
+    <ContentDialog.Resources>
+        <x:Double x:Key="ContentDialogMaxWidth">2200</x:Double>
+    </ContentDialog.Resources>
+
+    <!-- Width/Height are the PREFERRED size on a large display; code-behind (ApplyResponsiveSize) clamps
+         them to the available XamlRoot size so the dialog fits smaller / DPI-scaled Remote Desktop and
+         Parallels windows instead of overflowing off-screen. -->
+    <Grid
+        x:Name="RootGrid"
+        Width="1572"
+        Height="640"
+        ColumnSpacing="0">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="432" MinWidth="300" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" MinWidth="360" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Controls (oscillator area) -->
+        <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="10">
+                <TextBlock
+                    FontSize="13"
+                    FontWeight="SemiBold"
+                    Text="Background (eps-1)" />
+                <ItemsControl ItemsSource="{Binding Background}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ParamRowViewModel">
+                            <Grid Margin="0,2" ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="64" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    Grid.Column="0"
+                                    VerticalAlignment="Center"
+                                    FontSize="12"
+                                    Text="{x:Bind Name}" />
+                                <NumberBox
+                                    Grid.Column="1"
+                                    SmallChange="0.1"
+                                    Value="{x:Bind Value, Mode=TwoWay}" />
+                                <CheckBox
+                                    Grid.Column="2"
+                                    MinWidth="0"
+                                    Content="Fit"
+                                    ContextRequested="FitCheck_ContextRequested"
+                                    IsChecked="{x:Bind Fit, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="Include this parameter in the fit" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <TextBlock
+                    FontSize="13"
+                    FontWeight="SemiBold"
+                    Text="Oscillators" />
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Button Click="AddTaucLorentz_Click" Content="+ Tauc-Lorentz" />
+                    <Button Click="AddGaussian_Click" Content="+ Gaussian" />
+                    <Button Click="AddLorentz_Click" Content="+ Lorentz" />
+                    <Button Click="AddDrude_Click" Content="+ Drude" />
+                    <Button Command="{Binding RemoveSelectedCommand}" Content="Remove" />
+                </StackPanel>
+
+                <ListView
+                    MaxHeight="280"
+                    ItemsSource="{Binding Oscillators}"
+                    SelectedItem="{Binding SelectedOscillator, Mode=TwoWay}"
+                    SelectionMode="Single">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="6,4" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="vm:OscEditorRow">
+                            <StackPanel Spacing="2">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <CheckBox
+                                        MinWidth="0"
+                                        Content=""
+                                        IsChecked="{x:Bind Enabled, Mode=TwoWay}" />
+                                    <TextBlock
+                                        VerticalAlignment="Center"
+                                        FontWeight="SemiBold"
+                                        Text="{x:Bind TypeLabel}" />
+                                </StackPanel>
+                                <ItemsControl ItemsSource="{x:Bind Params}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:ParamRowViewModel">
+                                            <Grid Margin="20,1,0,1" ColumnSpacing="6">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="48" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock
+                                                    Grid.Column="0"
+                                                    VerticalAlignment="Center"
+                                                    FontSize="12"
+                                                    Text="{x:Bind Name}" />
+                                                <NumberBox
+                                                    Grid.Column="1"
+                                                    SmallChange="0.1"
+                                                    Value="{x:Bind Value, Mode=TwoWay}" />
+                                                <CheckBox
+                                                    Grid.Column="2"
+                                                    MinWidth="0"
+                                                    Content="Fit"
+                                                    ContextRequested="FitCheck_ContextRequested"
+                                                    IsChecked="{x:Bind Fit, Mode=TwoWay}"
+                                                    ToolTipService.ToolTip="Include this parameter in the fit" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <ComboBox
+                        Width="100"
+                        SelectedIndex="{Binding FitTargetIndex, Mode=TwoWay}"
+                        ToolTipService.ToolTip="Fit target">
+                        <ComboBoxItem Content="All" />
+                        <ComboBoxItem Content="eps-1" />
+                        <ComboBoxItem Content="eps-2" />
+                    </ComboBox>
+                    <Button
+                        Click="FitToReference_Click"
+                        Style="{StaticResource AccentButtonStyle}"
+                        ToolTipService.ToolTip="Fit to reference dispersion">
+                        <FontIcon FontSize="15" Glyph="&#xEB05;" />
+                    </Button>
+                    <Button Click="Reset_Click" ToolTipService.ToolTip="Reset to original dispersion">
+                        <FontIcon FontSize="15" Glyph="&#xE81C;" />
+                    </Button>
+                    <Button
+                        Click="AutoOscillator_Click"
+                        Content="Auto Osc"
+                        ToolTipService.ToolTip="Auto-place Gaussian oscillators within the currently-visible (zoomed) wavelengths, marching toward the UV" />
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Text="{Binding MseText}" />
+                </StackPanel>
+                <TextBlock
+                    FontSize="11"
+                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                    Text="Tip: drag on eps-2 to ZOOM; the fit / Fit Diff honor only the visible (zoomed) wavelengths. Double-click to zoom to extents (fit everything). Drag handles — center sets energy/amplitude, side handles set broadening (0.3 eV default). After the first oscillator, Shift+click eps-2 to drop one matched to the reference; then adjust only via handles or parameters."
+                    TextWrapping="Wrap" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Panel mover: drag to resize the oscillator area vs. the plots. -->
+        <tk:GridSplitter
+            Grid.Column="1"
+            Width="12"
+            Background="Transparent"
+            ResizeBehavior="BasedOnAlignment"
+            ResizeDirection="Columns" />
+
+        <!-- Plots -->
+        <Grid Grid.Column="2" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <controls:ScatterPlot
+                x:Name="PlotEps1"
+                Grid.Row="0"
+                DataTitle="eps-1"
+                ShowLegend="True"
+                XAxisTitle="Wavelength [nm]" />
+            <Grid
+                x:Name="PlotEps2Host"
+                Grid.Row="1"
+                SizeChanged="PlotEps2Host_SizeChanged">
+                <controls:ScatterPlot
+                    x:Name="PlotEps2"
+                    DataTitle="eps-2"
+                    ShowLegend="True"
+                    XAxisTitle="Wavelength [nm]" />
+                <!-- No Background: hit-testing passes through to the plot except on handle knobs. -->
+                <Canvas x:Name="HandleOverlay" />
+            </Grid>
+        </Grid>
+    </Grid>
+</ContentDialog>

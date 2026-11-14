@@ -1,0 +1,337 @@
+namespace FilmSenseStudio.Services;
+
+/// <summary>Connection state to the Film Sense ellipsometer (FS-1).</summary>
+public enum FsConnectionState
+{
+    Disconnected,
+    Connecting,
+    Connected,
+    Error,
+}
+
+/// <summary>The FS-1 operating modes controllable via the FS-API.</summary>
+public enum FsMeasurementMode
+{
+    Single,
+    Continuous,
+    Dynamic,
+}
+
+/// <summary>A named analysis model available on the instrument (from "Get Models").</summary>
+public sealed record FsModel(int Index, string Name, string? Folder = null);
+
+/// <summary>A single parameter name/value pair returned by "Get Parms".</summary>
+public sealed record FsParameter(string Name, float Value);
+
+/// <summary>Decoded result of the "Get Hardware Status" command.</summary>
+public sealed record FsHardwareStatus(int ConfigRaw, int ErrorsRaw)
+{
+    public bool IsInitialized => ConfigRaw != 0;
+    public bool HasErrors => ErrorsRaw != 0;
+
+    /// <summary>Bit 14 (0x4000) of Config: the front-align detector, shown as the Angle Detector (firmware
+    /// main.c HardwareConfig; there is no mapping-stage bit — that comes from FS-API cmd 100).</summary>
+    public bool HasAngleDetector => (ConfigRaw & 0x4000) != 0;
+}
+
+/// <summary>Result of the "Get Version" command.</summary>
+public sealed record FsVersionInfo(string SoftwareVersion, string SerialNumber);
+
+/// <summary>Signal parameters from "Get Signal Parms" (cmd 31): alignment + intensity.</summary>
+public sealed record FsSignalParms(float AveInt, float AlignX, float AlignY, float Temp);
+
+/// <summary>Results from "Get Cal Results" (cmd 64) after auto calibration.</summary>
+public sealed record FsCalibrationResults(
+    float FitDiff,
+    float SrcRot,
+    float DetRot,
+    float Angle,
+    float AveInt,
+    float AlignX,
+    float AlignY,
+    float FrontX,
+    float FrontY,
+    float AveS0,
+    float AveS1,
+    float AveW,
+    float AveDP,
+    float PolOffset,
+    float PolOffsetErr);
+
+/// <summary>Status of dynamic acquisition (cmd 56).</summary>
+public sealed record FsDynamicStatus(bool Acquiring, int PointCount);
+
+/// <summary>One dynamic measurement point (from the async data socket or polling).</summary>
+public sealed record FsDynamicPoint(int Index, IReadOnlyList<FsParameter> Parameters);
+
+/// <summary>
+/// Abstraction over the Film Sense Application Programming Interface (FS-API), which
+/// communicates with the ellipsometer over TCP/IP (command port 4000, async data port 4001).
+/// Implemented by the real socket client and a simulator, routed via InstrumentService.
+/// </summary>
+public interface IFsApiService
+{
+    FsConnectionState ConnectionState { get; }
+
+    /// <summary>
+    /// Human-readable reason the most recent <see cref="ConnectAsync"/> failed AFTER the TCP socket
+    /// opened — e.g. the instrument is reachable on the network but did not answer (held by another
+    /// FS-API client, since only one is allowed, or wedged from a prior session). Null when the last
+    /// connect succeeded or failed at the TCP level. Surfaced to the user instead of a silent drop.
+    /// </summary>
+    string? LastConnectError { get; }
+
+    event EventHandler<FsConnectionState>? ConnectionStateChanged;
+
+    /// <summary>Raised for each measurement result (polling or async data socket).</summary>
+    event EventHandler<IReadOnlyList<FsParameter>>? ParametersReceived;
+
+    /// <summary>Raised for each dynamic measurement point.</summary>
+    event EventHandler<FsDynamicPoint>? DynamicPointReceived;
+
+    Task<bool> ConnectAsync(string host, int port = 4000, CancellationToken cancellationToken = default);
+    Task DisconnectAsync();
+
+    /// <summary>"Communication Check" (cmd 28).</summary>
+    Task<bool> CommunicationCheckAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Get Version" (cmd 27).</summary>
+    Task<FsVersionInfo?> GetVersionAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Get Hardware Status" (cmd 60).</summary>
+    Task<FsHardwareStatus?> GetHardwareStatusAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>The instrument's nominal angle of incidence (degrees), from "Get WvlCal Info" (cmd 42); null when unavailable.</summary>
+    Task<double?> GetNominalAoiAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Each LED's lineshape (its wavelength calibration: peak, width, tails, asymmetry), in the instrument's LED
+    /// order, from "Get WvlCal Info" (cmd 42); null when unavailable.</summary>
+    Task<Data.LedLineshape[]?> GetLedLineshapesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Set Lock Mode" (cmd 10).</summary>
+    Task<bool> SetLockAsync(bool locked, CancellationToken cancellationToken = default);
+
+    /// <summary>"Get Models" (cmd 11) / "Get Models with Folders" (cmd 65).</summary>
+    Task<IReadOnlyList<FsModel>> GetModelsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Set Model Number" (cmd 12).</summary>
+    Task<bool> SetModelAsync(int modelIndex, CancellationToken cancellationToken = default);
+
+    /// <summary>"Set Acq. Time" (cmd 18), in seconds.</summary>
+    Task<bool> SetAcquisitionTimeAsync(float seconds, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// "Set Fast Mode" (cmd 67): configures ultra-fast dynamic acquisition (used for live alignment
+    /// so the analyzer is not driven through a full measurement). Auto-cleared when dynamic stops.
+    /// <paramref name="acqTimeIndex"/>: 0⇒2.5ms, 1⇒1.3, 2⇒0.8, 3⇒0.5, 4⇒0.4.
+    /// <paramref name="gainIndex"/>: 0⇒1, 1⇒3, 2⇒6, 3⇒12. <paramref name="wavelengthIndices"/> are
+    /// the LED indices to scan (shortest = 0); typically a single wavelength for the fastest rate.
+    /// </summary>
+    Task<bool> SetFastModeAsync(bool noDarkCorrection, int acqTimeIndex, int gainIndex, IReadOnlyList<int> wavelengthIndices, CancellationToken cancellationToken = default);
+
+    /// <summary>"Get Signal Parms" (cmd 31): AveInt, AlignX, AlignY, Temp.</summary>
+    Task<FsSignalParms?> GetSignalParmsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Reads and discards from the command socket until it stays quiet, returning the
+    /// byte count discarded. Use after an acquiring command whose firmware response can exceed
+    /// the expected length (notably "Get Signal Parms", cmd 31) and BEFORE a mode change — a
+    /// late-arriving response tail otherwise lands inside the next command's reply and desyncs
+    /// the socket until the connection drops.</summary>
+    Task<int> DrainCommandChannelAsync(int quietMs = 250, int maxWaitMs = 1000, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Factory calibration: turn on ONLY the given LED (index 0 = shortest wavelength), so an
+    /// external spectrometer can capture each LED's emission spectrum (normally the LEDs cycle
+    /// too fast to isolate). <paramref name="ledIndex"/> null = no LED: the instrument's dark
+    /// state when <paramref name="dark"/> is true, plain LEDs-off/idle otherwise.
+    /// Legacy cal service cmd 10 on port 4010 (not an FS-API command; see RealFsApiService).
+    /// </summary>
+    Task<bool> SetCalibrationLedAsync(int? ledIndex, bool dark = false, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Factory calibration: transmit the fitted LED lineshapes (shape + amplitude + err) to the
+    /// instrument, one legacy cal-service cmd 12 per LED in ascending-wavelength order.
+    /// </summary>
+    Task<bool> SendLedLineshapesAsync(IReadOnlyList<Data.LedFitResult> fits, CancellationToken cancellationToken = default);
+
+    /// <summary>Human-readable reason the most recent factory-cal command failed (the legacy
+    /// calibration service on port 4010), or null when it succeeded.</summary>
+    string? LastCalError { get; }
+
+    /// <summary>"Single Measurement" (cmd 13) - blocks until the measurement finishes.</summary>
+    Task<bool> SingleMeasurementAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Single Measurement Async" (cmd 38) - returns immediately.</summary>
+    Task<bool> SingleMeasurementStartAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Single Measurement Status" (cmd 39) - true while a measurement is still in progress.</summary>
+    Task<bool> SingleMeasurementInProgressAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Start/Stop Continuous Measurements" (cmds 15/16).</summary>
+    Task<bool> StartContinuousAsync(CancellationToken cancellationToken = default);
+    Task<bool> StopContinuousAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Start/Stop/Pause/Resume/Trigger Dynamic Measurements" (cmds 17/21/22/23/24).</summary>
+    Task<bool> StartDynamicAsync(CancellationToken cancellationToken = default);
+    Task<bool> StopDynamicAsync(CancellationToken cancellationToken = default);
+    Task<bool> PauseDynamicAsync(CancellationToken cancellationToken = default);
+    Task<bool> ResumeDynamicAsync(CancellationToken cancellationToken = default);
+    Task<bool> TriggerDynamicAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Get Dynamic Measurements Status" (cmd 56).</summary>
+    Task<FsDynamicStatus?> GetDynamicStatusAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Get Dynamic Parameter Results" (cmd 59) for a point index.</summary>
+    Task<IReadOnlyList<FsParameter>> GetDynamicParameterResultsAsync(int pointIndex, CancellationToken cancellationToken = default);
+
+    /// <summary>"Get Parms" (cmd 14).</summary>
+    Task<IReadOnlyList<FsParameter>> GetParmsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Save Single Measurement" (cmd 19).</summary>
+    Task<bool> SaveSingleMeasurementAsync(string folder, string fileName, CancellationToken cancellationToken = default);
+
+    /// <summary>"Open Single Measurement" (cmd 30).</summary>
+    Task<bool> OpenSingleMeasurementAsync(string folder, string fileName, CancellationToken cancellationToken = default);
+
+    /// <summary>"Single Measurement Save External" (cmd 44): returns the data-file bytes.</summary>
+    Task<byte[]?> SaveSingleMeasurementExternalAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Dynamic Measurements Save External" (cmd 46): returns the data-file bytes.</summary>
+    Task<byte[]?> SaveDynamicMeasurementsExternalAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Start Auto Calibration" (cmd 61): returns immediately; poll with GetCalibrationStatusAsync.</summary>
+    Task<bool> StartAutoCalibrationAsync(float nominalThicknessNm, float nominalAngleDeg, CancellationToken cancellationToken = default);
+
+    /// <summary>"Get Calibration Status" (cmd 62): -1 in progress, 0 success, &gt;0 error.</summary>
+    Task<int?> GetCalibrationStatusAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Get Cal Results" (cmd 64): parameters from the last calibration.</summary>
+    Task<FsCalibrationResults?> GetCalibrationResultsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Opens the async data-stream socket (port 4001) to receive streamed dynamic points,
+    /// fire-and-forget. Hardware-verified order (see DynamicMeasurementViewModel.StartAsync): open
+    /// 4001 BEFORE "Start Dynamic" — the instrument pushes nothing until dynamic starts, so an
+    /// early open is safe, while a late open loses the first fast-mode burst and can tear down
+    /// the whole FS-API session on some firmware. Prefer the awaited
+    /// <see cref="StartDataStreamAsync"/> so the connection is known-established before starting.
+    /// </summary>
+    void StartDataStream();
+
+    /// <summary>
+    /// Opens the async data socket (port 4001) and awaits the connection (then starts the read loop).
+    /// Callers that follow with "Start Dynamic" MUST await this first: some FS firmware tears down the
+    /// session if a 4001 client connects AFTER dynamic mode starts. Returns true once 4001 is connected.
+    /// </summary>
+    Task<bool> StartDataStreamAsync();
+
+    /// <summary>Closes the async data-stream socket (port 4001), fire-and-forget.</summary>
+    void StopDataStream();
+
+    /// <summary>
+    /// Closes the async data-stream socket (port 4001) and awaits full teardown of the listener task
+    /// and socket. Use this when the caller must not begin the next dynamic/alignment cycle until 4001
+    /// is fully released: the fire-and-forget <see cref="StopDataStream"/> races across rapid live-align
+    /// on/off toggles, leaking the listener and eventually wedging the instrument so the next "Get Parms"
+    /// (cmd 14) closes the command socket (EndOfStreamException).
+    /// </summary>
+    Task StopDataStreamAsync();
+
+    // ---- FS-API v2 (firmware 9.x and later) ----------------------------------------------------------
+    // Detected at connect (Get Version, then GetApiInfo). On older firmware these send nothing and return
+    // null / NotAvailable: that firmware drops the connection on any command it doesn't know.
+
+    /// <summary>The instrument's FS-API v2 info, read at connect; null when the firmware predates it.</summary>
+    FsApiInfo? Api2Info { get; }
+
+    /// <summary>"GetState" (v2 cmd 101): mode, busy flags, live temperature, polarizer, last error.</summary>
+    Task<FsInstrumentState?> GetStateAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Abort" (v2 cmd 102): cancels whatever is running. True if it was busy; null if unavailable.</summary>
+    Task<bool?> AbortAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"PolHome" (v2 cmd 130): homes the polarizer (ends at +45°).</summary>
+    Task<FsApiResult<FsPolarizerState>> PolarizerHomeAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"PolMoveTo" (v2 cmd 131): absolute angle in degrees, rounded to a 1.8° step; homes first if needed.</summary>
+    Task<FsApiResult<FsPolarizerState>> PolarizerMoveToAsync(float angleDeg, CancellationToken cancellationToken = default);
+
+    /// <summary>"GetPolPosition" (v2 cmd 132).</summary>
+    Task<FsPolarizerState?> GetPolarizerAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"StartAlign" (v2 cmd 140): homes the polarizer, then measures alignment continuously
+    /// (the instrument's Align-mode measurement; no dynamic/fast mode, no port 4001).</summary>
+    Task<FsApiStatus> StartAlignAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"StopAlign" (v2 cmd 141).</summary>
+    Task<FsApiStatus> StopAlignAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"GetAlign" (v2 cmd 142): the latest alignment reading; null if unavailable.</summary>
+    Task<FsAlignReading?> GetAlignAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"StartSystemCal" (v2 cmd 150): starts System Calibration on the loaded, aligned calibration wafer.</summary>
+    Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"GetSystemCal" (v2 cmd 151): System Calibration progress and outcome; null if unavailable.</summary>
+    Task<FsSystemCalStatus?> GetSystemCalibrationAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"StartSTCal" (v2 cmd 155, firmware 9.01+): starts Straight-Through Calibration. The source and
+    /// detector units must be mounted straight-through; it waits for <see cref="StraightThroughCalibrationNextAsync"/>
+    /// before each of the 5 sets (waveplate A, B, C, D, removed). Replaces the instrument's calibration on success.</summary>
+    Task<FsApiStatus> StartStraightThroughCalibrationAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"STCalNext" (v2 cmd 156): the operator has set up the next set. True if accepted (it was waiting).</summary>
+    Task<bool?> StraightThroughCalibrationNextAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"GetSTCal" (v2 cmd 157): Straight-Through Calibration progress and outcome; null if unavailable.</summary>
+    Task<FsStraightThroughCalStatus?> GetStraightThroughCalibrationAsync(CancellationToken cancellationToken = default);
+
+    // ---- Mapping stage (firmware 9.02+, see FsApiInfo.SupportsStage). Each call returns when the motion is done. ----
+
+    /// <summary>"GetStage" (v2 cmd 137): position, range, load point, nominal Z; null if unavailable.</summary>
+    Task<FsStageState?> GetStageAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"StageMoveTo" (v2 cmd 135): absolute move to (x, y) mm in the sample frame. BadArgument outside the range.</summary>
+    Task<FsApiResult<FsStageState>> StageMoveToAsync(float x, float y, CancellationToken cancellationToken = default);
+
+    /// <summary>"StageMoveZ" (v2 cmd 136): absolute Z move (mm).</summary>
+    Task<FsApiResult<FsStageState>> StageMoveZAsync(float z, CancellationToken cancellationToken = default);
+
+    /// <summary>"StageHome" (v2 cmd 138): load position, home XY, or home Z.</summary>
+    Task<FsApiResult<FsStageState>> StageHomeAsync(FsStageHome what, CancellationToken cancellationToken = default);
+
+    /// <summary>"StageAutoAlign" (v2 cmd 139): the instrument's Z auto-align; <paramref name="fromNominal"/> starts from
+    /// the Nominal Sample Thickness (as a map scan does). <paramref name="searchIfNoSignal"/> (firmware 9.04; older
+    /// firmware ignores it): when there is no signal, search for it from the top of the Z range downward, then align.</summary>
+    Task<FsApiResult<FsStageAlignResult>> StageAutoAlignAsync(bool fromNominal, bool searchIfNoSignal = false, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// "ZoneAverage" (v2 cmd 133, firmware 9.02): the FS-1's Zone Average, a.k.a. high accuracy (each measurement
+    /// averages the two polarizer zones): 0 none, 1 single measurements, 2 single and dynamic. With
+    /// <paramref name="set"/>, sets it for the session first. Null when unavailable (no command, no polarizer motor, busy).
+    /// </summary>
+    Task<int?> ZoneAverageAsync(int? set = null, CancellationToken cancellationToken = default);
+
+    /// <summary>"GetLastSignals" (v2 cmd 143): the last measurement's alignment, angle detector and Z readings.</summary>
+    Task<FsSignals?> GetLastSignalsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sends files to the instrument and has it process them as its web page's Upload Files or Update Software does
+    /// (v2 cmds 160–163, firmware 9.07): each file in pieces with a CRC check, then the instrument's own upload handler.
+    /// Ok means the instrument started processing; it may then restart (fs-1, Trans.txt…) or reboot (an update).
+    /// <paramref name="progress"/> gets the fraction sent. Cancelling stops between pieces (nothing is applied).
+    /// </summary>
+    Task<FsApiStatus> UploadToInstrumentAsync(IReadOnlyList<(string Name, byte[] Data)> files, FsUploadMode mode,
+        IProgress<double>? progress = null, CancellationToken cancellationToken = default);
+
+    /// <summary>"GetUpload" (v2 cmd 164): how far the instrument got with the applied upload; null when unavailable.</summary>
+    Task<FsUploadState?> GetUploadStateAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"Translator Jog" (cmd 43): relative move (mm) in the camera frame. Only on a unit with a stage (on
+    /// one without, the firmware leaves the payload unread and the connection desyncs).</summary>
+    Task<bool> JogStageAsync(float dx, float dy, CancellationToken cancellationToken = default);
+
+    /// <summary>"Set Scan Pattern Number" (cmd 69): 0 = none. With a pattern selected, a single measurement runs the
+    /// instrument's own map scan instead.</summary>
+    Task<bool> SetScanPatternAsync(int index, CancellationToken cancellationToken = default);
+}

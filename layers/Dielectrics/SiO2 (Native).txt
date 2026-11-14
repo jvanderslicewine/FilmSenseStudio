@@ -1,0 +1,3 @@
+Film_Sense_Layer SELLMEIER
+Native Oxide on Si, from Jellison
+2.000000	0.008514	0.000000	0.000000	0.000000	0.000000

@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="FilmSenseStudio.Views.Dialogs.EditParameterDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Title="Edit Parameter"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    PrimaryButtonText="Apply"
+    mc:Ignorable="d">
+
+    <StackPanel MinWidth="340" Spacing="12">
+        <!--  Value with the Fit toggle right beside it (the box is slightly narrowed to make room).  -->
+        <Grid ColumnSpacing="14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <NumberBox
+                x:Name="ValueBox"
+                Grid.Column="0"
+                Header="Value"
+                PreviewKeyDown="ValueBox_PreviewKeyDown"
+                ToolTipService.ToolTip="Type = to couple this parameter to another"
+                SmallChange="0.01" />
+            <CheckBox
+                x:Name="FitCheck"
+                Grid.Column="1"
+                Margin="0,0,0,6"
+                VerticalAlignment="Bottom"
+                Content="Fit" />
+        </Grid>
+
+        <!--  "=" in the value box: type a name (every parameter with a similar name is listed; Enter takes an exact
+              or the only match), or Browse the list by layer.  -->
+        <Grid
+            x:Name="CouplingSearchRow"
+            Margin="0,-6,0,0"
+            ColumnSpacing="6"
+            Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <AutoSuggestBox
+                x:Name="CouplingSearch"
+                Header="Couple to (= parameter)"
+                PlaceholderText="Type a name, e.g. Thickness"
+                QueryIcon="Find"
+                QuerySubmitted="CouplingSearch_QuerySubmitted"
+                TextChanged="CouplingSearch_TextChanged"
+                PreviewKeyDown="CouplingSearch_PreviewKeyDown" />
+            <Button
+                Grid.Column="1"
+                VerticalAlignment="Bottom"
+                Click="CouplingBrowse_Click"
+                Content="Browse…"
+                ToolTipService.ToolTip="Not sure of the name? Pick it from the list, sorted by layer" />
+        </Grid>
+
+        <!--  Picked with "=": the parameter this one will follow (Apply couples it; its value is loaded above).  -->
+        <Grid
+            x:Name="CouplingRow"
+            Margin="0,-6,0,0"
+            ColumnSpacing="8"
+            Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <FontIcon
+                VerticalAlignment="Center"
+                FontSize="12"
+                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                Glyph="&#xE71B;" />
+            <TextBlock
+                x:Name="CouplingText"
+                Grid.Column="1"
+                VerticalAlignment="Center"
+                FontSize="12"
+                TextTrimming="CharacterEllipsis"
+                TextWrapping="NoWrap" />
+            <HyperlinkButton
+                Grid.Column="2"
+                Padding="4,0"
+                Click="CouplingRemove_Click"
+                Content="Remove"
+                FontSize="12"
+                ToolTipService.ToolTip="Don't couple it (back to its own value)" />
+        </Grid>
+
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <NumberBox
+                x:Name="MinBox"
+                Grid.Column="0"
+                Header="Min"
+                SmallChange="0.01" />
+            <NumberBox
+                x:Name="MaxBox"
+                Grid.Column="1"
+                Header="Max"
+                SmallChange="0.01" />
+        </Grid>
+
+        <NumberBox
+            x:Name="IncrementBox"
+            Header="Grid-search step (0 = off)"
+            Minimum="0"
+            SmallChange="0.01"
+            ToolTipService.ToolTip="Grid search: when &gt; 0, the fit tries starting values from Min to Max stepped by this amount and keeps the best, then refines. 0 disables the search (the current value is the start). Bounds always apply." />
+
+        <TextBlock
+            x:Name="UnitHint"
+            FontSize="12"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Visibility="Collapsed" />
+
+        <CheckBox
+            x:Name="MsaCheck"
+            Content="Multi-sample (MSA): its own value in each sample"
+            ToolTipService.ToolTip="In a multi-sample analysis, this parameter gets its own value in each sample; the others are shared. Shown as a double star. (Ctrl+right-click a parameter to switch it.)" />
+
+        <TextBlock
+            x:Name="ErrorText"
+            FontSize="12"
+            Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+            Visibility="Collapsed" />
+
+        <!--  Parameter adjustment: how much Value/Min/Max move per mouse-wheel notch (or arrow key).  -->
+        <StackPanel Spacing="2">
+            <TextBlock
+                x:Name="ScrollStepLabel"
+                FontSize="12"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Parameter adjustment: 1×" />
+            <Slider
+                x:Name="ScrollStepSlider"
+                Maximum="4"
+                Minimum="0"
+                SnapsTo="StepValues"
+                StepFrequency="1"
+                TickFrequency="1"
+                TickPlacement="Outside"
+                ToolTipService.ToolTip="How much Value / Min / Max change per mouse-wheel notch (or Up/Down arrow) — slide left for fine steps, right for coarse."
+                ValueChanged="ScrollStepSlider_ValueChanged" />
+        </StackPanel>
+
+        <!--  At the bottom: coupling by expression (typing = in the value box picks a parameter to follow)  -->
+        <HyperlinkButton
+            x:Name="CoupleLink"
+            Padding="0,2"
+            Click="CoupleLink_Click"
+            Content="Advanced Parameter Coupling…"
+            ToolTipService.ToolTip="Make this parameter follow another one through an expression; it is then not fit itself. (Type = in the value box to pick one to follow.)"
+            Visibility="Collapsed" />
+    </StackPanel>
+</ContentDialog>

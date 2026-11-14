@@ -1,0 +1,3 @@
+Film_Sense_Layer CAUCHY
+Cauchy Layer
+1.46 .003 0 0

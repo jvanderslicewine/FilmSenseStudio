@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="FilmSenseStudio.Views.Dialogs.SystemCalibrationDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:FilmSenseStudio.Controls"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Title="System Calibration"
+    CloseButtonText="{Binding CloseText}"
+    DefaultButton="Primary"
+    IsPrimaryButtonEnabled="{Binding CanPrimary}"
+    PrimaryButtonText="{Binding PrimaryText}"
+    mc:Ignorable="d">
+
+    <StackPanel Width="480" Spacing="12">
+
+        <!--  Step 1: load the calibration wafer  -->
+        <StackPanel Spacing="12" Visibility="{Binding IsLoadStep, Converter={StaticResource BoolToVisibilityConverter}}">
+            <InfoBar
+                Title="A clean calibration wafer must be loaded"
+                IsClosable="False"
+                IsOpen="True"
+                Message="Load the clean calibration wafer (native oxide on silicon, the reference wafer supplied with the instrument) on the sample stage. A dirty, scratched or wrong wafer gives a bad calibration and degrades the accuracy of every measurement made afterwards."
+                Severity="Warning" />
+        </StackPanel>
+
+        <!--  Step 2: align (Continue only within the tolerance)  -->
+        <StackPanel Spacing="12" Visibility="{Binding IsAlignStep, Converter={StaticResource BoolToVisibilityConverter}}">
+            <TextBlock
+                FontSize="13"
+                Text="Live alignment is on. Adjust the sample stage until the dot sits inside the outer ring (AlignX and AlignY both within ±0.02)."
+                TextWrapping="Wrap" />
+            <!--  The shared alignment graphic (same as the pre-measurement pop-up); DataContext set in code.  -->
+            <Viewbox Height="200" HorizontalAlignment="Center" Stretch="Uniform">
+                <controls:AlignmentMonitorControl x:Name="Monitor" ShowAlignButton="False" />
+            </Viewbox>
+            <TextBlock
+                x:Name="AlignStatusTextBlock"
+                FontSize="13"
+                Text="{Binding Gate.StatusText}"
+                TextWrapping="Wrap" />
+            <TextBlock
+                FontSize="13"
+                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                Text="{Binding AlignMessage}"
+                TextWrapping="Wrap" />
+        </StackPanel>
+
+        <!--  Step 3: calibrating  -->
+        <StackPanel Spacing="12" Visibility="{Binding IsCalibrateStep, Converter={StaticResource BoolToVisibilityConverter}}">
+            <TextBlock
+                FontSize="13"
+                Text="Calibrating. Don't touch the instrument or the wafer until it finishes."
+                TextWrapping="Wrap" />
+            <ProgressBar Maximum="{Binding ProgressMaximum}" Value="{Binding ProgressValue}" />
+            <TextBlock FontSize="13" Text="{Binding ProgressText}" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <!--  Step 4: results  -->
+        <StackPanel Spacing="10" Visibility="{Binding IsResultsStep, Converter={StaticResource BoolToVisibilityConverter}}">
+            <TextBlock
+                x:Name="ResultTitleText"
+                Margin="0,8,0,0"
+                HorizontalAlignment="Center"
+                FontSize="16"
+                FontWeight="SemiBold"
+                Text="{Binding ResultTitle}" />
+            <TextBlock
+                HorizontalAlignment="Center"
+                FontSize="14"
+                Text="{Binding ResultDetail}" />
+            <!--  Centered Done (the dialog's own buttons are hidden on this step; they only fill fixed half-width slots).  -->
+            <Button
+                MinWidth="120"
+                Margin="0,8,0,0"
+                HorizontalAlignment="Center"
+                Click="Done_Click"
+                Content="Done"
+                Style="{StaticResource AccentButtonStyle}" />
+        </StackPanel>
+    </StackPanel>
+</ContentDialog>

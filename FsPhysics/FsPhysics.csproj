@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    FsPhysics: FS Studio's forward model as a portable .NET 8 library, for the PyTorch trainer's physics loss
+    (loaded in WSL through pythonnet; see Engine.cs and ~/pytorch-fs8-workspace/fsphysics.py). It compiles the
+    APP'S OWN physics sources (no copy), so the training loss and the app compute the same spectra.
+    Build: dotnet build FsPhysics -c Release  ->  FsPhysics\bin\Release\net8.0\FsPhysics.dll
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>FsPhysics</AssemblyName>
+    <RootNamespace>FsPhysics</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- pythonnet (coreclr) needs the runtimeconfig, and the dependencies beside the DLL -->
+    <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <NoWarn>$(NoWarn);CS0436;CS0618;CS8632;CS0162</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\FilmSenseStudio\Model\**\*.cs" />
+    <Compile Include="..\FilmSenseStudio\Optimization\**\*.cs" />
+    <Compile Include="..\FilmSenseStudio\Data\**\*.cs" Exclude="..\FilmSenseStudio\Data\WvlCal*.cs" />
+    <Compile Include="..\FilmSenseStudio\DataProcess\**\*.cs" />
+    <Compile Include="..\FilmSenseStudio\Analysis\MaterialFileLoader.cs" />
+    <Compile Include="..\FilmSenseStudio\Analysis\FsDataParser.cs" />
+    <Compile Include="..\FilmSenseStudio\Analysis\FsLibLayer.cs" />
+    <Compile Include="..\FilmSenseStudio\Analysis\LayerFactory.cs" />
+    <Compile Include="..\FilmSenseStudio\Analysis\TrainingRecipe.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+  </ItemGroup>
+</Project>

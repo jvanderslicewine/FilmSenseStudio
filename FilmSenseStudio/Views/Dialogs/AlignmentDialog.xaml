@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="FilmSenseStudio.Views.Dialogs.AlignmentDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:FilmSenseStudio.Controls"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Title="Align the sample"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    PrimaryButtonText="Measure"
+    mc:Ignorable="d">
+
+    <StackPanel Width="480" Spacing="14">
+        <!--  With a mapping stage the pop-up opens only when its Z auto-align failed: why.  -->
+        <TextBlock
+            x:Name="NoteText"
+            FontSize="13"
+            Foreground="{ThemeResource SystemFillColorCautionBrush}"
+            TextWrapping="Wrap"
+            Visibility="Collapsed" />
+        <TextBlock
+            FontSize="13"
+            Text="Live alignment is on. Adjust the sample stage until the dot sits inside the outer ring, then press Measure."
+            TextWrapping="Wrap" />
+
+        <!--  The shared alignment graphic, scaled up for the pop-up (its DataContext is the
+              measurement view model, set in code).  -->
+        <Viewbox Height="200" HorizontalAlignment="Center" Stretch="Uniform">
+            <controls:AlignmentMonitorControl x:Name="Monitor" ShowAlignButton="False" />
+        </Viewbox>
+
+        <TextBlock
+            x:Name="StatusText"
+            FontSize="13"
+            Text="{Binding StatusText}"
+            TextWrapping="Wrap" />
+        <!--  Shown after pressing the action button while not aligned: a second press measures anyway.  -->
+        <TextBlock
+            x:Name="OverrideText"
+            FontSize="13"
+            Foreground="{ThemeResource SystemFillColorCautionBrush}"
+            TextWrapping="Wrap"
+            Visibility="Collapsed" />
+    </StackPanel>
+</ContentDialog>

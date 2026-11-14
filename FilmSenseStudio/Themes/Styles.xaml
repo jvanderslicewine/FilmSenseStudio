@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:converters="using:FilmSenseStudio.Converters">
+
+    <!-- Background of the dashboard panel the user is working in (last clicked / focused): a slight lift
+         over CardBackgroundFillColorDefault so the active panel is easy to spot. -->
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+            <SolidColorBrush x:Key="ActivePanelBackgroundBrush" Color="#1CFFFFFF" />
+            <!-- The page around the dashboard panels: the window's own backdrop in Dark, a dark gray in Light. -->
+            <SolidColorBrush x:Key="DashboardGapBrush" Color="Transparent" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="ActivePanelBackgroundBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="DashboardGapBrush" Color="#FF505050" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="ActivePanelBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="DashboardGapBrush" Color="Transparent" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+
+    <converters:BoolToVisibilityConverter x:Key="BoolToVisibilityConverter" />
+    <converters:HexToBrushConverter x:Key="HexToBrushConverter" />
+    <converters:ConnectionStateToBrushConverter x:Key="ConnectionStateToBrushConverter" />
+    <converters:StringToVisibilityConverter x:Key="StringToVisibilityConverter" />
+    <converters:SetupStepStatusToGlyphConverter x:Key="SetupStepStatusToGlyphConverter" />
+
+    <!-- Card-style container used for the dashboard "panels" (modern, not docked). -->
+    <Style x:Key="PanelCardStyle" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="8" />
+    </Style>
+
+    <!-- Panel header title text. -->
+    <Style x:Key="PanelTitleTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+
+</ResourceDictionary>

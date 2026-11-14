@@ -1,0 +1,325 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.LayerEditorView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:FilmSenseStudio.Views.Panels"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:vm="using:FilmSenseStudio.ViewModels"
+    mc:Ignorable="d">
+
+    <!--  The selected layer's parameters, open under its row in the Analysis panel's stack (and under the roughness
+          slot): the material's parameters side by side on their lines (an oscillator layer's ε₂ header has Add, Fit all and Edit
+          dispersion). DataContext =
+          the layer's row. Its own control, so its clicks are its own; they go to the Analysis panel it sits in.  -->
+    <Border
+        Margin="0,4,0,2"
+        Padding="8"
+        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+        BorderThickness="1"
+        CornerRadius="6"
+        KeyDown="LayerEditor_KeyDown"
+        Loaded="LayerEditor_Loaded">
+        <Grid>
+        <StackPanel Spacing="6">
+            <!-- Uniaxial anisotropy controls -->
+            <StackPanel
+                Spacing="2"
+                Visibility="{Binding ShowDifferenceMode, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}">
+                <CheckBox
+                    MinHeight="0"
+                    Margin="0,2,0,0"
+                    Content="Difference mode (dA, dB, dC)"
+                    FontSize="12"
+                    IsChecked="{Binding DifferenceMode, Mode=TwoWay}"
+                    ToolTipService.ToolTip="Extraordinary (Z) index = ordinary (XY) index + Cauchy-form offset. Uses a single material." />
+                <TextBlock
+                    Margin="0,0,0,2"
+                    FontSize="11"
+                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                    Text="Right-click the layer to set a different material for the XY / Z direction."
+                    TextWrapping="Wrap" />
+            </StackPanel>
+
+            <!-- Roughness thickness accounting: Standard (roughness simply adds on top) vs
+                 Stealing (the slab below contributes thickness - roughness/2, so the reported
+                 film thickness includes half the roughness). -->
+            <StackPanel
+                Orientation="Horizontal"
+                Spacing="8"
+                Visibility="{Binding IsRoughnessRow, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}">
+                <TextBlock
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Text="Thickness approach" />
+                <ComboBox
+                    Loaded="RoughApproachCombo_Loaded"
+                    MinWidth="120"
+                    FontSize="12"
+                    SelectionChanged="RoughApproach_SelectionChanged"
+                    ToolTipService.ToolTip="Standard: the roughness layer adds on top and the reported film thickness is the physical slab. Stealing: the reported film thickness includes half the roughness (the slab below contributes thickness − roughness/2). Chosen automatically per dataset unless you make one the default.">
+                    <ComboBoxItem Content="Standard" />
+                    <ComboBoxItem Content="Stealing" />
+                </ComboBox>
+            </StackPanel>
+
+            <!-- Kramers-Kronig toggle (B-spline layers) -->
+            <StackPanel
+                Spacing="2"
+                Visibility="{Binding ShowKkToggle, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}">
+                <CheckBox
+                    MinHeight="0"
+                    Margin="0,2,0,0"
+                    Content="Kramers-Kronig consistent (eps1 from eps2)"
+                    FontSize="12"
+                    IsChecked="{Binding KkConsistent, Mode=TwoWay}"
+                    ToolTipService.ToolTip="On: eps1 is derived from the eps2 nodes via Kramers-Kronig plus EpsInf (physical, fewer parameters). Off: an independent eps1 spline is fit." />
+            </StackPanel>
+            <!-- Material parameters (grouped per direction for uniaxial layers). No inner scroll:
+                 the whole property region scrolls together in the outer ScrollViewer. -->
+            <ItemsControl ItemsSource="{Binding ParameterGroups}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:ParamGroupViewModel">
+                      <Grid Margin="0,2,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <!-- Accent bar: colour-codes each oscillator's parameter set (collapsed otherwise). -->
+                        <Border
+                            Grid.Column="0"
+                            Width="3"
+                            Margin="0,2,6,2"
+                            Background="{x:Bind AccentHex, Converter={StaticResource HexToBrushConverter}}"
+                            CornerRadius="1.5"
+                            Visibility="{x:Bind HasAccent, Converter={StaticResource BoolToVisibilityConverter}}" />
+                        <StackPanel Grid.Column="1">
+                          <StackPanel Orientation="Horizontal" Spacing="2">
+                            <!-- Collapse chevron: hides the group's parameter rows. -->
+                            <Button
+                                Width="20"
+                                Height="20"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="GroupCollapse_Click"
+                                ToolTipService.ToolTip="Show / hide this material's parameters"
+                                Visibility="{x:Bind CanCollapse, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <FontIcon FontSize="10" Glyph="{x:Bind CollapseGlyph, Mode=OneWay}" />
+                            </Button>
+                            <!-- Clickable material-arm header: left-click replaces the material, right-click graphs it. -->
+                            <HyperlinkButton
+                                Margin="0,2,0,0"
+                                Padding="0,2"
+                                HorizontalAlignment="Left"
+                                Click="ArmHeader_Click"
+                                ContextRequested="ArmHeader_ContextRequested"
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                ToolTipService.ToolTip="Click to set this direction's material; right-click to graph its optical properties."
+                                Visibility="{x:Bind ShowArmHeader, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <TextBlock Text="{x:Bind Title}" />
+                            </HyperlinkButton>
+                            <TextBlock
+                                Margin="0,2,0,2"
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                VerticalAlignment="Center"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Visibility="{x:Bind ShowPlainHeader, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <Run Text="{x:Bind TitleText}" /><Run FontSize="17" Text="{x:Bind TitleSymbol}" />
+                            </TextBlock>
+                            <!-- Small accent-coloured oscillator header, e.g. "Oscillator 1 · Gaussian". -->
+                            <TextBlock
+                                Margin="0,2,0,1"
+                                VerticalAlignment="Center"
+                                FontSize="11"
+                                FontWeight="SemiBold"
+                                Foreground="{x:Bind AccentHex, Converter={StaticResource HexToBrushConverter}}"
+                                Opacity="{x:Bind RowsOpacity, Mode=OneWay}"
+                                Text="{x:Bind Title}"
+                                Visibility="{x:Bind ShowOscillatorHeader, Converter={StaticResource BoolToVisibilityConverter}}" />
+                            <!-- Oscillator on/off (eye) and delete (trash). -->
+                            <Button
+                                Width="22"
+                                Height="22"
+                                Margin="6,0,0,0"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="OscillatorEye_Click"
+                                ToolTipService.ToolTip="{x:Bind EyeToolTip, Mode=OneWay}"
+                                Visibility="{x:Bind IsOscillator, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <FontIcon FontSize="12" Glyph="{x:Bind EyeGlyph, Mode=OneWay}" />
+                            </Button>
+                            <Button
+                                Width="22"
+                                Height="22"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="OscillatorDelete_Click"
+                                ToolTipService.ToolTip="Delete this oscillator (Ctrl+Z to undo)"
+                                Visibility="{x:Bind IsOscillator, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <FontIcon FontSize="12" Glyph="&#xE74D;" />
+                            </Button>
+                            <!-- ε₂ header: add an oscillator (its kind from a menu). -->
+                            <Button
+                                Margin="8,0,0,0"
+                                Padding="6,1"
+                                VerticalAlignment="Center"
+                                Click="AddOscillator_Click"
+                                ToolTipService.ToolTip="Add an oscillator (Ctrl+Z to undo)"
+                                Visibility="{x:Bind IsEps2Header, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon FontSize="10" Glyph="&#xE710;" />
+                                    <TextBlock FontSize="11" Text="Add" />
+                                </StackPanel>
+                            </Button>
+                            <Button
+                                Width="24"
+                                Height="24"
+                                Margin="2,0,0,0"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="FitAllParams_Click"
+                                ToolTipService.ToolTip="Fit all: mark every oscillator's parameters for fitting; when all are already fit, turn them all off"
+                                Visibility="{x:Bind IsEps2Header, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <FontIcon FontSize="13" Glyph="&#xE8B3;" />
+                            </Button>
+                            <Button
+                                Width="24"
+                                Height="24"
+                                Padding="0"
+                                VerticalAlignment="Center"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Click="EditOscillators_Click"
+                                ToolTipService.ToolTip="Edit dispersion: the oscillators, with their curves"
+                                Visibility="{x:Bind IsEps2Header, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <FontIcon FontSize="13" Glyph="&#xE713;" />
+                            </Button>
+                          </StackPanel>
+                            <!-- Standard gradient: depth-profile shape, inline with the % knobs. -->
+                            <StackPanel
+                                Margin="0,2,0,4"
+                                Orientation="Horizontal"
+                                Spacing="8"
+                                Visibility="{x:Bind ShowProfileCombo, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <TextBlock
+                                    VerticalAlignment="Center"
+                                    FontSize="12"
+                                    Text="Shape" />
+                                <ComboBox
+                                    MinWidth="130"
+                                    FontSize="12"
+                                    ItemsSource="{x:Bind ProfileOptions}"
+                                    SelectedIndex="{x:Bind ProfileIndex, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="How the gradient moves from the top % to the bottom %: straight line, exponential (fittable Rate), parabolic (fittable Power), or S-curve (fittable Steepness)." />
+                                <HyperlinkButton
+                                    Padding="4,2"
+                                    VerticalAlignment="Center"
+                                    Click="GradientPlotProfile_Click"
+                                    Content="Plot profile"
+                                    FontSize="12"
+                                    ToolTipService.ToolTip="Plot the index-change profile vs depth in the film (z = 0 at the film bottom), with the slice staircase the model actually uses." />
+                            </StackPanel>
+                            <!-- The group's parameters side by side, on its lines (Cauchy: A B C, then the Urbach
+                                 terms; the oscillator background: Einf, then the UV pole, then the IR pole), 3–5 a
+                                 line, wrapping when narrow. Each reads like a layer's thickness: click it for its
+                                 settings (value, bounds, MSA, coupling), right-click to fit it (fit = red and bold),
+                                 Shift+wheel to nudge. -->
+                            <ItemsControl
+                                ItemsSource="{x:Bind Lines}"
+                                Opacity="{x:Bind RowsOpacity, Mode=OneWay}"
+                                Visibility="{x:Bind IsExpanded, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:ParamLineViewModel">
+                                        <ItemsRepeater ItemsSource="{x:Bind Parameters}">
+                                            <ItemsRepeater.Layout>
+                                                <UniformGridLayout
+                                                    ItemsStretch="Fill"
+                                                    MaximumRowsOrColumns="5"
+                                                    MinColumnSpacing="4"
+                                                    MinItemWidth="{x:Bind MinItemWidth}" />
+                                            </ItemsRepeater.Layout>
+                                            <ItemsRepeater.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:ParamRowViewModel">
+                                                    <!--  The fit dot, the name, then its value right beside it (columns line up from line
+                                                          to line). A plain area that is tapped (as the thickness on a layer's row), not a
+                                                          button: a tap opens the settings, a right-click fits it or not.  -->
+                                                    <Border
+                                                        Padding="4,3"
+                                                        Background="Transparent"
+                                                        Tag="{x:Bind}"
+                                                        ContextRequested="ParamCell_ContextRequested"
+                                                        CornerRadius="4"
+                                                        Loaded="ParamCell_Loaded"
+                                                        PointerEntered="ParamCell_PointerEntered"
+                                                        PointerExited="ParamCell_PointerExited"
+                                                        Tapped="ParamCell_Tapped"
+                                                        ToolTipService.ToolTip="{x:Bind CellToolTip, Mode=OneWay}">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <!--  Fit: one star; multi-sample (MSA): a double star (faint when not fit)  -->
+                                                            <Grid Width="15"
+                                                                VerticalAlignment="Center">
+                                                                <Path
+                                                                    Width="9"
+                                                                    Height="9"
+                                                                    HorizontalAlignment="Left"
+                                                                    Data="M5 0 C5.35 3.15 6.85 4.65 10 5 C6.85 5.35 5.35 6.85 5 10 C4.65 6.85 3.15 5.35 0 5 C3.15 4.65 4.65 3.15 5 0 Z"
+                                                                    Fill="{ThemeResource FsAccentBrush}"
+                                                                    Opacity="{x:Bind local:LayerLook.Star(Fit, IsMSA), Mode=OneWay}"
+                                                                    Stretch="Uniform" />
+                                                                <Path
+                                                                    Width="9"
+                                                                    Height="9"
+                                                                    Margin="6,0,0,0"
+                                                                    HorizontalAlignment="Left"
+                                                                    Data="M5 0 C5.35 3.15 6.85 4.65 10 5 C6.85 5.35 5.35 6.85 5 10 C4.65 6.85 3.15 5.35 0 5 C3.15 4.65 4.65 3.15 5 0 Z"
+                                                                    Fill="{ThemeResource FsAccentBrush}"
+                                                                    Opacity="{x:Bind local:LayerLook.MsaStar(Fit, IsMSA), Mode=OneWay}"
+                                                                    Stretch="Uniform" />
+                                                            </Grid>
+                                                            <TextBlock
+                                                                VerticalAlignment="Center"
+                                                                FontSize="13"
+                                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                Text="{x:Bind NameLabel}" />
+                                                            <TextBlock
+                                                                VerticalAlignment="Center"
+                                                                FontFamily="Consolas"
+                                                                FontSize="13"
+                                                                FontWeight="{x:Bind local:LayerLook.Weight(Fit), Mode=OneWay}"
+                                                                Foreground="{x:Bind local:LayerLook.Value(Fit), Mode=OneWay}"
+                                                                Text="{x:Bind ValueText, Mode=OneWay}" />
+                                                            <FontIcon
+                                                                VerticalAlignment="Center"
+                                                                FontSize="11"
+                                                                Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                                Glyph="&#xE71B;"
+                                                                Visibility="{x:Bind IsCoupled, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsRepeater.ItemTemplate>
+                                        </ItemsRepeater>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                      </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+        </Grid>
+    </Border>
+</UserControl>

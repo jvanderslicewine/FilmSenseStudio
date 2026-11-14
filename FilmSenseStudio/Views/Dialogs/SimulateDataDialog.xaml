@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="FilmSenseStudio.Views.Dialogs.SimulateDataDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Title="Simulate Data"
+    DefaultButton="Primary"
+    PrimaryButtonText="Simulate"
+    CloseButtonText="Cancel"
+    mc:Ignorable="d">
+
+    <StackPanel MinWidth="380" Spacing="12">
+        <ComboBox
+            x:Name="DataTypeCombo"
+            MinWidth="220"
+            Header="Data type"
+            SelectedIndex="0"
+            SelectionChanged="DataTypeCombo_SelectionChanged">
+            <ComboBoxItem Content="Ellipsometric (N, C, S)" />
+            <ComboBoxItem Content="Reflection" />
+            <ComboBoxItem Content="Transmission" />
+            <ComboBoxItem Content="Polarized reflection (Rp, Rs)" />
+            <ComboBoxItem Content="Polarized transmission (Tp, Ts)" />
+        </ComboBox>
+
+        <CheckBox
+            x:Name="AmplitudeToggle"
+            Content="Amplitude coefficients (|rp|, |rs| = square root of intensity)"
+            Visibility="Collapsed" />
+
+        <ComboBox
+            x:Name="WavelengthSetCombo"
+            MinWidth="220"
+            Header="Wavelengths"
+            SelectedIndex="0"
+            SelectionChanged="WavelengthSetCombo_SelectionChanged">
+            <ComboBoxItem Content="Custom range" />
+            <ComboBoxItem Content="Film Sense FS-8" />
+            <ComboBoxItem Content="Film Sense FS-4" />
+        </ComboBox>
+
+        <StackPanel
+            x:Name="CustomRangePanel"
+            Orientation="Horizontal"
+            Spacing="8"
+            Visibility="Visible">
+            <NumberBox
+                x:Name="WlMinBox"
+                MinWidth="110"
+                Header="Min (nm)"
+                Minimum="100"
+                SpinButtonPlacementMode="Compact"
+                Value="400" />
+            <NumberBox
+                x:Name="WlMaxBox"
+                MinWidth="110"
+                Header="Max (nm)"
+                Minimum="100"
+                SpinButtonPlacementMode="Compact"
+                Value="1000" />
+            <NumberBox
+                x:Name="WlStepBox"
+                MinWidth="110"
+                Header="Increment (nm)"
+                Minimum="0.1"
+                SpinButtonPlacementMode="Compact"
+                Value="5" />
+        </StackPanel>
+
+        <StackPanel Orientation="Horizontal" Spacing="8">
+            <NumberBox
+                x:Name="AngleStartBox"
+                MinWidth="110"
+                Header="Angle start (deg)"
+                Maximum="90"
+                Minimum="0"
+                SpinButtonPlacementMode="Compact"
+                Value="65" />
+            <NumberBox
+                x:Name="AngleStopBox"
+                MinWidth="110"
+                Header="Angle stop (deg)"
+                Maximum="90"
+                Minimum="0"
+                SpinButtonPlacementMode="Compact"
+                Value="65" />
+            <NumberBox
+                x:Name="AngleStepBox"
+                MinWidth="110"
+                Header="Angle step (deg)"
+                Minimum="0.1"
+                SpinButtonPlacementMode="Compact"
+                Value="10" />
+        </StackPanel>
+
+        <CheckBox
+            x:Name="DynamicToggle"
+            Content="Dynamic time series (sweep model parameters)" />
+        <TextBlock
+            FontSize="11"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Text="When checked, every model parameter that has a positive Increment is swept from its Min to its Max — one time point per step — to build a time series. Set Min / Max / Increment on the parameter you want to evolve (e.g. a layer thickness) in Edit Parameter first."
+            TextWrapping="Wrap" />
+
+        <TextBlock
+            FontSize="11"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Text="The data is generated from the current model and loaded as the active measurement."
+            TextWrapping="Wrap" />
+    </StackPanel>
+</ContentDialog>

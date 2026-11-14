@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="FilmSenseStudio.Views.Dialogs.SaveLayerDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Title="Save layer"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    PrimaryButtonText="Save"
+    mc:Ignorable="d">
+
+    <StackPanel MinWidth="380" Spacing="12">
+        <TextBox
+            x:Name="LayerNameBox"
+            Header="Layer name"
+            PlaceholderText="e.g. SiNx" />
+
+        <RadioButtons
+            x:Name="FormatRadios"
+            Header="Save as"
+            SelectionChanged="FormatRadios_SelectionChanged">
+            <RadioButton x:Name="ParameterizedRadio" Content="Parameterized (dispersion model)" />
+            <RadioButton x:Name="TabulatedRadio" Content="Tabulated (n, k table)" />
+        </RadioButtons>
+
+        <TextBlock
+            x:Name="FormatHint"
+            FontSize="12"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Text="Parameterized keeps the exact dispersion model. Tabulated samples n, k onto a wavelength grid (loads back as a tabulated material)."
+            TextWrapping="Wrap" />
+
+        <StackPanel Spacing="2">
+            <TextBlock
+                FontSize="12"
+                FontWeight="SemiBold"
+                Text="Save to" />
+            <HyperlinkButton
+                x:Name="PathButton"
+                Padding="0,2"
+                HorizontalAlignment="Left"
+                Click="PathButton_Click"
+                ToolTipService.ToolTip="Click to choose a different folder, name, or file type">
+                <TextBlock
+                    x:Name="PathText"
+                    MaxWidth="420"
+                    FontSize="12"
+                    TextTrimming="CharacterEllipsis" />
+            </HyperlinkButton>
+        </StackPanel>
+
+        <StackPanel x:Name="TabulatedPanel" Spacing="8" Visibility="Collapsed">
+            <RadioButtons
+                x:Name="WavelengthRadios"
+                Header="Wavelengths"
+                SelectedIndex="0"
+                SelectionChanged="WavelengthRadios_SelectionChanged">
+                <x:String>All dataset wavelengths</x:String>
+                <x:String>Custom range</x:String>
+            </RadioButtons>
+
+            <Grid x:Name="CustomRangePanel" ColumnSpacing="8" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <NumberBox
+                    x:Name="MinBox"
+                    Grid.Column="0"
+                    Header="Min (nm)"
+                    SpinButtonPlacementMode="Compact" />
+                <NumberBox
+                    x:Name="MaxBox"
+                    Grid.Column="1"
+                    Header="Max (nm)"
+                    SpinButtonPlacementMode="Compact" />
+                <NumberBox
+                    x:Name="StepBox"
+                    Grid.Column="2"
+                    Header="Step (nm)"
+                    Minimum="0.01"
+                    SmallChange="1"
+                    SpinButtonPlacementMode="Compact" />
+            </Grid>
+        </StackPanel>
+    </StackPanel>
+</ContentDialog>

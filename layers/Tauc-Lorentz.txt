@@ -1,0 +1,3 @@
+Film_Sense_Layer TAUC-LORENTZ
+Tauc-Lorentz Layer
+1	100	3.5	1	1.1

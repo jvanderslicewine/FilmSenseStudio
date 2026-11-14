@@ -1,0 +1,743 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Controls.TutorialCoachHost"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid x:Name="Root">
+        <!--
+            Guide graphics live in a Popup so they render in the POPUP layer — above open
+            flyouts, drop-downs and menus (a plain canvas always draws underneath those).
+            Non-hit-testable: clicks pass straight through. The poll tick re-opens it when a
+            newer popup appears so the highlight stays topmost.
+        -->
+        <Popup x:Name="GuidePopup" IsHitTestVisible="False">
+            <Canvas x:Name="GuideCanvas" IsHitTestVisible="False">
+            <Rectangle
+                x:Name="TargetHighlight"
+                RadiusX="8"
+                RadiusY="8"
+                Fill="#22FF5A52"
+                Stroke="{ThemeResource FsAccentBrush}"
+                StrokeThickness="2.5"
+                Visibility="Collapsed" />
+            <Path
+                x:Name="LeaderPath"
+                Stroke="{ThemeResource FsAccentBrush}"
+                StrokeDashArray="1,2"
+                StrokeThickness="1.75"
+                Visibility="Collapsed" />
+            <Path
+                x:Name="ArrowHead"
+                Fill="{ThemeResource FsAccentBrush}"
+                Visibility="Collapsed" />
+
+            </Canvas>
+        </Popup>
+
+        <!-- Tutorial Builder preview: draggable grip on the arrow tip (background-less canvas,
+             only the grip itself is hit-testable) -->
+        <Canvas x:Name="PreviewEditCanvas" Visibility="Collapsed">
+            <Rectangle
+                x:Name="HighlightGripTL"
+                Width="14"
+                Height="14"
+                Fill="White"
+                PointerMoved="HighlightGrip_PointerMoved"
+                PointerPressed="HighlightGrip_PointerPressed"
+                PointerReleased="HighlightGrip_PointerReleased"
+                RadiusX="3"
+                RadiusY="3"
+                Stroke="{ThemeResource FsAccentBrush}"
+                StrokeThickness="2.5"
+                ToolTipService.ToolTip="Drag to resize the highlight box (saved relative to the control)" />
+            <Rectangle
+                x:Name="HighlightGripBR"
+                Width="14"
+                Height="14"
+                Fill="White"
+                PointerMoved="HighlightGrip_PointerMoved"
+                PointerPressed="HighlightGrip_PointerPressed"
+                PointerReleased="HighlightGrip_PointerReleased"
+                RadiusX="3"
+                RadiusY="3"
+                Stroke="{ThemeResource FsAccentBrush}"
+                StrokeThickness="2.5"
+                ToolTipService.ToolTip="Drag to resize the highlight box (saved relative to the control)" />
+            <Ellipse
+                x:Name="ArrowGrip"
+                Width="18"
+                Height="18"
+                Fill="#FFC83D"
+                PointerMoved="ArrowGrip_PointerMoved"
+                PointerPressed="ArrowGrip_PointerPressed"
+                PointerReleased="ArrowGrip_PointerReleased"
+                Stroke="#803C00"
+                StrokeThickness="2"
+                ToolTipService.ToolTip="Drag to set where the arrow points (saved relative to the control)" />
+        </Canvas>
+
+        <!-- Tutorial Builder capture mode: pick a target element by clicking it -->
+        <Canvas
+            x:Name="CaptureCanvas"
+            Background="#28000000"
+            PointerMoved="CaptureCanvas_PointerMoved"
+            PointerPressed="CaptureCanvas_PointerPressed"
+            Visibility="Collapsed">
+            <Rectangle
+                x:Name="CaptureHover"
+                Fill="#2EFFC83D"
+                RadiusX="6"
+                RadiusY="6"
+                Stroke="#FFC83D"
+                StrokeThickness="2.5"
+                Visibility="Collapsed" />
+            <Border
+                x:Name="CaptureLabel"
+                Padding="8,4"
+                Background="#E6202325"
+                CornerRadius="6"
+                Visibility="Collapsed">
+                <TextBlock
+                    x:Name="CaptureLabelText"
+                    FontSize="12"
+                    Foreground="White" />
+            </Border>
+            <Border
+                Canvas.Left="16"
+                Canvas.Top="16"
+                Padding="12,8"
+                Background="#E6202325"
+                CornerRadius="8">
+                <TextBlock
+                    FontSize="13"
+                    Foreground="White"
+                    Text="Pick a target: hover a highlighted control and left-click to choose it. Right-click to cancel." />
+            </Border>
+        </Canvas>
+
+        <Border
+            x:Name="CoachCard"
+            MaxWidth="440"
+            MinWidth="300"
+            Margin="24,48,24,160"
+            Padding="16,14"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Background="#F7F8FA"
+            BorderBrush="{ThemeResource FsAccentBrush}"
+            BorderThickness="2"
+            CornerRadius="12"
+            Visibility="Collapsed">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="CardOffset" />
+            </Border.RenderTransform>
+            <Grid x:Name="CoachCardContent" RowSpacing="10" RequestedTheme="Light">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <Grid
+                    x:Name="CoachDragHandle"
+                    Grid.Row="0"
+                    ColumnSpacing="10"
+                    Background="Transparent"
+                    PointerPressed="CoachDrag_PointerPressed"
+                    PointerMoved="CoachDrag_PointerMoved"
+                    PointerReleased="CoachDrag_PointerReleased"
+                    PointerCaptureLost="CoachDrag_PointerCaptureLost">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon
+                        Grid.Column="0"
+                        VerticalAlignment="Center"
+                        FontSize="18"
+                        Foreground="{ThemeResource FsAccentBrush}"
+                        Glyph="&#xE7C3;"
+                        ToolTipService.ToolTip="Drag to move" />
+                    <StackPanel Grid.Column="1" Spacing="2">
+                        <TextBlock
+                            x:Name="CoachBarTitle"
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="Tutorial" />
+                        <TextBlock
+                            x:Name="StepTitle"
+                            FontSize="16"
+                            FontWeight="SemiBold"
+                            Text="Step"
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel
+                        Grid.Column="2"
+                        Orientation="Horizontal"
+                        Spacing="6"
+                        VerticalAlignment="Top">
+                        <ToggleButton
+                            x:Name="NarrationToggle"
+                            Padding="6,4"
+                            Click="NarrationToggle_Click"
+                            FontSize="12"
+                            ToolTipService.ToolTip="Read steps aloud">
+                            <FontIcon x:Name="NarrationIcon" FontSize="14" Glyph="&#xE767;" />
+                        </ToggleButton>
+                        <TextBlock
+                            x:Name="CoachBarProgress"
+                            VerticalAlignment="Center"
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            Text="" />
+                    </StackPanel>
+                </Grid>
+
+                <TextBlock
+                    x:Name="StepBody"
+                    Grid.Row="1"
+                    FontSize="13"
+                    LineHeight="20"
+                    Text=""
+                    TextWrapping="Wrap" />
+
+                <StackPanel Grid.Row="2" Spacing="8">
+                    <!-- Mouse scroll / keyboard nudge illustration -->
+                    <Border
+                        x:Name="ScrollIllustration"
+                        Padding="12,10"
+                        Background="#E8F0FF"
+                        CornerRadius="8"
+                        Visibility="Collapsed">
+                        <StackPanel Spacing="10">
+                            <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="14">
+                                <!-- Shift key -->
+                                <Border
+                                    MinWidth="56"
+                                    Padding="8,6"
+                                    BorderBrush="{ThemeResource FsAccentBrush}"
+                                    BorderThickness="2"
+                                    CornerRadius="6"
+                                    Background="White">
+                                    <TextBlock
+                                        HorizontalAlignment="Center"
+                                        FontSize="12"
+                                        FontWeight="Bold"
+                                        Foreground="{ThemeResource FsAccentBrush}"
+                                        Text="Shift" />
+                                </Border>
+                                <TextBlock
+                                    VerticalAlignment="Center"
+                                    FontSize="16"
+                                    FontWeight="Bold"
+                                    Text="+" />
+                                <!-- Mouse -->
+                                <Grid Width="44" Height="64">
+                                    <Border
+                                        Width="28"
+                                        Height="48"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        BorderBrush="{ThemeResource TextFillColorSecondaryBrush}"
+                                        BorderThickness="2"
+                                        CornerRadius="8"
+                                        Background="White" />
+                                    <Ellipse
+                                        Width="12"
+                                        Height="16"
+                                        Margin="0,8,0,0"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Top"
+                                        Fill="{ThemeResource FsAccentBrush}" />
+                                    <FontIcon
+                                        Margin="0,0,0,2"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Bottom"
+                                        FontSize="14"
+                                        Foreground="{ThemeResource FsAccentBrush}"
+                                        Glyph="&#xE74A;" />
+                                </Grid>
+                                <TextBlock
+                                    VerticalAlignment="Center"
+                                    FontSize="13"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="or" />
+                                <!-- Arrow keys -->
+                                <StackPanel Spacing="2">
+                                    <Border
+                                        Width="28"
+                                        Height="22"
+                                        BorderBrush="{ThemeResource FsAccentBrush}"
+                                        BorderThickness="1.5"
+                                        CornerRadius="4"
+                                        Background="White">
+                                        <FontIcon
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            FontSize="11"
+                                            Glyph="&#xE70E;" />
+                                    </Border>
+                                    <Border
+                                        Width="28"
+                                        Height="22"
+                                        BorderBrush="{ThemeResource FsAccentBrush}"
+                                        BorderThickness="1.5"
+                                        CornerRadius="4"
+                                        Background="White">
+                                        <FontIcon
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            FontSize="11"
+                                            Glyph="&#xE70D;" />
+                                    </Border>
+                                </StackPanel>
+                            </StackPanel>
+                            <Border
+                                x:Name="ScrollCtrlShiftBadge"
+                                HorizontalAlignment="Center"
+                                Padding="10,5"
+                                Background="#FFE8EE"
+                                BorderBrush="{ThemeResource FsAccentBrush}"
+                                BorderThickness="1.5"
+                                CornerRadius="6"
+                                Visibility="Collapsed">
+                                <TextBlock
+                                    FontSize="12"
+                                    FontWeight="Bold"
+                                    Foreground="{ThemeResource FsAccentBrush}"
+                                    Text="Ctrl + Shift  =  fine / slow" />
+                            </Border>
+                            <TextBlock
+                                x:Name="ScrollCaptionText"
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextAlignment="Center"
+                                Text="Shift+scroll (or ↑↓) · Ctrl+Shift = slow"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Right-click illustration: mouse with the right button highlighted -->
+                    <Border
+                        x:Name="RightClickIllustration"
+                        Padding="12,10"
+                        Background="#E8F0FF"
+                        CornerRadius="8"
+                        Visibility="Collapsed">
+                        <StackPanel Spacing="8">
+                            <Grid
+                                Width="64"
+                                Height="66"
+                                HorizontalAlignment="Center">
+                                <!-- mouse body -->
+                                <Border
+                                    Width="32"
+                                    Height="52"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Background="White"
+                                    BorderBrush="{ThemeResource TextFillColorSecondaryBrush}"
+                                    BorderThickness="2"
+                                    CornerRadius="10" />
+                                <!-- right button, accent-filled -->
+                                <Border
+                                    Width="14"
+                                    Height="20"
+                                    Margin="0,9,17,0"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    Background="{ThemeResource FsAccentBrush}"
+                                    CornerRadius="0,8,0,0" />
+                                <!-- button divider -->
+                                <Rectangle
+                                    Width="2"
+                                    Height="20"
+                                    Margin="0,9,0,0"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Top"
+                                    Fill="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <!-- click pulse over the right button -->
+                                <Ellipse
+                                    Width="26"
+                                    Height="26"
+                                    Margin="0,2,4,0"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    Opacity="0.55"
+                                    Stroke="{ThemeResource FsAccentBrush}"
+                                    StrokeThickness="2.5" />
+                            </Grid>
+                            <TextBlock
+                                x:Name="RightClickCaptionText"
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="Click with the RIGHT mouse button"
+                                TextAlignment="Center"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Cauchy equation (+ optional term highlight) -->
+                    <Border
+                        x:Name="CauchyEquationIllustration"
+                        Padding="14,12"
+                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        CornerRadius="8"
+                        Visibility="Collapsed">
+                        <StackPanel Spacing="6">
+                            <TextBlock
+                                FontSize="11"
+                                FontStyle="Italic"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextAlignment="Center"
+                                Text="Cauchy dispersion" />
+                            <RichTextBlock
+                                FontFamily="Cambria Math, Segoe UI Symbol, Segoe UI"
+                                FontSize="18"
+                                TextAlignment="Center"
+                                TextWrapping="Wrap">
+                                <Paragraph TextAlignment="Center">
+                                    <Run FontStyle="Italic" Text="n" />
+                                    <Run Text="(λ) = " />
+                                    <Run x:Name="CauchyTermA" Text="A" />
+                                    <Run Text=" + " />
+                                    <Run x:Name="CauchyTermB" Text="B⁄λ²" />
+                                    <Run Text=" + " />
+                                    <Run x:Name="CauchyTermC" Text="C⁄λ⁴" />
+                                </Paragraph>
+                            </RichTextBlock>
+                            <TextBlock
+                                x:Name="CauchyEquationCaption"
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextAlignment="Center"
+                                TextWrapping="Wrap"
+                                Text="" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Cauchy n(λ): three curves for A, then +B, then +C -->
+                    <Border
+                        x:Name="DispersionIllustration"
+                        Padding="10,8"
+                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        CornerRadius="8"
+                        Visibility="Collapsed">
+                        <StackPanel Spacing="6">
+                            <Canvas
+                                x:Name="DispersionCanvas"
+                                Width="280"
+                                Height="140"
+                                HorizontalAlignment="Center">
+                                <!-- Axes -->
+                                <Line
+                                    x:Name="DispersionAxisY"
+                                    Stroke="{ThemeResource TextFillColorSecondaryBrush}"
+                                    StrokeThickness="1.25"
+                                    X1="36"
+                                    Y1="8"
+                                    X2="36"
+                                    Y2="108" />
+                                <Line
+                                    x:Name="DispersionAxisX"
+                                    Stroke="{ThemeResource TextFillColorSecondaryBrush}"
+                                    StrokeThickness="1.25"
+                                    X1="36"
+                                    Y1="108"
+                                    X2="268"
+                                    Y2="108" />
+                                <TextBlock
+                                    x:Name="DispersionAxisYLabel"
+                                    Canvas.Left="14"
+                                    Canvas.Top="78"
+                                    FontSize="10"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    RenderTransformOrigin="0,0"
+                                    Text="Index">
+                                    <TextBlock.RenderTransform>
+                                        <RotateTransform Angle="-90" />
+                                    </TextBlock.RenderTransform>
+                                </TextBlock>
+                                <TextBlock
+                                    x:Name="DispersionAxisXLabel"
+                                    Canvas.Left="118"
+                                    Canvas.Top="122"
+                                    FontSize="10"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="wavelength" />
+                                <TextBlock
+                                    Canvas.Left="42"
+                                    Canvas.Top="110"
+                                    FontSize="9"
+                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                    Text="UV" />
+                                <TextBlock
+                                    Canvas.Left="242"
+                                    Canvas.Top="110"
+                                    FontSize="9"
+                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                    Text="IR →" />
+                                <Polyline
+                                    x:Name="DispersionCurveA"
+                                    StrokeThickness="2"
+                                    StrokeLineJoin="Round" />
+                                <Polyline
+                                    x:Name="DispersionCurveB"
+                                    StrokeThickness="2"
+                                    StrokeLineJoin="Round" />
+                                <Polyline
+                                    x:Name="DispersionCurveC"
+                                    StrokeThickness="2"
+                                    StrokeLineJoin="Round" />
+                                <TextBlock
+                                    x:Name="DispersionLabelA"
+                                    Canvas.Left="40"
+                                    Canvas.Top="88"
+                                    FontSize="11"
+                                    FontWeight="SemiBold"
+                                    Text="A" />
+                                <TextBlock
+                                    x:Name="DispersionLabelB"
+                                    Canvas.Left="40"
+                                    Canvas.Top="48"
+                                    FontSize="11"
+                                    FontWeight="SemiBold"
+                                    Text="B" />
+                                <TextBlock
+                                    x:Name="DispersionLabelC"
+                                    Canvas.Left="40"
+                                    Canvas.Top="8"
+                                    FontSize="11"
+                                    FontWeight="SemiBold"
+                                    Text="C" />
+                            </Canvas>
+                            <TextBlock
+                                x:Name="DispersionCaption"
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextWrapping="Wrap"
+                                Text="" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Transparent film on silicon (optical stack sketch) -->
+                    <Border
+                        x:Name="FilmOnSiliconIllustration"
+                        Padding="12,10"
+                        Background="#E8F0FF"
+                        CornerRadius="8"
+                        Visibility="Collapsed">
+                        <StackPanel Spacing="8">
+                            <Grid
+                                Width="220"
+                                Height="100"
+                                HorizontalAlignment="Center">
+                                <!-- Air / ambient label -->
+                                <TextBlock
+                                    Margin="0,2,0,0"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Top"
+                                    FontSize="10"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="air" />
+                                <!-- Transparent film -->
+                                <Border
+                                    Height="28"
+                                    Margin="24,22,24,0"
+                                    VerticalAlignment="Top"
+                                    Background="#66A8D4FF"
+                                    BorderBrush="#FF3A7BD5"
+                                    BorderThickness="1.5"
+                                    CornerRadius="2">
+                                    <TextBlock
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="#FF1A3A6B"
+                                        Text="transparent film" />
+                                </Border>
+                                <!-- Silicon substrate -->
+                                <Border
+                                    Height="40"
+                                    Margin="16,52,16,0"
+                                    VerticalAlignment="Top"
+                                    Background="#FF6B7280"
+                                    BorderBrush="#FF374151"
+                                    BorderThickness="1.5"
+                                    CornerRadius="2">
+                                    <TextBlock
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        FontSize="12"
+                                        FontWeight="SemiBold"
+                                        Foreground="White"
+                                        Text="Si substrate" />
+                                </Border>
+                            </Grid>
+                            <TextBlock
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                TextAlignment="Center"
+                                Text="Model = substrate + film stack"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border
+                        x:Name="DeferredActionBar"
+                        Padding="10,8"
+                        Background="#FFE8EE"
+                        BorderBrush="{ThemeResource FsAccentBrush}"
+                        BorderThickness="2,0,0,0"
+                        Visibility="Collapsed">
+                        <TextBlock
+                            x:Name="DeferredActionTextBlock"
+                            FontSize="13"
+                            FontWeight="SemiBold"
+                            Text=""
+                            TextWrapping="Wrap" />
+                    </Border>
+
+                    <!-- A parameter as the Analysis panel shows it: name and value; right-click fits it (a red dot, the value semibold) -->
+                    <Border
+                        x:Name="FitFlagIllustration"
+                        Padding="12,10"
+                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        CornerRadius="8"
+                        Visibility="Collapsed">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Ellipse
+                                    Width="7"
+                                    Height="7"
+                                    VerticalAlignment="Center"
+                                    Fill="{ThemeResource FsAccentBrush}" />
+                                <TextBlock
+                                    x:Name="FitRowNameText"
+                                    Grid.Column="1"
+                                    VerticalAlignment="Center"
+                                    FontSize="14"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="A" />
+                                <TextBlock
+                                    Grid.Column="2"
+                                    VerticalAlignment="Center"
+                                    FontFamily="Consolas"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                    Text="value" />
+                                <Border
+                                    Grid.Column="3"
+                                    Padding="8,4"
+                                    VerticalAlignment="Center"
+                                    BorderBrush="{ThemeResource FsAccentBrush}"
+                                    BorderThickness="2"
+                                    CornerRadius="4">
+                                    <TextBlock
+                                        VerticalAlignment="Center"
+                                        FontSize="13"
+                                        FontWeight="Bold"
+                                        Foreground="{ThemeResource FsAccentBrush}"
+                                        Text="right-click" />
+                                </Border>
+                            </Grid>
+                            <TextBlock
+                                FontSize="11"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="Right-click a value to fit it: a red dot = fit. Click it for its settings."
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <Border
+                    Grid.Row="3"
+                    Height="1"
+                    Background="{ThemeResource DividerStrokeColorDefaultBrush}"
+                    Opacity="0.6" />
+
+                <Border
+                    x:Name="StruggleTipBar"
+                    Grid.Row="4"
+                    Padding="10,8"
+                    Background="{ThemeResource SubtleFillColorTertiaryBrush}"
+                    BorderBrush="{ThemeResource FsAccentBrush}"
+                    BorderThickness="1,0,0,0"
+                    Visibility="Collapsed">
+                    <TextBlock
+                        x:Name="StruggleTipText"
+                        FontSize="12"
+                        TextWrapping="Wrap"
+                        Text="" />
+                </Border>
+
+                <StackPanel
+                    Grid.Row="5"
+                    HorizontalAlignment="Right"
+                    Orientation="Horizontal"
+                    Spacing="8">
+                    <Button
+                        Click="Exit_Click"
+                        Content="Exit"
+                        FontSize="12" />
+                    <Button
+                        x:Name="SkipButton"
+                        Click="Skip_Click"
+                        Content="Skip step"
+                        FontSize="12" />
+                    <Button
+                        x:Name="NextButton"
+                        Click="Next_Click"
+                        Content="Next"
+                        FontSize="12"
+                        Style="{StaticResource AccentButtonStyle}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Compact tip chip when the main card is hidden during scroll work -->
+        <Border
+            x:Name="HiddenWorkChip"
+            Margin="0,0,0,24"
+            Padding="12,8"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Bottom"
+            Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="8"
+            Visibility="Collapsed">
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <TextBlock
+                    x:Name="HiddenWorkText"
+                    VerticalAlignment="Center"
+                    FontSize="12"
+                    Text="Match the graph…" />
+                <Button
+                    Click="ShowCard_Click"
+                    Content="Show tip"
+                    FontSize="11" />
+                <Button
+                    Click="Exit_Click"
+                    Content="Exit"
+                    FontSize="11" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

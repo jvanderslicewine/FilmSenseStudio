@@ -1,0 +1,1290 @@
+using System;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using FilmSenseStudio.Measurement;
+using FilmSenseStudio.Services;
+using Microsoft.UI.Dispatching;
+
+namespace FilmSenseStudio.ViewModels;
+
+/// <summary>The mode pages available in the Measurement panel's selector bar: Measure (<see cref="Map"/>: by recipe,
+/// Single Point or a map) and Real Time (<see cref="Dynamic"/>). The Single page went: Measure's Single Point does it.</summary>
+public enum MeasurementPanelMode
+{
+    Dynamic,
+    Map,
+}
+
+/// <summary>
+/// Umbrella view model for the Measurement panel. Owns the shared header state (connection,
+/// model, acquisition time, alignment) and the per-mode child view models (<see cref="Single"/>,
+/// <see cref="Dynamic"/>). The panel switches content via a SelectorBar.
+/// </summary>
+public sealed partial class MeasurementViewModel : ObservableObject
+{
+    private readonly IFsApiService _api;
+    private readonly MeasurementCoordinator _coordinator;
+    private readonly DispatcherQueue _dispatcher;
+    private readonly DispatcherQueueTimer _alignTimer;
+    private bool _alignmentActive;
+    private bool _alignPollInFlight;
+    // FS-API v2 alignment (firmware 9.x+): StartAlign / GetAlign / StopAlign instead of dynamic + fast mode.
+    private bool _alignViaApi2;
+    private uint _lastAlignSeq;
+    private readonly System.Diagnostics.Stopwatch _alignStartWatch = new();
+    private readonly SemaphoreSlim _alignGate = new(1, 1);
+    private Task? _connectTask;
+    private bool _autoReconnecting;       // an auto-reconnect loop is in flight
+    private bool _wasConnected;           // we had a live link, so an unexpected drop should auto-reconnect
+    private const int MaxAutoReconnects = 3;
+
+    [ObservableProperty]
+    private double _acquisitionTimeSeconds = 2.5;
+
+    // ---- Measurement-time display (whole-ish numbers + auto-ranging unit) ----------------------------
+    // AcquisitionTimeSeconds is the canonical value (seconds, what cmd 18 needs). The UI shows it as a
+    // number + a unit (s / ms / µs) chosen so the number stays readable: typing a value auto-switches to
+    // the unit that reads cleanest (0.001 s -> 1 ms; 3000 ms -> 3 s; 0.0003 s -> 300 µs). The fastest
+    // measurement (0.0003 s = 300 µs) drives why µs is needed to keep whole numbers.
+    private const double MinAcqSeconds = 0.0003; // the instrument's fastest measurement time
+    private const double MaxAcqSeconds = 600.0;
+    private static readonly double[] TimeUnitFactors = { 1.0, 1e-3, 1e-6 }; // 0=s, 1=ms, 2=µs
+    private bool _syncingTime; // guards the MeasTimeValue <-> MeasTimeUnitIndex round-trip
+
+    /// <summary>Measurement-time display unit: 0=s, 1=ms, 2=µs (bound to the unit selector on the right).</summary>
+    [ObservableProperty]
+    private int _measTimeUnitIndex = 1;
+
+    /// <summary>The measurement time as shown in the box, in the currently selected unit.</summary>
+    [ObservableProperty]
+    private double _measTimeValue = 2.5;
+
+    // User typed a value: convert it to seconds (canonical), then auto-switch to the cleanest unit and
+    // re-display the value in it (0.001 s -> 1 ms; 3000 ms -> 3 s; 0.0003 s -> 300 µs).
+    partial void OnMeasTimeValueChanged(double value)
+    {
+        if (_syncingTime) return;
+        double seconds = Math.Clamp(value * TimeUnitFactors[MeasTimeUnitIndex], MinAcqSeconds, MaxAcqSeconds);
+        AcquisitionTimeSeconds = seconds;
+        SyncTimeDisplay(BestTimeUnitIndex(seconds));
+    }
+
+    // User changed the UNIT: keep the same physical time and CONVERT the displayed number (1000 ms -> 1 s,
+    // never 1000 s). The canonical AcquisitionTimeSeconds is unchanged here.
+    partial void OnMeasTimeUnitIndexChanged(int value)
+    {
+        if (_syncingTime) return;
+        SyncTimeDisplay(value);
+    }
+
+    /// <summary>Re-displays AcquisitionTimeSeconds in <paramref name="unitIndex"/>, setting the unit and the
+    /// boxed number together (guarded so neither setter re-enters and corrupts the canonical value).</summary>
+    private void SyncTimeDisplay(int unitIndex)
+    {
+        _syncingTime = true;
+        MeasTimeUnitIndex = unitIndex;
+        InstrumentSettings.Current.AcquisitionTimeUnitIndex = unitIndex;   // remembered across restarts
+        int decimals = unitIndex == 2 ? 1 : unitIndex == 1 ? 2 : 3;
+        MeasTimeValue = Math.Round(AcquisitionTimeSeconds / TimeUnitFactors[unitIndex], decimals);
+        _syncingTime = false;
+    }
+
+    /// <summary>Largest unit (s &gt; ms &gt; µs) for which the value reads >= 1 — keeps the number clean.</summary>
+    private static int BestTimeUnitIndex(double seconds)
+        => seconds >= 1.0 ? 0 : seconds >= 1e-3 ? 1 : 2;
+
+    [ObservableProperty]
+    private FsModel? _selectedModel;
+
+    [ObservableProperty]
+    private FsConnectionState _connectionState;
+
+    [ObservableProperty]
+    private bool _isBusy;
+
+    [ObservableProperty]
+    private MeasurementPanelMode _selectedPanelMode = MeasurementPanelMode.Map;
+
+    [ObservableProperty]
+    private bool _isAligning;
+
+    [ObservableProperty]
+    private double _alignX;
+
+    [ObservableProperty]
+    private double _alignY;
+
+    [ObservableProperty]
+    private double _aveIntensity;
+
+    /// <summary>Each LED's intensity from the latest live-alignment reading (firmware 9.08), in LED order; null before one.</summary>
+    [ObservableProperty]
+    private float[]? _ledIntensities;
+
+    /// <summary>The connected instrument's LED lineshapes (its wavelength calibration), read once per connection as live
+    /// alignment starts: the Signal Display draws each LED's shape scaled by its intensity.</summary>
+    [ObservableProperty]
+    private Data.LedLineshape[]? _ledLineshapes;
+
+    // ---- Live signal on request: the Signal Display and Motor Movement show it while they are open. Live alignment
+    // then runs, and comes back (shortly after, so a burst of jogs re-homes the polarizer once) when a measurement or
+    // a stage move has stopped it.
+    private int _liveSignalWanted;
+    private bool _liveSignalStarted;   // live alignment was started for them (not by the user's Live Align)
+    private DispatcherQueueTimer? _liveSignalTimer;
+    private DateTime _connectedAt;
+
+    /// <summary>A view showing the live signal opened (<paramref name="on"/>) or closed.</summary>
+    public void WantLiveSignal(bool on)
+    {
+        _liveSignalWanted = Math.Max(0, _liveSignalWanted + (on ? 1 : -1));
+        if (on) ResumeLiveSignalSoon(immediately: true);
+        else if (_liveSignalWanted == 0 && _liveSignalStarted)
+        {
+            _liveSignalStarted = false;
+            if (IsAligning) IsAligning = false;
+        }
+    }
+
+    /// <summary>Something that stopped live alignment has finished: start it again if a view still wants it.</summary>
+    private void ResumeLiveSignalSoon(bool immediately = false)
+    {
+        if (_liveSignalWanted == 0) return;
+        if (_liveSignalTimer is null)
+        {
+            _liveSignalTimer = _dispatcher.CreateTimer();
+            _liveSignalTimer.IsRepeating = false;
+            _liveSignalTimer.Tick += (_, _) => ResumeLiveSignal();
+        }
+        _liveSignalTimer.Stop();
+        _liveSignalTimer.Interval = TimeSpan.FromMilliseconds(immediately ? 50 : 1500);
+        _liveSignalTimer.Start();
+    }
+
+    private void ResumeLiveSignal()
+    {
+        if (_liveSignalWanted == 0 || IsAligning || !IsConnected || IsBusy || Map.StageBusy || Map.IsRunning || Dynamic.IsRunning) return;
+        // The firmware's command list (which picks the FS-API alignment) arrives a moment after the connection opens.
+        if (_api.Api2Info is null && DateTime.UtcNow - _connectedAt < TimeSpan.FromSeconds(5))
+        {
+            ResumeLiveSignalSoon();
+            return;
+        }
+        _liveSignalStarted = true;
+        IsAligning = true;
+    }
+
+    // ---- Angle Detector (the front-align detector: senses the angle of incidence / sample tilt) ----
+    // Units with the detector report it with every v2 alignment reading. A two-channel (Y-only) detector
+    // gives a unitless value in about ±0.9; a four-quadrant one gives X and Y beam angles in degrees.
+    private double _angleDetectorX, _angleDetectorY;
+    private bool _angleDetectorReading;
+    private bool? _hasAngleDetector;   // per connection: null = not asked yet (cmd 60 bit 14)
+
+    /// <summary>Shown while aligning through FS-API v2 on a unit that has the detector.</summary>
+    public bool ShowAngleDetector => IsConnected && _hasAngleDetector == true && _alignViaApi2 && _angleDetectorReading;
+
+    /// <summary>A Y-only detector reports FrontX as exactly 0 (FS-API cap bit 3 says so on newer firmware).</summary>
+    private bool AngleDetectorYOnly => (_api.Api2Info?.Capabilities & 8) != 0 || _angleDetectorX == 0;
+
+    public string AngleDetectorText => IsAlignPreparing ? string.Empty
+        : AngleDetectorYOnly ? $"{_angleDetectorY:0.000}"
+        : $"X {_angleDetectorX:0.000}°  Y {_angleDetectorY:0.000}°";
+
+    // ---- Motor Movement's bare numbers: "—" until a live reading ----
+
+    private bool HasLiveReading => IsConnected && IsAligning && !IsAlignPreparing;
+
+    public string SignalValueText => HasLiveReading ? $"{AveIntensity:0.00}" : "—";
+
+    public string AlignXValueText => HasLiveReading ? $"{AlignX:0.000}" : "—";
+
+    public string AlignYValueText => HasLiveReading ? $"{AlignY:0.000}" : "—";
+
+    public string AngleValueText => !HasLiveReading || !_angleDetectorReading ? "—"
+        : AngleDetectorYOnly ? $"{_angleDetectorY:0.000}"
+        : $"{_angleDetectorX:0.000}°, {_angleDetectorY:0.000}°";
+
+    /// <summary>The unit has the angle detector (Motor Movement shows its number).</summary>
+    public bool HasAngleDetector => IsConnected && _hasAngleDetector == true;
+
+    private void RaiseLiveNumbers()
+    {
+        OnPropertyChanged(nameof(SignalValueText));
+        OnPropertyChanged(nameof(AlignXValueText));
+        OnPropertyChanged(nameof(AlignYValueText));
+        OnPropertyChanged(nameof(AngleValueText));
+        OnPropertyChanged(nameof(HasAngleDetector));
+    }
+
+    private void SetAngleDetector(double x, double y)
+    {
+        _angleDetectorX = x;
+        _angleDetectorY = y;
+        _angleDetectorReading = true;
+        OnPropertyChanged(nameof(AngleDetectorText));
+        OnPropertyChanged(nameof(AngleValueText));
+        OnPropertyChanged(nameof(ShowAngleDetector));
+    }
+
+    [ObservableProperty]
+    private string _versionText = string.Empty;
+
+    [ObservableProperty]
+    private string _alignError = string.Empty;
+
+    /// <summary>Measurement type dropdown: 0 = Ellipsometry (default), 1 = Transmission Intensity.</summary>
+    [ObservableProperty]
+    private int _measurementTypeIndex;
+
+    public bool IsTransmissionMeasurement => MeasurementTypeIndex == 1;
+
+    /// <summary>Single and Real Time measure with high accuracy (the FS-1's Zone Average; Map mode's recipes set their own).</summary>
+    [ObservableProperty]
+    private bool _highAccuracy;
+
+    partial void OnHighAccuracyChanged(bool value) => InstrumentSettings.Current.HighAccuracy = value;
+
+    /// <summary>The option shows only where the instrument can do it (firmware 9.02 and a polarizer motor).</summary>
+    public bool ShowHighAccuracy => IsConnected && (!IsMapMode || IsMapSinglePoint) && HighAccuracyScope.IsAvailable(_api);
+
+    /// <summary>The instrument has a mapping stage FS Studio can drive: measurements start with its Z auto-align.</summary>
+    public bool HasStage => Map.HasStage;
+
+    partial void OnMeasurementTypeIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsTransmissionMeasurement));
+        StatusNote = string.Empty;
+    }
+
+    /// <summary>One-off note for the status line (e.g. why a measurement didn't start); cleared on the next state change.</summary>
+    private string _statusNote = string.Empty;
+    public string StatusNote
+    {
+        get => _statusNote;
+        set { if (_statusNote != value) { _statusNote = value; NotifyHardwareStatus(); } }
+    }
+
+    /// <summary>
+    /// The hardware status line at the top of the Instrument panel: what the instrument is doing now
+    /// ("Connecting to the instrument…", "Aligning…", "Measuring…", "Dynamic measurement running"),
+    /// an instrument error, or "Ready".
+    /// </summary>
+    public string HardwareStatusText
+    {
+        get
+        {
+            if (!string.IsNullOrEmpty(AlignError)) return AlignError;
+            switch (ConnectionState)
+            {
+                case FsConnectionState.Connecting: return "Connecting to the instrument…";
+                case FsConnectionState.Error: return "Connection error — press Connect to retry.";
+                case FsConnectionState.Disconnected: return "Not connected.";
+            }
+            if (IsAligning) return IsAlignPreparing ? "Preparing alignment…" : "Aligning…";
+            if (Dynamic?.IsRunning == true) return Dynamic.IsPaused ? "Dynamic measurement paused." : "Dynamic measurement running…";
+            if (IsBusy) return string.IsNullOrEmpty(_busyText) ? "Measuring…" : _busyText;
+            if (CalibrationRequiredNow) return "Calibration Required";
+            if (!string.IsNullOrEmpty(StatusNote)) return StatusNote;
+            return "Ready.";
+        }
+    }
+
+    /// <summary>True when the status line reports a problem (shown in red).</summary>
+    public bool HardwareStatusIsError =>
+        !string.IsNullOrEmpty(AlignError) || ConnectionState == FsConnectionState.Error
+        || (!string.IsNullOrEmpty(StatusNote) && !IsBusy && ConnectionState == FsConnectionState.Connected)
+        || (CalibrationRequiredNow && !IsBusy && !IsAligning);
+
+    /// <summary>The connected instrument's factory Wavelength Calibration was cancelled: measuring is disabled
+    /// and the status line says "Calibration Required" until a System Calibration succeeds (or the procedure
+    /// completes). See <see cref="CalibrationRequired"/>.</summary>
+    public bool CalibrationRequiredNow => IsConnected && CalibrationRequired.IsRequiredForConnected;
+
+    /// <summary>What the instrument is doing while busy, when it isn't measuring yet (the stage's Z align); null = "Measuring…".</summary>
+    private string? _busyText;
+    private string? BusyText
+    {
+        get => _busyText;
+        set { _busyText = value; NotifyHardwareStatus(); }
+    }
+
+    public void NotifyHardwareStatus()
+    {
+        OnPropertyChanged(nameof(HardwareStatusText));
+        OnPropertyChanged(nameof(HardwareStatusIsError));
+    }
+
+    public ObservableCollection<FsModel> Models { get; } = new();
+
+    public ObservableCollection<double> AcquisitionPresets { get; } = new() { 1.0, 2.5, 5.0, 10.0, 30.0 };
+
+    public SingleMeasurementViewModel Single { get; }
+
+    /// <summary>The automatic measurement history shown under the measure controls.</summary>
+    public MeasurementLogViewModel Log { get; } = new();
+
+    /// <summary>
+    /// Asks the user to name a just-captured measurement (set by the Measurement panel; shows the rename
+    /// dialog). Used only when "Name file at measurement time" is on.
+    /// </summary>
+    public Func<Services.MeasurementLogEntry, Task>? NameMeasurementRequested { get; set; }
+
+    /// <summary>Stores a measurement in the history (always) and returns its entry.</summary>
+    internal Services.MeasurementLogEntry? LogMeasurement(byte[]? bytes, string kind, string detail, string? imagesFrom = null)
+    {
+        var entry = Services.MeasurementLog.Add(bytes, kind, detail, imagesFrom: imagesFrom);
+        if (entry != null) Log.SetActive(entry.Id);   // the new measurement is what Analysis now shows
+        return entry;
+    }
+
+    /// <summary>"Name file at measurement time": prompt for the new entry's name (Skip keeps the timestamp name).</summary>
+    internal async Task PromptNameAsync(Services.MeasurementLogEntry? entry)
+    {
+        if (entry is null || !InstrumentSettings.Current.NameAtMeasurement || NameMeasurementRequested is null) return;
+        try { await NameMeasurementRequested(entry); }
+        catch (Exception ex) { AppLog.Error("Naming the new measurement failed", ex); }
+    }
+
+    /// <summary>Log-entry description: measurement type, time, high accuracy when used, and Simulation when simulated.</summary>
+    internal string MeasurementLogDetail(bool highAccuracy = false)
+    {
+        string type = IsTransmissionMeasurement ? "Transmission Intensity" : "Ellipsometry";
+        string unit = MeasTimeUnitIndex switch { 0 => "s", 1 => "ms", _ => "µs" };
+        string t = $"{MeasTimeValue.ToString("0.###", System.Globalization.CultureInfo.CurrentCulture)} {unit}";
+        return MeasurementLogDetail(type, t, highAccuracy);
+    }
+
+    internal string MeasurementLogDetail(string type, string time, bool highAccuracy) =>
+        $"{type}  ·  {time}" + (highAccuracy ? "  ·  High accuracy" : "") + (IsSimulation ? "  ·  Simulation" : "");
+
+    public DynamicMeasurementViewModel Dynamic { get; }
+
+    public MapMeasurementViewModel Map { get; }
+
+    public bool IsConnected => ConnectionState == FsConnectionState.Connected;
+
+    public bool IsSimulation => AppServices.Instrument.UseSimulation;
+
+    public bool IsDynamicMode => SelectedPanelMode == MeasurementPanelMode.Dynamic;
+
+    public bool IsMapMode => SelectedPanelMode == MeasurementPanelMode.Map;
+
+    /// <summary>Camera Setup / Calibration sits by System Calibration, on the Measure page, for an instrument with a mapping
+    /// stage (or a camera already set up).</summary>
+    public bool ShowCameraCalibration => IsMapMode && IsConnected && (Map.HasStage || Map.HasCamera);
+
+    /// <summary>Map's Single Point recipe: one measurement where the stage is, set up as the Single page's (the same
+    /// measurement type, time and high accuracy).</summary>
+    public bool IsMapSinglePoint => IsMapMode && Map.SelectedRecipe is { IsSinglePoint: true };
+
+    /// <summary>Measurement type and time: Map mode takes them from its recipe, except Single Point (as Single).</summary>
+    public bool ShowAcquisitionRow => !IsMapMode || IsMapSinglePoint;
+
+    /// <summary>The instrument address comes from the Connections settings in Options.</summary>
+    public string Host => InstrumentSettings.Current.Address;
+
+    /// <summary>Short instrument name derived from the host (e.g. "fs44.local" → "FS44").</summary>
+    public string InstrumentName
+    {
+        get
+        {
+            var host = Host ?? string.Empty;
+            int dot = host.IndexOf('.');
+            var name = (dot > 0 ? host[..dot] : host).Trim();
+            return string.IsNullOrEmpty(name) ? "Instrument" : name.ToUpperInvariant();
+        }
+    }
+
+    /// <summary>Tooltip on the header address: connection state plus firmware/serial when known.</summary>
+    public string HostToolTip => string.IsNullOrEmpty(VersionText)
+        ? $"{Host} — {ConnectionStatusText}"
+        : $"{Host} — {ConnectionStatusText}\n{VersionText}";
+
+    /// <summary>Small detail line under the instrument name: address plus firmware/serial.</summary>
+    public string DetailText => string.IsNullOrEmpty(VersionText) ? Host : $"{Host}  •  {VersionText}";
+
+    public string ConnectionStatusText => ConnectionState switch
+    {
+        FsConnectionState.Connected => IsSimulation ? "Simulation" : "Connected",
+        FsConnectionState.Connecting => "Connecting...",
+        FsConnectionState.Error => "Connection error",
+        _ => "Disconnected",
+    };
+
+    public string ConnectButtonText => "Connect";
+
+    /// <summary>Live-align toggle label: invites the action the press will take.</summary>
+    public string AlignButtonText => IsAligning ? "Stop Align" : "Live Align";
+
+    // ---- Alignment target (zoomed) -------------------------------------------------
+    // The 120 px box is zoomed to span ±AlignViewHalf in AlignX/AlignY so small adjustments are
+    // visible; the reference ring marks a 0.02-unit diameter. X is inverted so the dot tracks the
+    // physical alignment-adjust direction. When the reading is outside the view, a hollow marker on
+    // the border shows its direction instead of clamping the dot to a misleading corner.
+    private const double AlignBoxSize = 120.0;
+    private const double AlignBoxCenter = 60.0;
+    private const double AlignBoxHalf = 54.0;             // px from center to inner edge
+    private const double AlignViewHalf = 0.15;            // view spans ±0.15 align units (scaled out to suppress sub-0.01 jitter)
+    private const double AlignCircleDiameterUnits = 0.02;  // inner ring = ±0.01 tolerance (0.02 diameter)
+    private const double AlignCircle2DiameterUnits = 0.04; // outer ring = ±0.02 tolerance (0.04 diameter)
+
+    private double AlignNormX => AlignViewHalf > 0 ? AlignX / AlignViewHalf : 0.0;
+    private double AlignNormY => AlignViewHalf > 0 ? AlignY / AlignViewHalf : 0.0;
+
+    /// <summary>True when the reading is inside the zoomed view (show the filled dot).</summary>
+    public bool IsAlignDotOnScreen => Math.Abs(AlignNormX) <= 1.0 && Math.Abs(AlignNormY) <= 1.0;
+    public bool IsAlignDotOffScreen => !IsAlignDotOnScreen;
+
+    public double AlignDotX => AlignBoxCenter - Math.Clamp(AlignNormX, -1.0, 1.0) * AlignBoxHalf;
+    public double AlignDotY => AlignBoxCenter - Math.Clamp(AlignNormY, -1.0, 1.0) * AlignBoxHalf;
+
+    // Off-screen indicator: project the out-of-view position onto the square border.
+    public double AlignEdgeX => AlignBoxCenter - AlignEdgeDir().bx * AlignBoxHalf;
+    public double AlignEdgeY => AlignBoxCenter - AlignEdgeDir().by * AlignBoxHalf;
+
+    private (double bx, double by) AlignEdgeDir()
+    {
+        double nx = AlignNormX, ny = AlignNormY;
+        double m = Math.Max(Math.Abs(nx), Math.Abs(ny));
+        if (m < 1e-9) return (0.0, 0.0);
+        return (nx / m, ny / m);
+    }
+
+    // Reference rings: tolerance circles expressed in pixels at the current zoom.
+    public double AlignRingDiameter => AlignCircleDiameterUnits / (2.0 * AlignViewHalf) * (2.0 * AlignBoxHalf);
+    public double AlignRingLeft => AlignBoxCenter - AlignRingDiameter / 2.0;
+    public double AlignRingTop => AlignRingLeft;
+
+    public double AlignRing2Diameter => AlignCircle2DiameterUnits / (2.0 * AlignViewHalf) * (2.0 * AlignBoxHalf);
+    public double AlignRing2Left => AlignBoxCenter - AlignRing2Diameter / 2.0;
+    public double AlignRing2Top => AlignRing2Left;
+
+    // ---- Signal bar: peaking display (the Z-height search) ----------------------------------------------
+    // The bar must move whenever the screw is turned, in BOTH directions, so its scale must not move with
+    // the signal. It is a window around a reference level R: 70 % to 120 % of R. R holds still and only
+    // re-anchors when the bar would peg: at the top (R = signal, so there is room to climb again) or below
+    // the bottom (the signal then sits near the bottom, so falls still show).
+    // The yellow line is a FIXED maximum: the highest signal seen while AlignX and AlignY are both within
+    // ±SignalMaxTrackWindow (before that the tilt is too far off for the maximum to mean anything, so none
+    // is tracked). It never decays and nothing moves it down; it restarts only with a new alignment session
+    // or a tap on the bar. "% of max" = signal / maximum.
+    private const double SignalBoxHeight = 120.0;
+    private const double SignalZone = 5.0;            // provisional scale top before the first sample
+    private const double SignalScaleLow = 0.70;       // bar bottom, as a fraction of the reference
+    private const double SignalScaleHigh = 1.20;      // bar top, as a fraction of the reference
+    private const double SignalRescaleAt = 1.17;      // re-anchor when the signal reaches this (near the top)
+    private const double SignalMaxTrackWindow = 0.1;  // track the maximum only within ±0.1 AlignX and AlignY
+    // The first readings can be spuriously high while the acquisition settles (fast-mode path): no maximum
+    // is taken from the first few samples.
+    private const int SignalPeakWarmupSamples = 3;
+    private int _signalSampleCount;
+    private double _signalRef;    // the scale's reference level R
+    private double _signalPeak;   // the fixed maximum (yellow line); 0 = none yet
+
+    private bool SignalMaxTracking =>
+        Math.Abs(AlignX) <= SignalMaxTrackWindow && Math.Abs(AlignY) <= SignalMaxTrackWindow;
+
+    private double SignalScaleBottom => _signalRef > 0 ? _signalRef * SignalScaleLow : 0.0;
+    private double SignalScaleTop => _signalRef > 0 ? _signalRef * SignalScaleHigh : SignalZone;
+
+    public double SignalRangeLow => SignalScaleBottom;
+    public double SignalRangeHigh => SignalScaleTop;
+    public string SignalRangeLowText => SignalScaleBottom.ToString("0");
+    public string SignalRangeHighText => SignalScaleTop.ToString("0");
+    public string SignalRangeText =>
+        $"Signal (Z height). The bar follows the signal as you adjust; the scale ({SignalScaleBottom:0}–{SignalScaleTop:0}) " +
+        $"only changes when the bar reaches the top or bottom. The yellow line is the maximum " +
+        (_signalPeak > 0 ? $"({_signalPeak:0.0}) " : "") +
+        $"reached while AlignX and AlignY are within ±{SignalMaxTrackWindow:0.0}; it stays fixed. Tap the bar to restart it.";
+
+    /// <summary>The live signal as a percentage of the maximum, or why there isn't one yet.</summary>
+    public string SignalPercentText =>
+        _signalPeak > 0 && AveIntensity > 0 ? $"{100.0 * AveIntensity / _signalPeak:0}% of max"
+        : AveIntensity > 0 && !SignalMaxTracking ? $"max: align to ±{SignalMaxTrackWindow:0.0}"
+        : "";
+
+    /// <summary>The maximum line is shown once there is a maximum.</summary>
+    public bool SignalPeakVisible => _signalPeak > 0;
+
+    /// <summary>Filled height (px) of the live signal on the reference scale.</summary>
+    public double SignalBarHeight => SignalValueToHeight(AveIntensity);
+
+    /// <summary>Top offset (px) of the live fill (Canvas grows from the bottom).</summary>
+    public double SignalBarTop => SignalBoxHeight - SignalBarHeight;
+
+    /// <summary>Top offset (px) of the maximum line.</summary>
+    public double SignalPeakTop => Math.Max(0.0, SignalBoxHeight - SignalValueToHeight(_signalPeak) - 1.0);
+
+    private double SignalValueToHeight(double value)
+    {
+        double span = SignalScaleTop - SignalScaleBottom;
+        if (span <= 0) return 0.0;
+        double f = (value - SignalScaleBottom) / span;
+        return Math.Clamp(f, 0.0, 1.0) * SignalBoxHeight;
+    }
+
+    private void RecomputeSignalRange()
+    {
+        double v = Math.Max(0.0, AveIntensity);
+        _signalSampleCount++;
+
+        // Scale: holds still; re-anchors only when the bar would peg at the top or bottom.
+        if (_signalRef <= 0 || _signalSampleCount <= SignalPeakWarmupSamples || v >= _signalRef * SignalRescaleAt)
+            _signalRef = v;
+        else if (v < _signalRef * SignalScaleLow)
+            _signalRef = v / (SignalScaleLow + 0.1);   // the signal lands just above the bottom
+
+        // Fixed maximum: only from readings within ±SignalMaxTrackWindow, after the warm-up.
+        if (_signalSampleCount > SignalPeakWarmupSamples && SignalMaxTracking && v > _signalPeak)
+            _signalPeak = v;
+    }
+
+    /// <summary>Tap on the bar: restarts the maximum (from the current signal if within ±0.1) and the scale.</summary>
+    public void ResetSignalPeak()
+    {
+        double v = Math.Max(0.0, AveIntensity);
+        _signalRef = v;
+        _signalPeak = SignalMaxTracking ? v : 0.0;
+        RaiseSignalBarChanged();
+    }
+
+    private void RaiseSignalBarChanged()
+    {
+        OnPropertyChanged(nameof(SignalBarHeight));
+        OnPropertyChanged(nameof(SignalBarTop));
+        OnPropertyChanged(nameof(SignalPeakTop));
+        OnPropertyChanged(nameof(SignalRangeLow));
+        OnPropertyChanged(nameof(SignalRangeHigh));
+        OnPropertyChanged(nameof(SignalRangeLowText));
+        OnPropertyChanged(nameof(SignalRangeHighText));
+        OnPropertyChanged(nameof(SignalRangeText));
+        OnPropertyChanged(nameof(SignalPercentText));
+        OnPropertyChanged(nameof(SignalPeakVisible));
+    }
+
+    /// <summary>True from pressing Live align until the first fast-mode reading arrives — the
+    /// ~2 s while cmd 67 / 4001 / Start Dynamic spin up. Blanks the X/Y/signal readouts (they'd
+    /// otherwise show a stale or zero value) and shows a "Preparing…" note on the alignment box.</summary>
+    [ObservableProperty]
+    private bool _isAlignPreparing;
+
+    partial void OnIsAlignPreparingChanged(bool value)
+    {
+        NotifyHardwareStatus();
+        RaiseLiveNumbers();
+        OnPropertyChanged(nameof(AlignXyText));
+        OnPropertyChanged(nameof(IntensityText));
+        OnPropertyChanged(nameof(AngleDetectorText));
+    }
+
+    // A start failure (Set Fast Mode / 4001 / Start Dynamic rejected) surfaces as an error and
+    // never reaches the first poll, so drop the "Preparing…" state here too — the error shows instead.
+    partial void OnAlignErrorChanged(string value)
+    {
+        NotifyHardwareStatus();
+        if (!string.IsNullOrEmpty(value)) IsAlignPreparing = false;
+    }
+
+    public string AlignXyText => !IsConnected ? "—" : IsAlignPreparing ? string.Empty : $"X {AlignX:0.00}     Y {AlignY:0.00}";
+    public string IntensityText => !IsConnected || IsAlignPreparing ? string.Empty : $"Signal {AveIntensity:0.00}";
+
+    public MeasurementViewModel()
+        : this(AppServices.FsApi, AppServices.Measurement)
+    {
+    }
+
+    public MeasurementViewModel(IFsApiService api, MeasurementCoordinator coordinator)
+    {
+        _api = api;
+        _coordinator = coordinator;
+        _dispatcher = DispatcherQueue.GetForCurrentThread();
+        _connectionState = api.ConnectionState;
+
+        var settings = InstrumentSettings.Current;
+        _acquisitionTimeSeconds = settings.AcquisitionTimeSeconds;
+        _highAccuracy = settings.HighAccuracy;
+        // Restore the unit the user last had (1000 ms stays "1000 ms", not "1 s"); auto-pick only on first run.
+        _measTimeUnitIndex = settings.AcquisitionTimeUnitIndex is >= 0 and <= 2 and var savedUnit
+            ? savedUnit
+            : BestTimeUnitIndex(_acquisitionTimeSeconds);
+        int timeDecimals = _measTimeUnitIndex == 2 ? 1 : _measTimeUnitIndex == 1 ? 2 : 3;
+        _measTimeValue = Math.Round(_acquisitionTimeSeconds / TimeUnitFactors[_measTimeUnitIndex], timeDecimals);
+
+        _api.ConnectionStateChanged += OnConnectionStateChanged;
+        CalibrationRequired.Changed += () => _dispatcher.TryEnqueue(() =>
+        {
+            NotifyHardwareStatus();
+            RaiseChildCanExecuteChanged();
+        });
+
+        Single = new SingleMeasurementViewModel(this, coordinator);
+        Dynamic = new DynamicMeasurementViewModel(this, api, coordinator);
+        Map = new MapMeasurementViewModel(this, api, AppServices.Analysis);
+        Map.IsActive = IsMapMode;   // Measure is the first page (the mode's change handler doesn't run for its first value)
+        Map.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(MapMeasurementViewModel.StageBusy) or nameof(MapMeasurementViewModel.IsRunning)
+                && !Map.StageBusy && !Map.IsRunning)
+                ResumeLiveSignalSoon();   // a stage move or a map stopped live alignment
+            if (e.PropertyName is nameof(MapMeasurementViewModel.HasStage) or nameof(MapMeasurementViewModel.HasCamera))
+                OnPropertyChanged(nameof(ShowCameraCalibration));
+            if (e.PropertyName != nameof(MapMeasurementViewModel.SelectedRecipe)) return;
+            OnPropertyChanged(nameof(IsMapSinglePoint));
+            OnPropertyChanged(nameof(ShowAcquisitionRow));
+            OnPropertyChanged(nameof(ShowHighAccuracy));
+        };
+
+        // While Fast Mode + dynamic acquisition is running, "Get Parms" (cmd 14) supplies the
+        // alignment without driving the motor; the streamed points supply the live signal level.
+        _alignTimer = _dispatcher.CreateTimer();
+        _alignTimer.Interval = TimeSpan.FromMilliseconds(200);
+        _alignTimer.Tick += async (_, _) => await PollSignalAsync();
+        _api.DynamicPointReceived += OnAlignmentPoint;
+
+        // Only the primary instance auto-connects. A stray second copy must not grab the instrument
+        // session (the ellipsometer allows a single controlling FS-API client). A factory-first
+        // launch (Factory Setup opens on startup) also skips auto-connect: the persisted address
+        // is a competing unit there — the technician connects explicitly from the Factory screen.
+        // (Auto-connect itself is a user option: Options → Connections → "Connect on startup".)
+        bool factoryFirst = FactorySetupSettings.Current.ModeEnabled && FactorySetupSettings.Current.OpenOnStartup;
+        if (settings.AutoConnect && SingleInstance.IsPrimary && !factoryFirst)
+            _ = ConnectAutoAsync();
+        else if (settings.AutoConnect && !SingleInstance.IsPrimary)
+            AlignError = "Another FS Studio window is connected to the instrument. Close it, then press Connect.";
+    }
+
+    internal IFsApiService Api => _api;
+
+    /// <summary>The automatic reconnect after a dropped connection is trying (a second connect must not run alongside).</summary>
+    internal bool IsReconnecting => _autoReconnecting;
+
+    private void OnConnectionStateChanged(object? sender, FsConnectionState state)
+    {
+        if (_dispatcher.HasThreadAccess) ConnectionState = state;
+        else _dispatcher.TryEnqueue(() => ConnectionState = state);
+    }
+
+    partial void OnConnectionStateChanged(FsConnectionState value)
+    {
+        if (value != FsConnectionState.Connected)
+        {
+            _hasAngleDetector = null;   // ask the next unit again
+            LedLineshapes = null;
+            LedIntensities = null;
+        }
+        else
+        {
+            _connectedAt = DateTime.UtcNow;
+            ResumeLiveSignalSoon();
+        }
+        RaiseLiveNumbers();
+        OnPropertyChanged(nameof(ShowAngleDetector));
+        NotifyHardwareStatus();
+        OnPropertyChanged(nameof(IsConnected));
+        OnPropertyChanged(nameof(ShowCameraCalibration));
+        OnPropertyChanged(nameof(ShowHighAccuracy));
+        OnPropertyChanged(nameof(IsSimulation));
+        OnPropertyChanged(nameof(ConnectionStatusText));
+        OnPropertyChanged(nameof(HostToolTip));
+        OnPropertyChanged(nameof(ConnectButtonText));
+        // Host reads live from InstrumentSettings.Current.Address; a connect initiated elsewhere
+        // (Factory Setup persists the address it dialed) must refresh the displayed address here —
+        // otherwise this screen keeps showing the previous address as "connected".
+        OnPropertyChanged(nameof(Host));
+        OnPropertyChanged(nameof(InstrumentName));
+        OnPropertyChanged(nameof(DetailText));
+        OnPropertyChanged(nameof(AlignXyText));
+        OnPropertyChanged(nameof(IntensityText));
+        ConnectCommand.NotifyCanExecuteChanged();
+        RaiseChildCanExecuteChanged();
+
+        if (ConnectionState == FsConnectionState.Connected)
+        {
+            _wasConnected = true;   // a working link; a later unexpected drop should auto-reconnect
+            // A working connection (instrument or simulator) supersedes a stale connect error such as
+            // "Could not reach the instrument at …" left over from an earlier failed attempt.
+            AlignError = string.Empty;
+        }
+        else if (ConnectionState == FsConnectionState.Error)
+        {
+            AppLog.Warn("Connection entered Error state.");
+            // Prefer the service's specific reason (e.g. "instrument held by another connection").
+            AlignError = !string.IsNullOrEmpty(_api.LastConnectError)
+                ? _api.LastConnectError!
+                : "Connection error — see the diagnostic log (Options ▸ Diagnostics).";
+            if (_wasConnected) _ = TryAutoReconnectAsync();   // only after a real drop, not an initial connect failure
+        }
+
+        if (!IsConnected)
+            IsAligning = false;
+    }
+
+    /// <summary>
+    /// Best-effort auto-reconnect after an UNEXPECTED drop (the FS-API spec recommends a reconnect
+    /// loop). Bounded, real-instrument-only (never silently falls back to the simulator), and skipped
+    /// for a stray secondary window so it can't grab the single instrument session.
+    /// </summary>
+    private async Task TryAutoReconnectAsync()
+    {
+        if (_autoReconnecting) return;
+        if (InstrumentSettings.Current.UseSimulation || !InstrumentSettings.Current.AutoConnect || !SingleInstance.IsPrimary)
+            return;
+
+        _autoReconnecting = true;
+        try
+        {
+            for (int attempt = 1; attempt <= MaxAutoReconnects; attempt++)
+            {
+                if (IsConnected) return;
+                int delayMs = 1000 * attempt;   // 1s, 2s, 3s backoff
+                AppLog.Info($"Auto-reconnect attempt {attempt}/{MaxAutoReconnects} in {delayMs} ms.");
+                await Task.Delay(delayMs);
+                if (IsConnected || InstrumentSettings.Current.UseSimulation) return;
+
+                if (await _api.ConnectAsync(Host))   // real instrument only — no simulator fallback
+                {
+                    AlignError = string.Empty;
+                    await LoadModelsAsync();
+                    return;
+                }
+            }
+
+            _wasConnected = false;   // give up until the next successful connect, so we don't loop forever
+            AlignError = $"Lost the connection and couldn't reconnect after {MaxAutoReconnects} tries — press Connect to retry.";
+        }
+        finally
+        {
+            _autoReconnecting = false;
+        }
+    }
+
+    partial void OnAcquisitionTimeSecondsChanged(double value)
+    {
+        InstrumentSettings.Current.AcquisitionTimeSeconds = value;
+    }
+
+    partial void OnVersionTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(DetailText));
+        OnPropertyChanged(nameof(HostToolTip));
+    }
+
+    partial void OnIsBusyChanged(bool value)
+    {
+        if (value) StatusNote = string.Empty;   // a new measurement supersedes the last note
+        else ResumeLiveSignalSoon();
+        NotifyHardwareStatus();
+        ConnectCommand.NotifyCanExecuteChanged();
+        RaiseChildCanExecuteChanged();
+        OnPropertyChanged(nameof(ShowProgress));
+    }
+
+    /// <summary>True while a measurement is underway — connecting/starting (<see cref="IsBusy"/>) OR a
+    /// dynamic scan running. Drives the progress bar so it stays visible the whole time data is being
+    /// measured (notably in Fast Mode, where nothing is plotted live).</summary>
+    public bool ShowProgress => IsBusy || (Dynamic?.IsRunning ?? false);
+
+    /// <summary>Re-raises <see cref="ShowProgress"/>; called when the dynamic run state changes.</summary>
+    public void NotifyShowProgress()
+    {
+        OnPropertyChanged(nameof(ShowProgress));
+        if (!Dynamic.IsRunning) ResumeLiveSignalSoon();
+        NotifyHardwareStatus();
+    }
+
+    partial void OnSelectedPanelModeChanged(MeasurementPanelMode value)
+    {
+        OnPropertyChanged(nameof(IsDynamicMode));
+        OnPropertyChanged(nameof(IsMapMode));
+        OnPropertyChanged(nameof(ShowCameraCalibration));
+        OnPropertyChanged(nameof(IsMapSinglePoint));
+        OnPropertyChanged(nameof(ShowAcquisitionRow));
+        OnPropertyChanged(nameof(ShowHighAccuracy));
+        Map.IsActive = value == MeasurementPanelMode.Map;
+    }
+
+    partial void OnIsAligningChanged(bool value)
+    {
+        NotifyHardwareStatus();
+        OnPropertyChanged(nameof(AlignButtonText));
+        RaiseLiveNumbers();
+        if (value && IsConnected)
+        {
+            _signalPeak = 0.0;            // fresh maximum and scale for this alignment session
+            _signalRef = 0.0;
+            _signalSampleCount = 0;
+            AveIntensity = 0;              // clear the signal bar too, so nothing stale shows while preparing
+            IsAlignPreparing = true;       // spinning up fast mode (~2 s); readouts blank until the first reading
+            _ = StartAlignmentAsync();
+        }
+        else
+        {
+            IsAlignPreparing = false;
+            _ = StopAlignmentAsync();
+        }
+    }
+
+    /// <summary>
+    /// Starts live alignment in FAST MODE, so the polarizer does NOT move per capture (user
+    /// requirement). Sequence, hardware-verified against fs40.local (firmware 4.10) via raw-socket
+    /// probes:
+    /// <list type="number">
+    /// <item>release any stale 4001 listener (the Dynamic page stops its stream fire-and-forget);</item>
+    /// <item>"Set Fast Mode" (cmd 67) over ALL LED wavelengths — 0.4 ms, no dark, unity gain;</item>
+    /// <item>open + await the 4001 data socket BEFORE Start Dynamic (the proven order — the fast
+    /// stream then has a consumer and the session is not torn down);</item>
+    /// <item>"Start Dynamic" (cmd 17), then the 200 ms timer polls "Get Parms" (cmd 14), which
+    /// reads the running fast acquisition's AlignX/AlignY/Intensity WITHOUT driving the polarizer.</item>
+    /// </list>
+    /// <para>ALL wavelengths, not just UV: probed intensity is the AVERAGE over the scanned LEDs —
+    /// UV alone reads ~46, all eight read ~60, matching the company software's alignment intensity
+    /// (and the all-LED AlignX/AlignY match cmd 31's +45 reference). Scanning one LED was why the
+    /// reading was low.</para>
+    /// <para>NO cmd 31 seat: "Get Signal Parms" does a full polarizer sweep that ENDS at −45 (the
+    /// 2nd position), which fast mode then held — the double-move, the ~4 s pause, and the wrong
+    /// position the user saw. Dropped entirely.</para>
+    /// <para>The earlier "connection error" was cmd 31 reading 64 bytes when the firmware sends 16,
+    /// blocking to the 5 s timeout and desyncing the socket (fixed in
+    /// <see cref="RealFsApiService.GetSignalParmsAsync"/>).</para>
+    /// </summary>
+    private async Task StartAlignmentAsync()
+    {
+        await _alignGate.WaitAsync();
+        try
+        {
+            if (!IsConnected || _alignmentActive) return;
+            _alignStartWatch.Restart();
+
+            // FS-API v2 (firmware 9.x+): the instrument's own alignment loop. It homes the polarizer (the same
+            // physical position every time), then measures like its Align mode: dark-corrected, one command
+            // connection, no dynamic run, no fast mode, no port 4001.
+            if (_api.Api2Info is { } api && api.Supports(140) && api.Supports(142) && api.Supports(141))
+            {
+                // Whether the unit has the angle (front-align) detector: cmd 60 bit 14, once per connection.
+                if (_hasAngleDetector is null)
+                    _hasAngleDetector = (api.Capabilities & 4) != 0 || (await _api.GetHardwareStatusAsync())?.HasAngleDetector == true;
+                _angleDetectorReading = false;
+                OnPropertyChanged(nameof(ShowAngleDetector));
+                OnPropertyChanged(nameof(HasAngleDetector));
+
+                // The LEDs' lineshapes, for the Signal Display (legacy cmd 42, read before the loop starts).
+                LedLineshapes ??= await _api.GetLedLineshapesAsync();
+
+                var status = await _api.StartAlignAsync();
+                AppLog.Info($"Live align (FS-API): StartAlign -> {status} after {_alignStartWatch.ElapsedMilliseconds} ms.");
+                if (status == FsApiStatus.Ok)
+                {
+                    _alignViaApi2 = true;
+                    _lastAlignSeq = 0;
+                    _alignmentActive = true;
+                    AlignError = string.Empty;
+                    _alignTimer.Start();
+                }
+                else
+                {
+                    AlignError = status == FsApiStatus.Busy
+                        ? "Live align didn't start: the instrument is busy (measuring or calibrating)."
+                        : IsConnected ? $"Live align didn't start ({status}). See log." : "Connection lost starting live align.";
+                }
+                return;
+            }
+
+            _alignViaApi2 = false;
+            AppLog.Info("Live align: starting (all-LED Fast Mode -> 4001 -> Start Dynamic; polarizer parked, no cmd 31 sweep).");
+
+            // 1) Clean slate on 4001 (a leaked listener attached at Start Dynamic wedges the instrument).
+            await _api.StopDataStreamAsync();
+
+            // 2) LED count from the idle parameter list (one " … Psi" per LED), so fast mode scans
+            //    every wavelength like the company software's alignment (intensity ~60). Falls back
+            //    to 8 (FS-8) if the query is unavailable.
+            int ledCount = 8;
+            try
+            {
+                var idle = await _api.GetParmsAsync();
+                int psi = idle?.Count(p => p.Name.EndsWith(" Psi", StringComparison.OrdinalIgnoreCase)) ?? 0;
+                if (psi > 0) ledCount = psi;
+            }
+            catch { /* keep the default */ }
+            var wavelengths = Enumerable.Range(0, ledCount).ToArray();
+            long tParms = _alignStartWatch.ElapsedMilliseconds;
+
+            if (!IsAligning) return;
+
+            // 3) Fast mode over all LEDs: no dark correction, fastest acq time (0.4 ms), unity gain.
+            if (!await _api.SetFastModeAsync(noDarkCorrection: true, acqTimeIndex: 4, gainIndex: 0, wavelengthIndices: wavelengths))
+            {
+                AlignError = IsConnected ? "Live align didn't start (Set Fast Mode rejected). See log." : "Connection lost starting live align.";
+                return;
+            }
+            long tFast = _alignStartWatch.ElapsedMilliseconds;
+
+            await Task.Delay(300);
+            if (!IsAligning) return;
+
+            // 4) 4001 open and CONNECTED before Start Dynamic.
+            if (!await _api.StartDataStreamAsync())
+            {
+                await _api.StopDynamicAsync();   // clear the armed fast mode
+                AlignError = "Live align didn't start (data socket 4001 wouldn't open). See log.";
+                return;
+            }
+            long t4001 = _alignStartWatch.ElapsedMilliseconds;
+
+            // 5) Start the continuous fast acquisition, then poll cmd 14.
+            bool started = await _api.StartDynamicAsync();
+            AppLog.Info($"Live align: StartDynamic -> {started} ({ledCount} LEDs). Timing (ms from start): " +
+                        $"parameter list {tParms}, Set Fast Mode {tFast}, 4001 open {t4001}, Start Dynamic {_alignStartWatch.ElapsedMilliseconds}.");
+            _lastAlignSeq = 0;
+            if (started)
+            {
+                _alignmentActive = true;
+                AlignError = string.Empty;
+                _alignTimer.Start();
+            }
+            else
+            {
+                await _api.StopDataStreamAsync();
+                AlignError = IsConnected ? "Live align didn't start (Start Dynamic rejected). See log." : "Connection lost starting live align.";
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Live align start failed", ex);
+            AlignError = $"Live align error: {ex.Message}";
+        }
+        finally
+        {
+            _alignGate.Release();
+        }
+    }
+
+    private async Task StopAlignmentAsync()
+    {
+        await _alignGate.WaitAsync();
+        try
+        {
+            if (!_alignmentActive) return;
+            _alignmentActive = false;
+            _alignTimer.Stop();
+            if (_alignViaApi2)
+            {
+                _alignViaApi2 = false;
+                OnPropertyChanged(nameof(ShowAngleDetector));
+                await _api.StopAlignAsync();   // waits for the instrument's current alignment measurement
+                AppLog.Info("Live align (FS-API): stopped.");
+                return;
+            }
+            // Stop the fast-mode acquisition (cmd 21 also auto-clears Fast Mode), THEN await full
+            // 4001 teardown — the awaited stop keeps rapid Align on/off toggles from leaking the
+            // listener. An in-flight cmd-14 poll just finishes and its result is discarded (the
+            // _alignmentActive / IsAligning guards in PollSignalAsync drop the stale update).
+            await _api.StopDynamicAsync();
+            await _api.StopDataStreamAsync();
+            AppLog.Info("Live align: stopped (dynamic stopped, Fast Mode cleared, 4001 released).");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Live align stop failed", ex);
+        }
+        finally
+        {
+            _alignGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Shows the alignment pop-up before a measurement (set by the Measurement panel; the arguments are
+    /// the action button text and a note to show, or null). Returns true to go ahead (aligned; live alignment
+    /// stopped), false if the user cancelled. Unset (no UI) = measure without the pop-up.
+    /// </summary>
+    public Func<string, string?, Task<bool>>? AlignmentRequested { get; set; }
+
+    /// <summary>
+    /// Every measurement starts here. With a mapping stage, a sample at the load position goes to the center, the stage's
+    /// Z auto-align runs and the measurement goes ahead; if it can't align, or without a stage, the user aligns in the
+    /// pop-up (see <see cref="AlignmentRequested"/>).
+    /// </summary>
+    internal async Task<bool> EnsureAlignedAsync(string actionText)
+    {
+        string? note = null;
+        if (HasStage)
+        {
+            bool aligned;
+            IsBusy = true;
+            BusyText = "Aligning Z…";
+            try
+            {
+                // At the load position nothing is under the beam: the sample goes to the center first.
+                if (await Map.MoveOffLoadAsync(s => BusyText = s) is { } stuck)
+                {
+                    StatusNote = stuck;
+                    return false;
+                }
+                BusyText = "Aligning Z…";
+                (aligned, note) = await Map.ZAlignAsync(s => BusyText = s);
+            }
+            catch (Exception ex)
+            {
+                (aligned, note) = (false, $"The stage did not respond: {ex.Message}");
+            }
+            finally
+            {
+                BusyText = null;
+                IsBusy = false;
+            }
+            if (aligned) return true;
+            AppLog.Info($"Measure: the stage's Z align failed ({note}); opening the alignment pop-up.");
+        }
+        return await (AlignmentRequested?.Invoke(actionText, note) ?? Task.FromResult(true));
+    }
+
+    /// <summary>Called by the Dynamic measurement page so it can take over the dynamic engine.</summary>
+    internal async Task StopAlignmentIfActiveAsync()
+    {
+        IsAligning = false;
+        await StopAlignmentAsync();
+    }
+
+    private async Task PollSignalAsync()
+    {
+        if (!_alignmentActive || _alignPollInFlight) return;
+        _alignPollInFlight = true;
+        try
+        {
+            if (_alignViaApi2)
+            {
+                // FS-API v2: the latest reading of the instrument's alignment loop; show it only when new.
+                var a = await _api.GetAlignAsync();
+                if (a is null || !_alignmentActive || !IsAligning || a.Sequence == 0 || a.Sequence == _lastAlignSeq) return;
+                if (_lastAlignSeq == 0)
+                {
+                    AppLog.Info($"Live align (FS-API): first reading {_alignStartWatch.ElapsedMilliseconds} ms after start " +
+                                $"(AlignX {a.AlignX:F4}, AlignY {a.AlignY:F4}, intensity {a.Intensity:F2}).");
+                    if (await _api.GetPolarizerAsync() is { } pol)
+                        AppLog.Info($"Live align (FS-API): polarizer {pol.AngleDeg:F1}° ({pol.Position}), homed {pol.Homed}, home check {pol.HomeCheck:F1}.");
+                }
+                _lastAlignSeq = a.Sequence;
+                AlignX = a.AlignX;
+                AlignY = a.AlignY;
+                AveIntensity = a.Intensity;
+                if (a.LedIntensities is { Length: > 0 } leds) LedIntensities = leds;
+                if (_hasAngleDetector == true) SetAngleDetector(a.FrontX, a.FrontY);
+                IsAlignPreparing = false;
+                return;
+            }
+
+            // "Get Parms" (cmd 14) returns the running fast-mode acquisition's latest results
+            // WITHOUT triggering a new acquisition, so the polarizer never moves. In fast mode it
+            // returns AlignX/AlignY/Intensity as named single values (verified on fs40.local).
+            var parms = await _api.GetParmsAsync();
+            if (parms is null || parms.Count == 0 || !_alignmentActive || !IsAligning) return;
+
+            float? x = FindParam(parms, "AlignX");
+            float? y = FindParam(parms, "AlignY");
+            float? intensity = FindIntensity(parms);
+            if (x is float vx) AlignX = vx;
+            if (y is float vy) AlignY = vy;
+            if (intensity is float vi) AveIntensity = vi;
+
+            // The first real reading is in — reveal the live readouts.
+            if (IsAlignPreparing) AppLog.Info($"Live align: first reading {_alignStartWatch.ElapsedMilliseconds} ms after start.");
+            IsAlignPreparing = false;
+        }
+        catch (OperationCanceledException)
+        {
+            // Alignment stopped mid-poll.
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Live align poll failed", ex);
+        }
+        finally
+        {
+            _alignPollInFlight = false;
+        }
+    }
+
+    /// <summary>Fills the alignment readout (X/Y/signal) from a completed measurement's parameters.</summary>
+    public void UpdateAlignmentFromParameters(System.Collections.Generic.IReadOnlyList<FsParameter> parms)
+    {
+        if (parms is null || parms.Count == 0) return;
+        if (FindParam(parms, "AlignX") is float vx) AlignX = vx;
+        if (FindParam(parms, "AlignY") is float vy) AlignY = vy;
+        if (FindIntensity(parms) is float vi) AveIntensity = vi;
+    }
+
+    /// <summary>Streamed Fast-Mode points carry the live signal level; use it for intensity.</summary>
+    private void OnAlignmentPoint(object? sender, FsDynamicPoint point)
+    {
+        if (!_alignmentActive) return;
+
+        float? intensity = FindIntensity(point.Parameters);
+        float? x = FindParam(point.Parameters, "AlignX");
+        float? y = FindParam(point.Parameters, "AlignY");
+
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (!IsAligning) return;
+            // Tilt first: the signal bar's maximum is gated on the reading's own AlignX/AlignY.
+            if (x is float vx) AlignX = vx;
+            if (y is float vy) AlignY = vy;
+            if (intensity is float vi) AveIntensity = vi;
+        });
+    }
+
+    private static float? FindParam(System.Collections.Generic.IReadOnlyList<FsParameter> parms, string name)
+    {
+        foreach (var p in parms)
+        {
+            if (p.Name.Contains(name, StringComparison.OrdinalIgnoreCase))
+                return p.Value;
+        }
+
+        return null;
+    }
+
+    private static float? FindIntensity(System.Collections.Generic.IReadOnlyList<FsParameter> parms)
+    {
+        // The signal level is reported under a few possible names depending on firmware.
+        foreach (var candidate in new[] { "AveInt", "Intensity", "Signal", "AvgInt" })
+        {
+            var value = FindParam(parms, candidate);
+            if (value is float v) return v;
+        }
+
+        return null;
+    }
+
+    partial void OnAlignXChanged(double value)
+    {
+        OnPropertyChanged(nameof(AlignDotX));
+        OnPropertyChanged(nameof(AlignEdgeX));
+        OnPropertyChanged(nameof(AlignEdgeY));
+        OnPropertyChanged(nameof(IsAlignDotOnScreen));
+        OnPropertyChanged(nameof(IsAlignDotOffScreen));
+        OnPropertyChanged(nameof(AlignXyText));
+        OnPropertyChanged(nameof(AlignXValueText));
+    }
+
+    partial void OnAlignYChanged(double value)
+    {
+        OnPropertyChanged(nameof(AlignDotY));
+        OnPropertyChanged(nameof(AlignEdgeX));
+        OnPropertyChanged(nameof(AlignEdgeY));
+        OnPropertyChanged(nameof(IsAlignDotOnScreen));
+        OnPropertyChanged(nameof(IsAlignDotOffScreen));
+        OnPropertyChanged(nameof(AlignXyText));
+        OnPropertyChanged(nameof(AlignYValueText));
+    }
+
+    partial void OnAveIntensityChanged(double value)
+    {
+        RecomputeSignalRange();
+        OnPropertyChanged(nameof(IntensityText));
+        OnPropertyChanged(nameof(SignalValueText));
+        RaiseSignalBarChanged();
+    }
+
+    internal void RaiseChildCanExecuteChanged()
+    {
+        Single.NotifyCanExecuteChanged();
+        Dynamic.NotifyCanExecuteChanged();
+        Map?.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanConnect))]
+    private async Task ConnectAsync() => await ConnectAutoAsync();
+
+    private bool CanConnect() => !IsBusy && !IsConnected;
+
+    /// <summary>
+    /// Connects honoring the user's preference: if "Use simulation" is set, connect the simulator;
+    /// otherwise try the real instrument and fall back to simulation if it is unreachable.
+    /// Reentrant-safe: concurrent callers (e.g. the constructor auto-connect and the setup wizard)
+    /// share the single in-flight attempt instead of starting competing connections, which would
+    /// otherwise disconnect each other's socket mid-connect.
+    /// </summary>
+    public Task ConnectAutoAsync()
+    {
+        if (_connectTask is { IsCompleted: false })
+            return _connectTask;
+
+        _connectTask = ConnectAutoCoreAsync();
+        return _connectTask;
+    }
+
+    private async Task ConnectAutoCoreAsync()
+    {
+        IsBusy = true;
+        _wasConnected = false;   // a fresh user/startup connect; only a later drop should auto-reconnect
+        try
+        {
+            OnPropertyChanged(nameof(Host));
+            OnPropertyChanged(nameof(InstrumentName));
+            OnPropertyChanged(nameof(DetailText));
+
+            // Already connected (e.g. returning to the dashboard): just refresh, don't reconnect.
+            if (IsConnected)
+            {
+                if (Models.Count == 0) await LoadModelsAsync();
+                return;
+            }
+
+            bool preferSimulation = InstrumentSettings.Current.UseSimulation;
+
+            await AppServices.Instrument.SetUseSimulationAsync(preferSimulation);
+            bool connected = await _api.ConnectAsync(Host);
+            string? connectError = _api.LastConnectError;   // capture before a sim fallback can mask it
+
+            if (!connected && !preferSimulation)
+            {
+                // NO silent simulator fallback (it reported "Connected" for any address, hiding
+                // that the real instrument was never reached — the user chased phantom
+                // connections/disconnections for days). Unreachable = say so and stay
+                // disconnected; the simulator runs only when explicitly enabled in Options.
+                AlignError = !string.IsNullOrEmpty(connectError)
+                    ? connectError
+                    : $"Could not reach the instrument at {Host}. Check the address, then press Connect.";
+            }
+
+            OnPropertyChanged(nameof(IsSimulation));
+            OnPropertyChanged(nameof(ConnectionStatusText));
+            OnPropertyChanged(nameof(HostToolTip));
+
+            if (connected)
+            {
+                await LoadModelsAsync();
+                var version = await _api.GetVersionAsync();
+                if (version is not null)
+                    VersionText = $"FW {version.SoftwareVersion}  •  S/N {version.SerialNumber}";
+            }
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task LoadModelsAsync()
+    {
+        var models = await _api.GetModelsAsync();
+        Models.Clear();
+        foreach (var model in models)
+            Models.Add(model);
+
+        // Default to "none" — only auto-select a model if the user configured a default by name.
+        string preferred = InstrumentSettings.Current.DefaultModel;
+        SelectedModel = !string.IsNullOrWhiteSpace(preferred)
+            ? Models.FirstOrDefault(m => string.Equals(m.Name, preferred, StringComparison.OrdinalIgnoreCase))
+            : Models.FirstOrDefault(m => m.Name.Contains("none", StringComparison.OrdinalIgnoreCase));
+
+        // The firmware's command list arrives during the connect, after the state turns Connected.
+        OnPropertyChanged(nameof(ShowHighAccuracy));
+    }
+}

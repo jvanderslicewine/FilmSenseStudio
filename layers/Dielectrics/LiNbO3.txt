@@ -1,0 +1,3 @@
+Film_Sense_Layer SELLMEIER
+Lithium Niobate (LiNbO3), D. E. Zelmon, D. L. Small, and D. Jundt, J. Opt. Soc. Am. B 14, 3319-3322 (1997) 
+2.673400	0.017640	1.229000	0.059140	12.614000	474.600000

@@ -1,0 +1,186 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>FilmSenseStudio</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x86;x64;ARM64</Platforms>
+    <!-- restore for every architecture the bundle builds (x64 + arm64), or the arm64 half fails with NETSDK1047 -->
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</RuntimeIdentifier>
+    <PublishProfile Condition="Exists('Properties\PublishProfiles\win-$(Platform).pubxml')">win-$(Platform).pubxml</PublishProfile>
+    <UseWinUI>true</UseWinUI>
+    <WinUISDKReferences>false</WinUISDKReferences>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <!--
+      Self-contained deployment: bundle the .NET runtime (SelfContained) AND the Windows App SDK
+      runtime (WindowsAppSDKSelfContained) inside the package, so installing on another PC needs
+      nothing pre-installed. Without these the package is framework-dependent and a target machine
+      without the .NET 8 Desktop Runtime / WindowsAppRuntime gets a "download .NET" prompt at
+      launch. Packaging inputs (.pfx, .pubxml) are gitignored/per-machine, so this belongs HERE
+      in the csproj — not in an uncommitted publish profile — to make every build consistent.
+      Larger package; a RuntimeIdentifier is required (computed above from the build machine).
+    -->
+    <SelfContained>true</SelfContained>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <!--
+      Suppress the XAML-generated UnhandledException Debugger.Break() in App.g.i.cs. A stray
+      async/background exception would otherwise break into the debugger repeatedly. Our top-level
+      handler in App.xaml.cs logs the full exception and keeps the app alive instead.
+    -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_BREAK_ON_UNHANDLED_EXCEPTION</DefineConstants>
+    <!--
+      MVVMTK0045 advises partial properties for AOT/CsWinRT marshalling. The 8.4 generator
+      does not emit implementations for them in this toolchain, so we use field-based
+      [ObservableProperty] and keep trimming disabled (WinUI trimming is not required here).
+    -->
+    <NoWarn>$(NoWarn);MVVMTK0045</NoWarn>
+  </PropertyGroup>
+
+  <!-- Logo/icon assets are also copied to the build output so a command-line build registered straight
+       from bin (Add-AppxPackage -Register ...\AppxManifest.xml) has its taskbar/Start icons and the window
+       .ico; Visual Studio's F5 deploys from its own AppX layout either way. -->
+  <ItemGroup>
+    <Content Include="Assets\SplashScreen.scale-200.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\LockScreenLogo.scale-200.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Square150x150Logo.scale-200.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Square44x44Logo.scale-200.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Square44x44Logo.targetsize-24_altform-unplated.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Square44x44Logo.targetsize-48_altform-lightunplated.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\StoreLogo.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\AppIcon.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Wide310x150Logo.scale-200.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\FS-Monogram_white.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\FS-Monogram_black.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\QCReports\260507.qc.json" />
+  </ItemGroup>
+
+  <!-- Bundled material library: ships the repo-root \layers folder with the app (deployed to
+       <install>\layers) so the "Add layer from file" library has built-in materials. -->
+  <ItemGroup>
+    <Content Include="..\layers\**\*.*" Link="layers\%(RecursiveDir)%(Filename)%(Extension)">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- Example datasets for tutorials / demos (deployed to <install>\Examples). -->
+  <ItemGroup>
+    <Content Include="Examples\**\*.*" Link="Examples\%(RecursiveDir)%(Filename)%(Extension)">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- Pre-generated tutorial narration clips (see tools\generate_tutorial_audio.py). Optional:
+       when a step's clip is missing, the narrator falls back to live Windows speech synthesis. -->
+  <ItemGroup>
+    <Content Include="Assets\TutorialAudio\**\*.mp3">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- Bundled fonts (plot image export uses FilmSense Light for axis text). -->
+  <ItemGroup>
+    <Content Include="Assets\Fonts\**\*.ttf">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- StellarNet spectrometer SDK (Factory Setup / Wavelength Calibration). x64 only. The DLLs
+       load at runtime from <install>\StellarNet via a DllImportResolver (a packaged app's working
+       directory is NOT its install directory, so the SDK's "working dir or PATH" guidance fails).
+       NOTE: the folder is deliberately NOT named "x64" — .gitignore ignores any x64/ directory. -->
+  <ItemGroup Condition="'$(Platform)' == 'x64'">
+    <Content Include="StellarNet\StellarNetAPI_windows_x64.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="StellarNet\libusb-1.0.dll">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Manifest Include="$(ApplicationManifest)" />
+  </ItemGroup>
+
+  <!--
+    Defining the "Msix" ProjectCapability here allows the Single-project MSIX Packaging
+    Tools extension to be activated for this project even if the Windows App SDK Nuget
+    package has not yet been restored.
+  -->
+  <ItemGroup Condition="'$(DisableMsixProjectCapabilityAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
+    <ProjectCapability Include="Msix" />
+  </ItemGroup>
+
+  <!--
+    Microsoft.Windows.SDK.BuildTools.WinApp adds first-class support for
+    `dotnet run` on packaged WinUI apps: it hooks the .NET CLI Run target to
+    register a debug identity via the winapp CLI and launch the app with
+    package identity (AUMID).
+    Set <EnableWinAppRunSupport>false</EnableWinAppRunSupport> in a
+    <PropertyGroup> above to opt out.
+  -->
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.2.251219" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.Sizers" Version="8.2.251219" />
+    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.1839" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.1.3" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinApp" Version="0.3.1">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.29.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <PackageReference Include="Parquet.Net" Version="6.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Bundled FS-8 AI model (ONNX + metadata); re-export via pytorch-fs8-workspace/export_onnx.py -->
+    
+    <Content Include="Assets\ML\*.*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <!-- App-local VC++ runtime (VS redist, Microsoft.VC145.CRT): onnxruntime.dll needs MSVCP140/VCRUNTIME140_1 and the
+         package doesn't otherwise carry them, so on a PC without the VC++ Redistributable (e.g. a fresh Parallels
+         Windows) the AI fit failed with "type initializer for Microsoft.ML.OnnxRuntime.NativeMethods threw". -->
+    <Content Include="Native\vcruntime-x64\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-arm64'">
+    <!-- the same for the ARM64 package (Windows on ARM: Parallels on Apple silicon); from VS VC\Redist\MSVC\...\arm64 -->
+    <Content Include="Native\vcruntime-arm64\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
+    Defining the "HasPackageAndPublishMenuAddedByProject" property here allows the Solution
+    Explorer "Package and Publish" context menu entry to be enabled for this project even if
+    the Windows App SDK Nuget package has not yet been restored.
+  -->
+  <PropertyGroup Condition="'$(DisableHasPackageAndPublishMenuAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
+    <HasPackageAndPublishMenu>true</HasPackageAndPublishMenu>
+  </PropertyGroup>
+
+  <!-- Publish Properties -->
+  <PropertyGroup>
+    <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>
+    <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
+    <PublishTrimmed>False</PublishTrimmed>
+    <GenerateAppInstallerFile>True</GenerateAppInstallerFile>
+    <AppxPackageSigningEnabled>True</AppxPackageSigningEnabled>
+    <PackageCertificateKeyFile>FilmSenseStudio_TemporaryKey.pfx</PackageCertificateKeyFile>
+    <AppxPackageSigningTimestampDigestAlgorithm>SHA256</AppxPackageSigningTimestampDigestAlgorithm>
+    <AppxAutoIncrementPackageRevision>True</AppxAutoIncrementPackageRevision>
+    <GenerateTestArtifacts>True</GenerateTestArtifacts>
+    <AppxBundle>Auto</AppxBundle>
+    <HoursBetweenUpdateChecks>0</HoursBetweenUpdateChecks>
+    <AppxPackageDir>C:\CODE\FilmSenseStudio\dist\</AppxPackageDir>
+    <AppxBundlePlatforms>x64|arm64</AppxBundlePlatforms>
+    <AppInstallerUri>c:\</AppInstallerUri>
+  </PropertyGroup>
+</Project>

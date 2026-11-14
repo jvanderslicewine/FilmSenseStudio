@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentDialog
+    x:Class="FilmSenseStudio.Views.Dialogs.CouplingDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    Title="Custom parameter coupling"
+    CloseButtonText="Cancel"
+    DefaultButton="Primary"
+    PrimaryButtonText="Apply"
+    mc:Ignorable="d">
+
+    <StackPanel MinWidth="420" Spacing="12">
+        <ComboBox
+            x:Name="MasterBox"
+            HorizontalAlignment="Stretch"
+            Header="Couple to (master parameter, x)" />
+
+        <TextBox
+            x:Name="ExpressionBox"
+            Header="Expression — this parameter's value = f(x)"
+            Text="x"
+            TextChanged="ExpressionBox_TextChanged" />
+
+        <TextBlock
+            FontSize="11"
+            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+            Text="Examples:  x (equal) · 2*x (scaled) · x/2 + 10 (linear) · sqrt(x) · x^2 · exp(-x/100). Supported: + - * / ^ ( ), sqrt, abs, exp, ln, log, sin, cos, tan, pi."
+            TextWrapping="Wrap" />
+
+        <TextBlock
+            x:Name="ErrorText"
+            FontSize="12"
+            Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+            Text=""
+            TextWrapping="Wrap"
+            Visibility="Collapsed" />
+    </StackPanel>
+</ContentDialog>

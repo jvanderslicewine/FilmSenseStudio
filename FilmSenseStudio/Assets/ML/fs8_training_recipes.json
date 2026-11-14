@@ -1,0 +1,583 @@
+{
+  "_comment": "FS-8 AI training recipes: the ONE source of the sampling ranges. Read by FS Studio's TrainingSetGenerator (Generate > training set > recipe class) and by the PyTorch trainer (bounds, label names). FS-8 LEDs span 368.64-944.59 nm = 1.313-3.363 eV; ranges are limited to what that window can see. dist: uniform | log. Derived/constrained parameters are handled in TrainingRecipeSampler.cs (named in each class's 'constraints').",
+  "version": 1,
+  "spectralWindowEv": [
+    1.313,
+    3.363
+  ],
+  "thickness": {
+    "logFrac": 0.35,
+    "logLo": 1,
+    "logHi": 60,
+    "uniLo": 20,
+    "uniHi": 2000
+  },
+  "opacity": {
+    "transmissionFloor": 0.001
+  },
+  "filter": {
+    "nMin": 1.15,
+    "nMax": 5.5,
+    "kMax": 5.0
+  },
+  "nuisance": {
+    "nativeOxideNm": {
+      "value": 2.0,
+      "substrates": [
+        "si"
+      ],
+      "_note": "FIXED 2 nm: no independent sensitivity for most samples, so it is defined, not sampled or predicted"
+    },
+    "backsidePct": {
+      "lo": 0,
+      "hi": 100,
+      "zeroFrac": 0.3,
+      "offBelow": 5,
+      "_note": "collected backside %: 30 % of rows OFF (0: index-matched/roughened back, blocked beam), the rest 5-100; below 5 % = off (5 % ~ Fit Diff 3-4 on dielectrics, barely detectable)",
+      "substrates": [
+        "glass",
+        "sio2"
+      ]
+    },
+    "roughnessNm": {
+      "lo": 0,
+      "hi": 6,
+      "zeroFrac": 0.6
+    },
+    "gradingPct": {
+      "lo": -8,
+      "hi": 8,
+      "zeroFrac": 0.5
+    },
+    "nonUniformityPct": {
+      "lo": 0,
+      "hi": 6,
+      "zeroFrac": 0.5
+    }
+  },
+  "classes": {
+    "cauchy": {
+      "description": "Transparent dielectrics (SiO2, SiNx, Al2O3, HfO2, polymers, low-k, TiO2 below its gap). C fixed 0, k = 0.",
+      "params": {
+        "A": {
+          "lo": 1.2,
+          "hi": 2.45,
+          "dist": "uniform"
+        },
+        "B": {
+          "lo": 0.0,
+          "hi": 0.042,
+          "dist": "uniform"
+        }
+      },
+      "constraints": {
+        "bIntercept": 0.004,
+        "bSlope": 0.03,
+        "n369Max": 2.8
+      }
+    },
+    "taucLorentz": {
+      "description": "Amorphous absorbers with an in-band edge (a-Si, a-C, SiNx/TiO2/Ta2O5 near the edge, chalcogenides). En = Eg + dEn.",
+      "params": {
+        "Einf": {
+          "lo": 0.8,
+          "hi": 2.5,
+          "dist": "uniform"
+        },
+        "Eg": {
+          "lo": 0.8,
+          "hi": 3.3,
+          "dist": "uniform"
+        },
+        "dEn": {
+          "lo": 0.3,
+          "hi": 7.0,
+          "dist": "log"
+        },
+        "Br": {
+          "lo": 0.4,
+          "hi": 6.0,
+          "dist": "log"
+        },
+        "Amp": {
+          "lo": 10,
+          "hi": 300,
+          "dist": "log"
+        }
+      },
+      "constraints": {
+        "enMax": 10.0,
+        "brMaxOverEn": 1.9,
+        "eps2PeakMax": 35.0
+      }
+    },
+    "metal": {
+      "description": "Metals: Drude + one Lorentz interband + an optional second Lorentz (L2_on, l2OnFrac of rows; ordered L_En < L2_En, lorentzMinSepEv apart). Drude broadening to 6 eV (NbTiN ~4.8 eV, NbTiN AI Fit Report.md). Lorentz Amp >= 0.5: a term with ~0 amplitude has unlearnable En/Br, so a term is either present or switched off (L2_on = 0: L2_* masked in training). Thin only; thicker than ~3 skin depths is masked as opaque.",
+      "thickness": {
+        "logFrac": 1.0,
+        "logLo": 1,
+        "logHi": 80,
+        "uniLo": 1,
+        "uniHi": 80
+      },
+      "params": {
+        "Einf": {
+          "lo": 1.0,
+          "hi": 5.0,
+          "dist": "uniform"
+        },
+        "Ep": {
+          "lo": 4.0,
+          "hi": 16.0,
+          "dist": "uniform"
+        },
+        "Drude_Br": {
+          "lo": 0.02,
+          "hi": 6.0,
+          "dist": "log"
+        },
+        "L_Amp": {
+          "lo": 0.5,
+          "hi": 30.0,
+          "dist": "uniform"
+        },
+        "L_En": {
+          "lo": 1.0,
+          "hi": 6.0,
+          "dist": "uniform"
+        },
+        "L_Br": {
+          "lo": 0.3,
+          "hi": 4.0,
+          "dist": "uniform"
+        },
+        "L2_Amp": {
+          "lo": 0.5,
+          "hi": 30.0,
+          "dist": "uniform"
+        },
+        "L2_En": {
+          "lo": 1.0,
+          "hi": 6.0,
+          "dist": "uniform"
+        },
+        "L2_Br": {
+          "lo": 0.3,
+          "hi": 4.0,
+          "dist": "uniform"
+        }
+      },
+      "filter": {
+        "nMin": 0.0,
+        "kMax": 12.0
+      },
+      "constraints": {
+        "l2OnFrac": 0.6,
+        "lorentzMinSepEv": 0.3
+      }
+    },
+    "tco": {
+      "description": "Transparent conductors (ITO, AZO, FTO): Drude + Tauc-Lorentz in the UV, all free. Screened plasma energy kept in the IR.",
+      "thickness": {
+        "logFrac": 0.35,
+        "logLo": 5,
+        "logHi": 60,
+        "uniLo": 20,
+        "uniHi": 2000
+      },
+      "params": {
+        "Einf": {
+          "lo": 2.5,
+          "hi": 4.5,
+          "dist": "uniform"
+        },
+        "Ep": {
+          "lo": 0.5,
+          "hi": 3.5,
+          "dist": "uniform"
+        },
+        "Drude_Br": {
+          "lo": 0.03,
+          "hi": 0.5,
+          "dist": "log"
+        },
+        "TL_Eg": {
+          "lo": 3.0,
+          "hi": 4.3,
+          "dist": "uniform"
+        },
+        "TL_dEn": {
+          "lo": 0.3,
+          "hi": 4.0,
+          "dist": "uniform"
+        },
+        "TL_Br": {
+          "lo": 0.5,
+          "hi": 4.0,
+          "dist": "uniform"
+        },
+        "TL_Amp": {
+          "lo": 10,
+          "hi": 150,
+          "dist": "log"
+        }
+      },
+      "constraints": {
+        "screenedPlasmaMaxEv": 1.3,
+        "brMaxOverEn": 1.9
+      }
+    },
+    "multiOsc1": {
+      "substrates": [ "si" ],
+      "description": "Organics / dyes / perovskites: Einf + UV pole + optional Tauc-Lorentz edge (TL_on) + 1 Gaussian band. Gaussian Amp = its eps2 peak.",
+      "params": {
+        "Einf": {
+          "lo": 1.0,
+          "hi": 3.0,
+          "dist": "uniform"
+        },
+        "UVAmp": {
+          "lo": 0.0,
+          "hi": 60.0,
+          "dist": "uniform"
+        },
+        "UVEn": {
+          "lo": 6.0,
+          "hi": 11.0,
+          "dist": "uniform"
+        },
+        "TL_Eg": {
+          "lo": 1.4,
+          "hi": 3.0,
+          "dist": "uniform"
+        },
+        "TL_dEn": {
+          "lo": 0.2,
+          "hi": 6.0,
+          "dist": "log"
+        },
+        "TL_Br": {
+          "lo": 0.3,
+          "hi": 3.0,
+          "dist": "uniform"
+        },
+        "TL_Amp": {
+          "lo": 5,
+          "hi": 150,
+          "dist": "log"
+        },
+        "G1_En": {
+          "lo": 1.4,
+          "hi": 3.9,
+          "dist": "uniform"
+        },
+        "G1_Br": {
+          "lo": 0.08,
+          "hi": 1.2,
+          "dist": "log"
+        },
+        "G1_Amp": {
+          "lo": 0.05,
+          "hi": 6.0,
+          "dist": "log"
+        }
+      },
+      "constraints": {
+        "tlOnFrac": 0.5,
+        "brMaxOverEn": 1.9
+      }
+    },
+    "multiOsc2": {
+      "substrates": [ "si" ],
+      "description": "As multiOsc1 with 2 Gaussian bands, at least 0.3 eV apart, ordered by energy (G1 below G2).",
+      "params": {
+        "Einf": {
+          "lo": 1.0,
+          "hi": 3.0,
+          "dist": "uniform"
+        },
+        "UVAmp": {
+          "lo": 0.0,
+          "hi": 60.0,
+          "dist": "uniform"
+        },
+        "UVEn": {
+          "lo": 6.0,
+          "hi": 11.0,
+          "dist": "uniform"
+        },
+        "TL_Eg": {
+          "lo": 1.4,
+          "hi": 3.0,
+          "dist": "uniform"
+        },
+        "TL_dEn": {
+          "lo": 0.2,
+          "hi": 6.0,
+          "dist": "log"
+        },
+        "TL_Br": {
+          "lo": 0.3,
+          "hi": 3.0,
+          "dist": "uniform"
+        },
+        "TL_Amp": {
+          "lo": 5,
+          "hi": 150,
+          "dist": "log"
+        },
+        "G1_En": {
+          "lo": 1.4,
+          "hi": 3.9,
+          "dist": "uniform"
+        },
+        "G1_Br": {
+          "lo": 0.08,
+          "hi": 1.2,
+          "dist": "log"
+        },
+        "G1_Amp": {
+          "lo": 0.05,
+          "hi": 6.0,
+          "dist": "log"
+        },
+        "G2_En": {
+          "lo": 1.4,
+          "hi": 3.9,
+          "dist": "uniform"
+        },
+        "G2_Br": {
+          "lo": 0.08,
+          "hi": 1.2,
+          "dist": "log"
+        },
+        "G2_Amp": {
+          "lo": 0.05,
+          "hi": 6.0,
+          "dist": "log"
+        }
+      },
+      "constraints": {
+        "tlOnFrac": 0.5,
+        "brMaxOverEn": 1.9,
+        "gaussianMinSepEv": 0.3
+      }
+    }
+  },
+  "_stacksComment": "Two-layer stacks: substrate / [2 nm native oxide, Si only] / bottom / top. substrates: where a stack is generated/trained (missing = Si only); on glass/sio2 the backside complexity applies as for single films. Each layer is a recipe CLASS (its params, constraints and filter, labels prefixed top_/bot_) or a fixed library FILE (thickness only). With 'total' the stack thickness is sampled and split by a top fraction in 'splitFrac' (each layer then kept within its dMin..dMax); otherwise each layer samples its own 'thickness'. contrastMinN: a dielectric/dielectric row needs |n_top - n_bot| >= this at one LED or more (else the two are optically one film). substrateContrastMinN: the bottom layer needs max(|n_bot - n_sub|, k_bot) >= this at one LED or more (a ~1.5 Cauchy on glass/fused silica is optically part of the substrate; always met on Si). gradeLayer: which layer the grading complexity applies to (null: none). nuisance: overrides of the recipe complexities for this stack (null drops one). Roughness is the top surface only; no interface roughness. Opacity flags: opaque_top (light never gets through the top layer) and opaque_bot (never reaches the substrate). bottom.asSubstrate: the bottom layer IS the substrate (film on bulk metal: cauchyOnMetal, tlOnMetal); the 'substrates' key then only says which file set it trains with (the Si itself is replaced), Thickness_bot = 0 and opaque_bot = 1 (never trained).",
+  "stacks": {
+    "cauchyOnTL": {
+      "substrates": [ "si", "glass", "sio2" ],
+      "substrateContrastMinN": 0.05,
+      "description": "Transparent dielectric (Cauchy) on an absorbing Tauc-Lorentz layer; total up to 2 um.",
+      "top": {
+        "class": "cauchy",
+        "dMin": 5
+      },
+      "bottom": {
+        "class": "taucLorentz",
+        "dMin": 2,
+        "dMax": 1000
+      },
+      "total": {
+        "logFrac": 0.35,
+        "logLo": 20,
+        "logHi": 60,
+        "uniLo": 20,
+        "uniHi": 2000
+      },
+      "splitFrac": [
+        0.05,
+        0.95
+      ],
+      "contrastMinN": 0.05,
+      "gradeLayer": "top",
+      "nativeOxide": true
+    },
+    "tlOnCauchy": {
+      "substrates": [ "si", "glass", "sio2" ],
+      "substrateContrastMinN": 0.05,
+      "description": "Absorbing Tauc-Lorentz layer on a transparent dielectric (Cauchy); total up to 2 um.",
+      "top": {
+        "class": "taucLorentz",
+        "dMin": 2,
+        "dMax": 1000
+      },
+      "bottom": {
+        "class": "cauchy",
+        "dMin": 5
+      },
+      "total": {
+        "logFrac": 0.35,
+        "logLo": 20,
+        "logHi": 60,
+        "uniLo": 20,
+        "uniHi": 2000
+      },
+      "splitFrac": [
+        0.05,
+        0.95
+      ],
+      "contrastMinN": 0.05,
+      "gradeLayer": "bottom",
+      "nativeOxide": true
+    },
+    "cauchyOnCauchy": {
+      "substrates": [ "si", "glass", "sio2" ],
+      "substrateContrastMinN": 0.05,
+      "description": "Transparent dielectric on a transparent dielectric (both Cauchy: SiN on SiO2, ONO, HfO2 on Al2O3, AR pairs); total up to 2 um. Index contrast >= 0.1 (less is optically one film).",
+      "top": {
+        "class": "cauchy",
+        "dMin": 5
+      },
+      "bottom": {
+        "class": "cauchy",
+        "dMin": 5
+      },
+      "total": {
+        "logFrac": 0.35,
+        "logLo": 20,
+        "logHi": 60,
+        "uniLo": 20,
+        "uniHi": 2000
+      },
+      "splitFrac": [
+        0.05,
+        0.95
+      ],
+      "contrastMinN": 0.1,
+      "gradeLayer": "top",
+      "nativeOxide": true
+    },
+    "metalOnCauchy": {
+      "substrates": [ "si", "glass", "sio2" ],
+      "substrateContrastMinN": 0.05,
+      "description": "Thin metal (Drude + Lorentz, 1-50 nm) on a transparent dielectric (Cauchy, 5-2000 nm).",
+      "top": {
+        "class": "metal",
+        "thickness": {
+          "logFrac": 1.0,
+          "logLo": 1,
+          "logHi": 50,
+          "uniLo": 1,
+          "uniHi": 50
+        }
+      },
+      "bottom": {
+        "class": "cauchy",
+        "thickness": {
+          "logFrac": 0.35,
+          "logLo": 5,
+          "logHi": 60,
+          "uniLo": 20,
+          "uniHi": 2000
+        }
+      },
+      "gradeLayer": "bottom",
+      "nativeOxide": true,
+      "nuisance": {
+        "roughnessNm": {
+          "lo": 0,
+          "hi": 3,
+          "zeroFrac": 0.7
+        }
+      }
+    },
+    "metalOnSiO2": {
+      "substrates": [ "si" ],
+      "description": "Thin metal (Drude + Lorentz, 1-50 nm) on thermal SiO2 (Herzinger file, 2-2000 nm) on Si; no separate native oxide.",
+      "top": {
+        "class": "metal",
+        "thickness": {
+          "logFrac": 1.0,
+          "logLo": 1,
+          "logHi": 50,
+          "uniLo": 1,
+          "uniHi": 50
+        }
+      },
+      "bottom": {
+        "file": "Dielectrics\\SiO2 (Thermal - Herzinger).txt",
+        "label": "Thermal SiO2",
+        "thickness": {
+          "logFrac": 0.35,
+          "logLo": 2,
+          "logHi": 60,
+          "uniLo": 20,
+          "uniHi": 2000
+        }
+      },
+      "gradeLayer": null,
+      "nativeOxide": false,
+      "nuisance": {
+        "roughnessNm": {
+          "lo": 0,
+          "hi": 3,
+          "zeroFrac": 0.7
+        },
+        "gradingPct": null
+      }
+    },
+    "cauchyOnMetal": {
+      "substrates": [ "si" ],
+      "description": "Transparent film (Cauchy) on a BULK metal substrate (Drude + Lorentz, semi-infinite). The metal's optics are poorly determined through the film; recognizing a metal substrate lets the app ask the user to define it.",
+      "top": {
+        "class": "cauchy"
+      },
+      "bottom": {
+        "class": "metal",
+        "asSubstrate": true,
+        "label": "Metal substrate"
+      },
+      "gradeLayer": "top",
+      "nativeOxide": false
+    },
+    "tlOnMetal": {
+      "substrates": [ "si" ],
+      "description": "Absorbing film (Tauc-Lorentz) on a BULK metal substrate (Drude + Lorentz, semi-infinite).",
+      "top": {
+        "class": "taucLorentz"
+      },
+      "bottom": {
+        "class": "metal",
+        "asSubstrate": true,
+        "label": "Metal substrate"
+      },
+      "gradeLayer": null,
+      "nativeOxide": false
+    }
+  },
+  "_batchesComment": "Named generation runs: one pick in Generate > training set writes exactly these (source, substrate) files, count rows each. A batch never lists a stack off its own substrates (metalOnSiO2 is Si only: no thermal oxide on glass or fused silica).",
+  "batches": {
+    "stacks2": {
+      "description": "Second stack batch: cauchyOnCauchy on Si, and the four dielectric/absorber/metal stacks on glass and fused silica (sio2). No thermal-oxide stacks off Si.",
+      "count": 1000000,
+      "jobs": [
+        { "source": "cauchyOnCauchy", "substrate": "si" },
+        { "source": "cauchyOnTL", "substrate": "glass" },
+        { "source": "tlOnCauchy", "substrate": "glass" },
+        { "source": "cauchyOnCauchy", "substrate": "glass" },
+        { "source": "metalOnCauchy", "substrate": "glass" },
+        { "source": "cauchyOnTL", "substrate": "sio2" },
+        { "source": "tlOnCauchy", "substrate": "sio2" },
+        { "source": "cauchyOnCauchy", "substrate": "sio2" },
+        { "source": "metalOnCauchy", "substrate": "sio2" }
+      ]
+    },
+    "metals2": {
+      "description": "Metal retrain (two Lorentz terms, Drude broadening to 6 eV; NbTiN AI Fit Report.md): the metal class on every substrate, every stack with a metal layer, and the new films on a bulk metal substrate. 1.5M rows each (wider ranges + 4 more labels).",
+      "count": 1500000,
+      "jobs": [
+        { "source": "metal", "substrate": "si" },
+        { "source": "metal", "substrate": "glass" },
+        { "source": "metal", "substrate": "sio2" },
+        { "source": "metalOnCauchy", "substrate": "si" },
+        { "source": "metalOnCauchy", "substrate": "glass" },
+        { "source": "metalOnCauchy", "substrate": "sio2" },
+        { "source": "metalOnSiO2", "substrate": "si" },
+        { "source": "cauchyOnMetal", "substrate": "si" },
+        { "source": "tlOnMetal", "substrate": "si" }
+      ]
+    }
+  }
+}
