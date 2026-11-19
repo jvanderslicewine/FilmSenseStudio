@@ -2,7 +2,7 @@
   <!--
     FsPhysics: FS Studio's forward model as a portable .NET 8 library, for the PyTorch trainer's physics loss
     (loaded in WSL through pythonnet; see Engine.cs and ~/pytorch-fs8-workspace/fsphysics.py). It compiles the
-    APP'S OWN physics sources (no copy), so the training loss and the app compute the same spectra.
+    engine's own physics sources (FilmSense.Core, no copy), so the training loss and the app compute the same spectra.
     Build: dotnet build FsPhysics -c Release  ->  FsPhysics\bin\Release\net8.0\FsPhysics.dll
   -->
   <PropertyGroup>
@@ -20,15 +20,19 @@
     <NoWarn>$(NoWarn);CS0436;CS0618;CS8632;CS0162</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\FilmSenseStudio\Model\**\*.cs" />
-    <Compile Include="..\FilmSenseStudio\Optimization\**\*.cs" />
-    <Compile Include="..\FilmSenseStudio\Data\**\*.cs" Exclude="..\FilmSenseStudio\Data\WvlCal*.cs" />
-    <Compile Include="..\FilmSenseStudio\DataProcess\**\*.cs" />
-    <Compile Include="..\FilmSenseStudio\Analysis\MaterialFileLoader.cs" />
-    <Compile Include="..\FilmSenseStudio\Analysis\FsDataParser.cs" />
-    <Compile Include="..\FilmSenseStudio\Analysis\FsLibLayer.cs" />
-    <Compile Include="..\FilmSenseStudio\Analysis\LayerFactory.cs" />
-    <Compile Include="..\FilmSenseStudio\Analysis\TrainingRecipe.cs" />
+    <Compile Include="..\FilmSense.Core\Model\**\*.cs" />
+    <Compile Include="..\FilmSense.Core\Optimization\**\*.cs" />
+    <Compile Include="..\FilmSense.Core\Data\**\*.cs" Exclude="..\FilmSense.Core\Data\WvlCal*.cs" />
+    <Compile Include="..\FilmSense.Core\DataProcess\**\*.cs" />
+    <Compile Include="..\FilmSense.Core\Analysis\MaterialFileLoader.cs" />
+    <Compile Include="..\FilmSense.Core\Analysis\FsDataParser.cs" />
+    <Compile Include="..\FilmSense.Core\Analysis\FsLibLayer.cs" />
+    <Compile Include="..\FilmSense.Core\Analysis\LayerFactory.cs" />
+    <Compile Include="..\FilmSense.Core\Analysis\TrainingRecipe.cs" />
+    <!-- the path and resource helpers those use (plain files only here: the trainer reads the repository's recipe) -->
+    <Compile Include="..\FilmSense.Core\Services\AppPaths.cs" />
+    <Compile Include="..\FilmSense.Core\Services\PortablePath.cs" />
+    <Compile Include="..\FilmSense.Core\Services\AssetFiles.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="MathNet.Numerics" Version="5.0.0" />

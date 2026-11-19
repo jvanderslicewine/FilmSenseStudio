@@ -6,10 +6,10 @@ namespace FilmSenseStudio.Production;
 
 /// <summary>
 /// The PRODUCTION ALARM settings — one set for every alarm in production:
-///  • σ tolerances for the production check (a value compared with the other systems): Fit Diffs are flagged
+///  • σ tolerances for the production check (a value compared with the other systems): RMSEs are flagged
 ///    above mean + <see cref="FitDiffSigma"/>·σ (only a worse fit counts), every other value beyond
 ///    mean ± <see cref="ParamSigma"/>·σ;
-///  • fixed Fit Diff limits for the Wavelength Calibration procedure's steps (raw values; shown ×1000).
+///  • fixed RMSE limits for the Wavelength Calibration procedure's steps (raw values; shown ×1000).
 /// Production policy, so an edit is NOT sticky: it applies for this session only, and every restart returns
 /// to the SAVED defaults. Only <see cref="Save"/> (the Save button) changes the saved values.
 /// </summary>
@@ -26,7 +26,7 @@ public static class ProductionAlarms
 
     private static double? _fitDiffSigma, _paramSigma;
 
-    /// <summary>Fit Diff tolerance in use: flagged above mean + this many σ (a worse fit only).</summary>
+    /// <summary>RMSE tolerance in use: flagged above mean + this many σ (a worse fit only).</summary>
     public static double FitDiffSigma
     {
         get => _fitDiffSigma ??= SavedFitDiffSigma;
@@ -43,14 +43,14 @@ public static class ProductionAlarms
     public static double SavedFitDiffSigma => Read(FitDiffSigmaKey, DefaultFitDiffSigma);
     public static double SavedParamSigma => Read(ParamSigmaKey, DefaultParamSigma);
 
-    /// <summary>The σ multiple for a value: Fit Diffs use <see cref="FitDiffSigma"/>.</summary>
+    /// <summary>The σ multiple for a value: RMSEs use <see cref="FitDiffSigma"/>.</summary>
     public static double SigmaFor(bool fitDiff) => fitDiff ? FitDiffSigma : ParamSigma;
 
-    /// <summary>"parameters ±3σ, Fit Diff +2σ" — the current tolerances in words.</summary>
-    public static string ToleranceText => $"parameters ±{ParamSigma:0.##}σ, Fit Diff +{FitDiffSigma:0.##}σ";
+    /// <summary>"parameters ±3σ, RMSE +2σ" — the current tolerances in words.</summary>
+    public static string ToleranceText => $"parameters ±{ParamSigma:0.##}σ, RMSE +{FitDiffSigma:0.##}σ";
 
-    // ---- fixed Fit Diff limits of the Wavelength Calibration procedure (raw) ----
-    /// <summary>The steps with a fixed Fit Diff limit, and their defaults (raw; shown ×1000).</summary>
+    // ---- fixed RMSE limits of the Wavelength Calibration procedure (raw) ----
+    /// <summary>The steps with a fixed RMSE limit, and their defaults (raw; shown ×1000).</summary>
     public static readonly IReadOnlyDictionary<string, double> DefaultLimits = new Dictionary<string, double>
     {
         [CalStageKind.StraightThrough] = 0.0004,
@@ -63,7 +63,7 @@ public static class ProductionAlarms
 
     private static string LimitKey(string kind) => "Production.FitDiffLimit." + kind;
 
-    /// <summary>The Fit Diff limit in use for <paramref name="kind"/> (raw), or null when the step has none.</summary>
+    /// <summary>The RMSE limit in use for <paramref name="kind"/> (raw), or null when the step has none.</summary>
     public static double? Limit(string kind) =>
         !DefaultLimits.TryGetValue(kind, out double def) ? null
         : _limits.TryGetValue(kind, out double v) ? v : SavedLimit(kind) ?? def;
@@ -91,14 +91,14 @@ public static class ProductionAlarms
         }
     }
 
-    /// <summary>"Fit Diff 2σ, parameters 3σ; limits ST 0.40, …" — the saved defaults in words.</summary>
+    /// <summary>"RMSE 2σ, parameters 3σ; limits ST 0.40, …" — the saved defaults in words.</summary>
     public static string SavedText
     {
         get
         {
             var parts = new List<string>();
             foreach (var kind in DefaultLimits.Keys) parts.Add($"{CalStageKind.Short(kind)} {SavedLimit(kind) * 1000:0.##}");
-            return $"Fit Diff {SavedFitDiffSigma:0.##}σ, parameters {SavedParamSigma:0.##}σ; Fit Diff limits (×1000): {string.Join(", ", parts)}";
+            return $"RMSE {SavedFitDiffSigma:0.##}σ, parameters {SavedParamSigma:0.##}σ; RMSE limits (×1000): {string.Join(", ", parts)}";
         }
     }
 

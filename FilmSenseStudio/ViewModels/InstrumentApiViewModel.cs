@@ -108,7 +108,7 @@ public sealed partial class InstrumentApiViewModel : ObservableObject
         var c = await _fs.GetCalibrationResultsAsync();
         CalValuesText = c is null
             ? "The instrument didn't return calibration results."
-            : $"Fit Diff {c.FitDiff:0.0000}   ·   angle {c.Angle:0.000}°\n" +
+            : $"RMSE {c.FitDiff:0.0000}   ·   angle {c.Angle:0.000}°\n" +
               $"Source rotation {c.SrcRot:0.000}°   ·   detector rotation {c.DetRot:0.000}°\n" +
               $"Polarizer offset {c.PolOffset:0.000}° (±{c.PolOffsetErr:0.0000})\n" +
               $"Intensity {c.AveInt:0.0}   ·   AlignX {c.AlignX:+0.000;-0.000}   ·   AlignY {c.AlignY:+0.000;-0.000}";

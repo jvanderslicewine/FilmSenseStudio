@@ -108,7 +108,7 @@ public static class ReportDataBuilder
     public static int DefaultDynamicPoint(AnalysisSession s)
     {
         int n = s.DynamicPointCount;
-        if (s.DynamicFitResults is { } r && r.Count == n && r.Series.TryGetValue("Fit Diff", out var fd))
+        if (s.DynamicFitResults is { } r && r.Count == n && r.Series.TryGetValue("RMSE", out var fd))
             for (int i = n - 1; i >= 0; i--)
                 if (i < fd.Length && double.IsFinite(fd[i])) return i;
         return Math.Max(0, n - 1);
@@ -147,7 +147,7 @@ public static class ReportDataBuilder
 
     /// <summary>
     /// Results that can be shown across the map or vs time: fitted parameters (on by default), the Additional
-    /// Parameters and the Fit Diff (off by default). A map with only the file's stored results offers those instead.
+    /// Parameters and the RMSE (off by default). A map with only the file's stored results offers those instead.
     /// </summary>
     public static List<(string Key, string Label, bool Default)> AvailableQuantities(AnalysisSession s, MapViewModel mapVm, ReportKind kind)
     {
@@ -170,13 +170,13 @@ public static class ReportDataBuilder
         }
         else if (kind == ReportKind.Dynamic && s.DynamicFitResults is { } r)
         {
-            var fitted = r.Series.Keys.Where(k => k != "Fit Diff").ToList();
+            var fitted = r.Series.Keys.Where(k => k != "RMSE").ToList();
             foreach (var k in fitted)
                 list.Add((k, DynamicLabel(s, k), true));
             foreach (var d in DerivedNumbers(r.FitModel ?? s.Model, null))
                 if (!fitted.Contains(d.Name))
                     list.Add((d.Name, d.Unit.Length > 0 ? $"{d.Name} [{DerivedUnit(d.Unit)}]" : d.Name, false));
-            if (r.Series.ContainsKey("Fit Diff")) list.Add(("Fit Diff", "Fit Diff", false));
+            if (r.Series.ContainsKey("RMSE")) list.Add(("RMSE", "RMSE", false));
         }
 
         return list;
@@ -268,7 +268,7 @@ public static class ReportDataBuilder
         if (!string.IsNullOrWhiteSpace(source)) doc.Summary.Add(("Data", System.IO.Path.GetFileName(source)));
         doc.Summary.Add(("Analysis", doc.KindLabel));
         if (pointLabel != null) doc.Summary.Add(("Reported point", pointLabel));
-        doc.Summary.Add(("Fit Diff", UnitConverter.FormatResultValue(ev.Mse) + (fittedNow ? " (fitted for this report)" : string.Empty)));
+        doc.Summary.Add(("RMSE", UnitConverter.FormatResultValue(ev.Mse) + (fittedNow ? " (fitted for this report)" : string.Empty)));
         var specData = pointData ?? ev.Samples?.FirstOrDefault(x => x.Data != null)?.Data;
         if (specData != null)
         {
@@ -390,11 +390,11 @@ public static class ReportDataBuilder
         Dictionary<string, MsaProvenance.Match> msa, bool fittedNow)
     {
         var t = new TableBlock { Columns = new[] { "Parameter", "Value", "90 % limit", "Note" } };
-        t.Rows.Add(new ReportRow(new[] { "Fit Diff", UnitConverter.FormatResultValue(ev.Mse), string.Empty,
+        t.Rows.Add(new ReportRow(new[] { "RMSE", UnitConverter.FormatResultValue(ev.Mse), string.Empty,
             fittedNow ? "fitted for this report" : string.Empty }));
         if (ev.PerSampleMse != null)
             foreach (var kv in ev.PerSampleMse)
-                t.Rows.Add(new ReportRow(new[] { $"Fit Diff — {kv.Key}", UnitConverter.FormatResultValue(kv.Value), string.Empty, string.Empty }));
+                t.Rows.Add(new ReportRow(new[] { $"RMSE — {kv.Key}", UnitConverter.FormatResultValue(kv.Value), string.Empty, string.Empty }));
 
         foreach (var (name, value) in ev.Values)
         {
@@ -454,7 +454,7 @@ public static class ReportDataBuilder
             var used = matches.Values.Where(m => ReferenceEquals(m.Record, rec)).Select(m => m.Param.Key).ToHashSet(StringComparer.Ordinal);
             var t = new TableBlock
             {
-                Caption = $"{rec.Time:yyyy-MM-dd HH:mm} — {rec.Samples.Count} samples, Fit Diff {UnitConverter.FormatResultValue(rec.FitDiff)}",
+                Caption = $"{rec.Time:yyyy-MM-dd HH:mm} — {rec.Samples.Count} samples, RMSE {UnitConverter.FormatResultValue(rec.FitDiff)}",
                 Columns = new[] { "Parameter", "Value", "90 % limit", "Note" },
             };
             foreach (var p in rec.Shared)
@@ -483,7 +483,7 @@ public static class ReportDataBuilder
             }
 
             t.Note = "Samples: " + string.Join(", ", rec.Samples.Select(l =>
-                rec.PerSampleFitDiff.TryGetValue(l, out double f) ? $"{l} (Fit Diff {UnitConverter.FormatResultValue(f)})" : l));
+                rec.PerSampleFitDiff.TryGetValue(l, out double f) ? $"{l} (RMSE {UnitConverter.FormatResultValue(f)})" : l));
             sec.Blocks.Add(t);
         }
 
@@ -717,7 +717,7 @@ public static class ReportDataBuilder
             var model = res.FitModel ?? s.Model;
             foreach (var (key, raw) in res.Series)
             {
-                if (key == "Fit Diff") continue;
+                if (key == "RMSE") continue;
                 var (toDisplay, unit) = ResultUnits.For(key, model);
                 table.Add(unit.Length > 0 ? $"{key} [{unit}]" : key, raw.Select(toDisplay).ToArray());
             }
@@ -726,7 +726,7 @@ public static class ReportDataBuilder
             foreach (var (name, (values, unit)) in derived)
                 if (!res.Series.ContainsKey(name))
                     table.Add(unit.Length > 0 ? $"{name} [{unit}]" : name, values);
-            if (res.Series.TryGetValue("Fit Diff", out var fd)) table.Add("Fit Diff", fd);
+            if (res.Series.TryGetValue("RMSE", out var fd)) table.Add("RMSE", fd);
             return table;
         }
 

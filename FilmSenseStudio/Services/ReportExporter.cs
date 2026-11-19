@@ -4,7 +4,9 @@ using System.IO;
 using System.Threading.Tasks;
 using FilmSenseStudio.Analysis.Reporting;
 using Microsoft.UI.Xaml.Controls;
+#if !HAS_UNO
 using Microsoft.Web.WebView2.Core;
+#endif
 
 namespace FilmSenseStudio.Services;
 
@@ -39,6 +41,7 @@ public static class ReportExporter
         }
     }
 
+#if !HAS_UNO
     /// <summary>True when the WebView2 runtime is installed (preview and PDF available).</summary>
     public static bool RuntimeAvailable
     {
@@ -115,4 +118,20 @@ public static class ReportExporter
         settings.FooterUri = string.Empty;
         return await core.PrintToPdfAsync(path, settings);
     }
+#else
+    // macOS: the report page is exported as HTML; the in-app preview and PDF printing use Edge's WebView2 (Windows).
+    public static bool RuntimeAvailable => false;
+
+    public static async Task<string> ShowAsync(Microsoft.UI.Xaml.Controls.WebView2 view, string html)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "FilmSenseStudio", "Report");
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "AnalysisReport.html");
+        await File.WriteAllTextAsync(path, html, new System.Text.UTF8Encoding(false));
+        return path;
+    }
+
+    public static Task<bool> SavePdfAsync(Microsoft.UI.Xaml.Controls.WebView2 view, string path, string title, bool a4) =>
+        Task.FromResult(false);
+#endif
 }

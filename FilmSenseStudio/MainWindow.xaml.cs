@@ -21,11 +21,28 @@ public sealed partial class MainWindow : Window
         // Apply the persisted (default Dark) theme to the whole window subtree.
         ThemeService.Initialize(RootGrid);
 
+        // The shell, or (only while the build switch is on, for a computer not licensed at start) the activation screen
+        // (licensing spec §8.12a). A successful activation, load or check then opens the shell without a restart.
+        var licensing = LicensingService.Current;
+        ContentHost.Child = licensing is null || licensing.ShellShown ? new Views.ShellPage() : new Views.ActivationPage();
+        if (licensing != null) licensing.ShellRequested += OnShellRequested;
+
         // The caption buttons (minimize / maximize / close) are drawn by Windows and follow the WINDOWS
         // light/dark setting, not the app theme: on a PC left in light mode they were black glyphs on the
         // app's dark backdrop. Color them from the app's actual theme, and again whenever it changes.
         ApplyCaptionButtonColors();
         RootGrid.ActualThemeChanged += (_, _) => ApplyCaptionButtonColors();
+#if HAS_UNO
+        // macOS: no Mica (Uno's stand-in tints by the wallpaper, far bluer than Windows'): paint the window with Mica's
+        // own fallback color (what Windows shows with Mica off), from the app's theme. The Mac keeps its native title
+        // bar (traffic-light buttons), so the in-window title row is not shown.
+        SystemBackdrop = null;
+        ApplyMacBackground();
+        RootGrid.ActualThemeChanged += (_, _) => ApplyMacBackground();
+        AppTitleBar.Visibility = Visibility.Collapsed;
+        RootGrid.RowDefinitions[0].Height = new GridLength(0);
+        Activated += MaximizeOnFirstActivation;
+#endif
 
         // App-wide shortcuts. Undo/redo skip when a text box has focus (it keeps its NATIVE
         // Ctrl+Z / Ctrl+Y text editing); the others fire everywhere.
@@ -94,6 +111,38 @@ public sealed partial class MainWindow : Window
             : Windows.UI.Color.FromArgb(0x0A, 0x00, 0x00, 0x00);
     }
 
+#if HAS_UNO
+    /// <summary>macOS: the app opens filling the screen (zoomed, menu bar and Dock still visible).</summary>
+    private void MaximizeOnFirstActivation(object sender, WindowActivatedEventArgs e)
+    {
+        Activated -= MaximizeOnFirstActivation;
+        try
+        {
+            if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Maximize();
+            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary)?.WorkArea;
+            if (area is { } work && (AppWindow.Size.Width < work.Width * 0.9 || AppWindow.Size.Height < work.Height * 0.9))
+                AppWindow.MoveAndResize(work);
+        }
+        catch (Exception ex) { AppLog.Warn("Could not maximize the window: " + ex.Message); }
+    }
+
+    private void ApplyMacBackground() =>
+        RootGrid.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(RootGrid.ActualTheme == ElementTheme.Dark
+            ? Windows.UI.Color.FromArgb(0xFF, 0x20, 0x20, 0x20)
+            : Windows.UI.Color.FromArgb(0xFF, 0xF3, 0xF3, 0xF3));
+#endif
+
+    /// <summary>Whether the shell is showing (not the start-up activation screen).</summary>
+    public bool IsShellShown => ContentHost.Child is Views.ShellPage;
+
+    // raised on the UI thread by the licensing service, which then runs the work waiting for the shell (a file opened by
+    // double-click, LicensingService.WhenShellShown)
+    private void OnShellRequested(object? sender, System.EventArgs e)
+    {
+        if (ContentHost.Child is Views.ShellPage) return;
+        ContentHost.Child = new Views.ShellPage();
+    }
+
     private static bool Run(System.Action? action)
     {
         if (action == null) return false;
@@ -128,5 +177,8 @@ public sealed partial class MainWindow : Window
         {
             // Best-effort cleanup on shutdown.
         }
+
+        // licensing: the check-in scheduler stops; a check in flight gets at most 2 s (spec §8.8)
+        LicensingService.Current?.Shutdown();
     }
 }

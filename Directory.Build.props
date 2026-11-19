@@ -1,0 +1,27 @@
+<Project>
+  <!--
+    FilmSenseLicenseKeys: the license-signing keys FilmSense.Core compiles in (licensing spec §8.2).
+      dev          the production keys plus the internal development key "dev-1" (defines FS_LICENSE_DEV_KEY)
+      production   the production keys only (empty until launch, so such a build accepts no license yet)
+    Default: dev for Debug, production for every other configuration. Override with -p:FilmSenseLicenseKeys=dev or
+    -p:FilmSenseLicenseKeys=production (a global property, so referenced projects build with the same keys).
+
+    The default is applied in Directory.Build.targets, not here: this file is imported before the SDK gives
+    Configuration its default, so a plain "dotnet build" (no -c) has no Configuration yet at this point and would get
+    production keys in a Debug build. Every build carries the marker FS-LICENSE-KEYS=dev or FS-LICENSE-KEYS=production
+    (FilmSense.Core/Licensing/LicenseTrust.cs).
+
+    FilmSenseLicensingEnforced: whether FS Studio requires a license at start (licensing spec §8.12). Default false: in
+    Debug (UiScript, macrun and the tutorials keep running) and in every release until launch step L7, so FS Studio opens
+    without a license and only offers the License page. -p:FilmSenseLicensingEnforced=true turns it on; it reaches the code
+    only at build time, as the constant FS_LICENSING_ENFORCED, never from settings or the environment at run time.
+
+    Release gates (licensing spec §8.2, build step 6), checked before anything is restored or compiled:
+      - an MSIX build of FilmSenseStudio.csproj (GenerateAppxPackageOnBuild=true) and a Release publish of
+        FilmSenseStudio.Uno.csproj (how the Mac release is made) fail with dev keys;
+      - both fail when FilmSenseLicensingEnforced is true and the build isn't the production marker trusting fs-2026-1
+        and fs-2027-1 (so until launch step L1 an enforced release can't be built);
+      - once those pass, both run fslicense trust and fslicense selfcheck against the Release licensing engine.
+    FilmSense.Native/check-sdk.ps1 applies the same rules to the SDK, which always needs a license.
+  -->
+</Project>

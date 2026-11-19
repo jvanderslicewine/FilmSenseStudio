@@ -11,10 +11,26 @@
  ],
  "recipe_version": 1,
  "checkpoint_epochs": {
-  "cauchy": 27,
-  "taucLorentz": 53,
-  "metal": 44,
+  "cauchy": 57,
+  "taucLorentz": 58,
+  "metal": 43,
   "tco": 58
+ },
+ "architectures": {
+  "cauchy": "msg_mixer",
+  "taucLorentz": "msg_mixer",
+  "metal": "msg_mixer",
+  "tco": "msg_mixer"
+ },
+ "router_architecture": "msg_mixer",
+ "checkpoint_root": "checkpoints_v2_msg_mixer",
+ "checkpoint_overrides": null,
+ "thickness_decode": {
+  "mode": "bins",
+  "scan_span": [
+   0.15,
+   0.5
+  ]
  },
  "input": "float32 (B,8,4): N,C,S at the FS-8 LEDs (ascending wavelength) as (raw+1)/2, then depolarization D",
  "wavelengths_nm": [

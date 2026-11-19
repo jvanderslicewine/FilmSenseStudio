@@ -169,7 +169,7 @@ public sealed partial class MapPlot : UserControl
             {
                 Text = rows[r].Value,
                 FontSize = size,
-                FontFamily = new FontFamily("Consolas"),
+                FontFamily = Services.AppFonts.Mono,
                 HorizontalAlignment = HorizontalAlignment.Right,
             };
             Grid.SetRow(name, r);

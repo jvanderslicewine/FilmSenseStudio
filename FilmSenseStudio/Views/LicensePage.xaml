@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="FilmSenseStudio.Views.LicensePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:FilmSenseStudio.Views"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:panels="using:FilmSenseStudio.Views.Panels"
+    xmlns:tkcontrols="using:CommunityToolkit.WinUI.Controls"
+    mc:Ignorable="d">
+
+    <!--  The License page (licensing spec §8.12): a status card on top, then the cards for the current state. Every message
+          is one sentence, with its fix as a button next to it. Laid out as the Options page.  -->
+    <ScrollViewer Padding="24,16,24,24">
+        <StackPanel
+            MaxWidth="900"
+            HorizontalAlignment="Stretch"
+            Spacing="6">
+
+            <TextBlock
+                Margin="0,0,0,12"
+                Style="{StaticResource TitleTextBlockStyle}"
+                Text="License" />
+
+            <!--  The status, then what needs attention (a notice, a term warning, a deactivation Film Sense hasn't got, a
+                  licensing fault, the last action's refusal); built in code from the licensing service's view  -->
+            <StackPanel x:Name="MessageCards" Spacing="6" />
+
+            <!--  ACTIVATING (while this computer isn't licensed and the build switch is off)  -->
+            <panels:LicenseActivatePanel x:Name="ActivatePanel" Visibility="Collapsed" />
+
+            <!--  THIS COMPUTER: one block per valid license file bound to this computer (usually one)  -->
+            <TextBlock
+                x:Name="LicensesHeader"
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="This Computer"
+                Visibility="Collapsed" />
+
+            <ItemsControl x:Name="LicenseBlocks" Visibility="Collapsed">
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate>
+                        <StackPanel Spacing="16" />
+                    </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Spacing="6">
+                            <tkcontrols:SettingsCard Header="License">
+                                <tkcontrols:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE7C3;" />
+                                </tkcontrols:SettingsCard.HeaderIcon>
+                                <TextBlock
+                                    VerticalAlignment="Center"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    IsTextSelectionEnabled="True"
+                                    Text="{Binding LicenseRow}" />
+                            </tkcontrols:SettingsCard>
+                            <tkcontrols:SettingsCard Header="Licensed to">
+                                <tkcontrols:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE77B;" />
+                                </tkcontrols:SettingsCard.HeaderIcon>
+                                <TextBlock
+                                    VerticalAlignment="Center"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    IsTextSelectionEnabled="True"
+                                    Text="{Binding LicensedTo}" />
+                            </tkcontrols:SettingsCard>
+                            <tkcontrols:SettingsCard Header="Computer">
+                                <tkcontrols:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE7F8;" />
+                                </tkcontrols:SettingsCard.HeaderIcon>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock
+                                        VerticalAlignment="Center"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        IsTextSelectionEnabled="True"
+                                        Text="{Binding Computer}" />
+                                    <Button
+                                        Click="Deactivate_Click"
+                                        Content="{Binding DeactivateLabel}"
+                                        Tag="{Binding}"
+                                        Visibility="{Binding DeactivateVisibility}" />
+                                </StackPanel>
+                            </tkcontrols:SettingsCard>
+                            <tkcontrols:SettingsCard Header="License number">
+                                <tkcontrols:SettingsCard.HeaderIcon>
+                                    <FontIcon Glyph="&#xE8EC;" />
+                                </tkcontrols:SettingsCard.HeaderIcon>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock
+                                        VerticalAlignment="Center"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        IsTextSelectionEnabled="True"
+                                        Text="{Binding LicenseNumber}" />
+                                    <Button
+                                        Click="CopyNumber_Click"
+                                        Content="Copy"
+                                        Tag="{Binding LicenseNumber}" />
+                                </StackPanel>
+                            </tkcontrols:SettingsCard>
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!--  HELP  -->
+            <TextBlock
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Help" />
+
+            <tkcontrols:SettingsCard x:Name="CheckInCard" Header="Check in with Film Sense">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE895;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <Button
+                    x:Name="CheckInButton"
+                    Click="CheckIn_Click"
+                    Content="Check in now" />
+            </tkcontrols:SettingsCard>
+
+            <tkcontrols:SettingsCard Header="Customer portal">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE774;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <Button Click="OpenPortal_Click" Content="Open customer portal" />
+            </tkcontrols:SettingsCard>
+
+            <panels:LicenseNoInternetPanel x:Name="NoInternetPanel" />
+
+            <!--  Details (closed at first): the last check-in, and Copy details for Film Sense support; a clickable card with a
+                  chevron that shows the card below it  -->
+            <local:ExpandCardHeader x:Name="DetailsHeader" Header="Details">
+                <local:ExpandCardHeader.HeaderIcon>
+                    <FontIcon Glyph="&#xE946;" />
+                </local:ExpandCardHeader.HeaderIcon>
+            </local:ExpandCardHeader>
+
+            <tkcontrols:SettingsCard x:Name="DetailsCard" Visibility="Collapsed">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE81C;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <Button Click="CopyDetails_Click" Content="Copy details" />
+            </tkcontrols:SettingsCard>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

@@ -52,6 +52,7 @@ public sealed partial class DashboardPage : Page
         MeasurementView.DataContext = _viewModel.Measurement;
         LeftTitle.DataContext = _viewModel.Measurement;   // header: address + connection dot
         InitActivePanelHighlight();
+        InitAutoLayout();
         ResultsView.DataContext = _viewModel.Results;
         // AnalysisView manages its own LayerStackViewModel internally.
 
@@ -255,9 +256,76 @@ public sealed partial class DashboardPage : Page
         SetPreviewMode(ResolvePreviewMode(AppServices.Measurement.IsCapturing));
     }
 
+    // ---- Panel sizes for the screen -----------------------------------------------------------------
+    // Until the user drags a splitter or folds a panel, the columns follow the window: the Analysis column is never
+    // narrower than its toolbar, the graph gets a good width next, and the Instrument column gives way (narrower,
+    // then folded to its rail on small screens). The results strip takes about a third of the height.
+
+    private const double LeftPreferred = 456, LeftMinimum = 340, RightPreferred = 476;
+    private const double GraphGood = 640, GraphMinimum = 480;
+    private bool _userSized;
+
+    private void InitAutoLayout()
+    {
+        DashboardGrid.SizeChanged += (_, _) => AutoLayout();
+        AnalysisView.SizeChanged += (_, _) => KeepToolbarVisible();
+        foreach (var splitter in new UIElement[] { LeftSplitter, RightSplitter, ResultsSplitter })
+            splitter.AddHandler(PointerPressedEvent,
+                new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => _userSized = true), handledEventsToo: true);
+    }
+
+    /// <summary>The Analysis column's width for the whole toolbar (panel + the card's border).</summary>
+    private double AnalysisNeed => AnalysisView.RequiredWidth is > 0 and var w ? w + 2 : 0;
+
+    private void KeepToolbarVisible()
+    {
+        if (_rightCollapsed) return;
+        double need = AnalysisNeed;
+        if (need <= 0) return;
+        RightColumn.MinWidth = need;   // a dragged splitter can't hide toolbar buttons either
+        if (RightColumn.ActualWidth < need - 0.5) RightColumn.Width = new GridLength(need);
+    }
+
+    private void AutoLayout()
+    {
+        KeepToolbarVisible();
+        if (_userSized || DashboardGrid.ActualWidth <= 0) return;
+
+        var pad = DashboardGrid.Padding;
+        double columns = DashboardGrid.ActualWidth - pad.Left - pad.Right - LeftSplitter.ActualWidth - RightSplitter.ActualWidth;
+        double right = _rightCollapsed ? CollapsedWidth : Math.Max(RightPreferred, AnalysisNeed);
+        if (!_rightCollapsed) RightColumn.Width = new GridLength(right);
+
+        double spare = columns - right;
+        if (spare - LeftPreferred >= GraphGood)
+        {
+            SetLeftCollapsed(false);
+            LeftColumn.Width = new GridLength(LeftPreferred);
+        }
+        else if (spare - LeftMinimum >= GraphMinimum)
+        {
+            SetLeftCollapsed(false);
+            LeftColumn.Width = new GridLength(Math.Max(LeftMinimum, spare - GraphGood));
+        }
+        else
+        {
+            SetLeftCollapsed(true);
+        }
+
+        double height = DashboardGrid.ActualHeight - pad.Top - pad.Bottom - ResultsSplitter.ActualHeight;
+        if (height > 0) ResultsRow.Height = new GridLength(Math.Clamp(Math.Round(height * 0.36), 220, 300));
+    }
+
     private void ToggleLeft_Click(object sender, RoutedEventArgs e)
     {
-        _leftCollapsed = !_leftCollapsed;
+        _userSized = true;
+        SetLeftCollapsed(!_leftCollapsed);
+    }
+
+    private void SetLeftCollapsed(bool collapsed)
+    {
+        if (collapsed == _leftCollapsed) return;
+        _leftCollapsed = collapsed;
 
         if (_leftCollapsed)
         {
@@ -278,11 +346,13 @@ public sealed partial class DashboardPage : Page
 
     private void ToggleRight_Click(object sender, RoutedEventArgs e)
     {
+        _userSized = true;
         _rightCollapsed = !_rightCollapsed;
 
         if (_rightCollapsed)
         {
             _rightExpandedWidth = RightColumn.ActualWidth > CollapsedWidth ? RightColumn.ActualWidth : _rightExpandedWidth;
+            RightColumn.MinWidth = CollapsedWidth;
             RightColumn.Width = new GridLength(CollapsedWidth);
             AnalysisView.Visibility = Visibility.Collapsed;
             RightTitle.Visibility = Visibility.Collapsed;

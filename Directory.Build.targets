@@ -1,0 +1,116 @@
+<Project>
+  <!--
+    The FilmSenseLicenseKeys switch (see Directory.Build.props; licensing spec §8.2). Imported after the project file,
+    when Configuration has its value even in a plain "dotnet build". DefineConstants is only ever appended to.
+  -->
+  <PropertyGroup>
+    <FilmSenseLicenseKeys Condition="'$(FilmSenseLicenseKeys)' == '' and '$(Configuration)' == 'Debug'">dev</FilmSenseLicenseKeys>
+    <FilmSenseLicenseKeys Condition="'$(FilmSenseLicenseKeys)' == ''">production</FilmSenseLicenseKeys>
+    <DefineConstants Condition="'$(FilmSenseLicenseKeys)' == 'dev'">$(DefineConstants);FS_LICENSE_DEV_KEY</DefineConstants>
+  </PropertyGroup>
+
+  <!-- FilmSenseLicensingEnforced (licensing spec §8.12): false by default, in Debug and in every release until launch step
+       L7; FS Studio reads it only as the compile-time constant FS_LICENSING_ENFORCED. -->
+  <PropertyGroup>
+    <FilmSenseLicensingEnforced Condition="'$(FilmSenseLicensingEnforced)' == ''">false</FilmSenseLicensingEnforced>
+    <DefineConstants Condition="'$(FilmSenseLicensingEnforced)' == 'true'">$(DefineConstants);FS_LICENSING_ENFORCED</DefineConstants>
+  </PropertyGroup>
+
+  <!--
+    The release gate shared by FilmSenseStudio.csproj (an MSIX build) and FilmSenseStudio.Uno.csproj (a Release publish,
+    which makes the Mac release): licensing spec §8.2 and build step 6. Each project runs it from its own target, before
+    Restore and before PrepareForBuild, so it fails before anything is downloaded or compiled. $(FilmSenseLicenseGateWhat)
+    names what is being built, for the messages.
+      FSLIC001  the build trusts the development key (FilmSenseLicenseKeys=dev)
+      FSLIC002  FilmSenseLicensingEnforced=true, and the build isn't the production marker trusting fs-2026-1 and
+                fs-2027-1 (read from FilmSense.Core/Licensing/LicenseTrust.Production.cs, comments ignored)
+      FSLIC003  fslicense trust, built from the same sources with the same keys, disagrees (or fails to start: a corrupted
+                key string)
+      FSLIC004  fslicense selfcheck fails
+    FSLIC003 and FSLIC004 run only in the build itself, not during restore, with FILMSENSE_HOME in obj\fslicense-gate and
+    network calls off.
+  -->
+  <PropertyGroup>
+    <FilmSenseLicenseTool>$(MSBuildThisFileDirectory)tools\FilmSense.LicenseTool\FilmSense.LicenseTool.csproj</FilmSenseLicenseTool>
+    <FilmSenseProductionKeysFile>$(MSBuildThisFileDirectory)FilmSense.Core\Licensing\LicenseTrust.Production.cs</FilmSenseProductionKeysFile>
+  </PropertyGroup>
+
+  <UsingTask TaskName="FilmSenseReadProductionKids" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <File ParameterType="System.String" Required="true" />
+      <Kids ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        // the kids of the TrustedKey.Production("<kid>", "<base64 SubjectPublicKeyInfo>") calls in code: whole-line //
+        // comments and /* */ blocks are left out, so the file's documented example never counts
+        string text = System.IO.File.Exists(File) ? System.IO.File.ReadAllText(File) : "";
+        text = Regex.Replace(text, @"/\*.*?\*/", "", RegexOptions.Singleline);
+        text = Regex.Replace(text, @"(?m)^[ \t]*//.*$", "");
+        var kids = new System.Collections.Generic.List<string>();
+        foreach (Match m in Regex.Matches(text, "TrustedKey\\.Production\\(\\s*\"([^\"]+)\"\\s*,\\s*\"[A-Za-z0-9+/]{40,}={0,2}\"\\s*\\)"))
+            kids.Add(m.Groups[1].Value);
+        Kids = string.Join(";", kids);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="FilmSenseLicenseReleaseGate">
+    <PropertyGroup>
+      <_FsGateWhat>$(FilmSenseLicenseGateWhat)</_FsGateWhat>
+      <_FsGateWhat Condition="'$(_FsGateWhat)' == ''">a release</_FsGateWhat>
+    </PropertyGroup>
+
+    <!-- 1. never ship the development key -->
+    <Error Condition="'$(FilmSenseLicenseKeys)' == 'dev'" Code="FSLIC001"
+           Text="FS-LICENSE-GATE: $(_FsGateWhat) can't be built with the development license key (FilmSenseLicenseKeys=dev, marker FS-LICENSE-KEYS=dev). Build it with the production keys: leave out -p:FilmSenseLicenseKeys=dev." />
+
+    <!-- 2. an enforced release needs the production keys of launch step L1 -->
+    <FilmSenseReadProductionKids File="$(FilmSenseProductionKeysFile)" Condition="'$(FilmSenseLicensingEnforced)' == 'true'">
+      <Output TaskParameter="Kids" PropertyName="_FsProductionKids" />
+    </FilmSenseReadProductionKids>
+    <PropertyGroup Condition="'$(FilmSenseLicensingEnforced)' == 'true'">
+      <_FsKidsShown>$(_FsProductionKids.Replace(';', ', '))</_FsKidsShown>
+      <_FsKidsShown Condition="'$(_FsKidsShown)' == ''">none</_FsKidsShown>
+      <_FsEnforcedNote> trusting fs-2026-1 and fs-2027-1</_FsEnforcedNote>
+      <_FsLaunchReady>false</_FsLaunchReady>
+      <_FsLaunchReady Condition="'$(FilmSenseLicenseKeys)' == 'production' and $([System.String]::Copy(';$(_FsProductionKids);').Contains(';fs-2026-1;')) and $([System.String]::Copy(';$(_FsProductionKids);').Contains(';fs-2027-1;'))">true</_FsLaunchReady>
+    </PropertyGroup>
+    <Error Condition="'$(FilmSenseLicensingEnforced)' == 'true' and '$(_FsLaunchReady)' != 'true'" Code="FSLIC002"
+           Text="FS-LICENSE-GATE: FilmSenseLicensingEnforced=true needs a production build trusting fs-2026-1 and fs-2027-1, but this build is FS-LICENSE-KEYS=$(FilmSenseLicenseKeys) trusting production keys: $(_FsKidsShown). The production keys go into FilmSense.Core/Licensing/LicenseTrust.Production.cs at launch step L1; until then $(_FsGateWhat) can't be enforced." />
+
+    <!-- 3–4. fslicense trust and selfcheck, built from the same sources with the same keys (not during restore) -->
+    <PropertyGroup Condition="'$(MSBuildIsRestoring)' != 'true'">
+      <_FsGateHome>$(MSBuildProjectDirectory)\$(BaseIntermediateOutputPath)fslicense-gate</_FsGateHome>
+      <_FsGateEnv>FILMSENSE_HOME=$(_FsGateHome);FILMSENSE_LICENSE_OFFLINE=1;FILMSENSE_LICENSE_SERVER=;FILMSENSE_LICENSE=</_FsGateEnv>
+      <_FsGateProps>-c $(Configuration) -p:FilmSenseLicenseKeys=$(FilmSenseLicenseKeys) -p:FilmSenseLicensingEnforced=$(FilmSenseLicensingEnforced)</_FsGateProps>
+      <_FsGateRun>dotnet run --project &quot;$(FilmSenseLicenseTool)&quot; $(_FsGateProps) --no-build --</_FsGateRun>
+    </PropertyGroup>
+    <MakeDir Directories="$(_FsGateHome)" Condition="'$(MSBuildIsRestoring)' != 'true'" />
+    <!-- built first (its own process, its own output), so the trust output below is only what fslicense prints -->
+    <Exec Command="dotnet build &quot;$(FilmSenseLicenseTool)&quot; $(_FsGateProps) -nologo -v q" StandardOutputImportance="low"
+          Condition="'$(MSBuildIsRestoring)' != 'true'" />
+    <Exec Command="$(_FsGateRun) trust" ConsoleToMSBuild="true" EnvironmentVariables="$(_FsGateEnv)" IgnoreExitCode="true"
+          StandardOutputImportance="normal" Condition="'$(MSBuildIsRestoring)' != 'true'">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_FsTrust" />
+      <Output TaskParameter="ExitCode" PropertyName="_FsTrustExit" />
+    </Exec>
+    <PropertyGroup Condition="'$(MSBuildIsRestoring)' != 'true'">
+      <_FsTrustOk>false</_FsTrustOk>
+      <_FsTrustOk Condition="'$(_FsTrustExit)' == '0' and $(_FsTrust.Contains('FS-LICENSE-KEYS=production')) and !$(_FsTrust.Contains('FS-LICENSE-KEYS=dev'))">true</_FsTrustOk>
+      <_FsTrustOk Condition="'$(_FsTrustOk)' == 'true' and '$(FilmSenseLicensingEnforced)' == 'true' and !($(_FsTrust.Contains('fs-2026-1: ')) and $(_FsTrust.Contains('fs-2027-1: ')))">false</_FsTrustOk>
+    </PropertyGroup>
+    <Error Condition="'$(MSBuildIsRestoring)' != 'true' and '$(_FsTrustOk)' != 'true'" Code="FSLIC003"
+           Text="FS-LICENSE-GATE: fslicense trust (exit $(_FsTrustExit)) doesn't show the production marker$(_FsEnforcedNote) for $(_FsGateWhat): $(_FsTrust)" />
+    <Exec Command="$(_FsGateRun) selfcheck" EnvironmentVariables="$(_FsGateEnv)" IgnoreExitCode="true" StandardOutputImportance="low"
+          Condition="'$(MSBuildIsRestoring)' != 'true'">
+      <Output TaskParameter="ExitCode" PropertyName="_FsSelfcheckExit" />
+    </Exec>
+    <Error Condition="'$(MSBuildIsRestoring)' != 'true' and '$(_FsSelfcheckExit)' != '0'" Code="FSLIC004"
+           Text="FS-LICENSE-GATE: fslicense selfcheck failed (exit $(_FsSelfcheckExit)) for $(_FsGateWhat); run it to see which check: $(_FsGateRun) selfcheck" />
+    <Message Importance="high" Condition="'$(MSBuildIsRestoring)' != 'true'"
+             Text="FS-LICENSE-GATE: $(_FsGateWhat) passed (FS-LICENSE-KEYS=$(FilmSenseLicenseKeys), FilmSenseLicensingEnforced=$(FilmSenseLicensingEnforced), fslicense trust and selfcheck)." />
+  </Target>
+</Project>

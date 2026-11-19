@@ -72,7 +72,7 @@ public sealed class ProductionRecord
 }
 
 /// <summary>One calibration step's reported values. <see cref="Values"/> holds every number the step
-/// reported, by name; Fit Diffs are raw (the UI shows them ×1000).</summary>
+/// reported, by name; RMSEs are raw (the UI shows them ×1000).</summary>
 public sealed class CalStage
 {
     public string Kind { get; set; } = "";
@@ -80,9 +80,9 @@ public sealed class CalStage
     public Dictionary<string, double> Values { get; set; } = new();
     /// <summary>What the instrument reported, as text (HTML removed).</summary>
     public string? Report { get; set; }
-    /// <summary>The fixed Fit Diff limit in force (raw), if the step has one.</summary>
+    /// <summary>The fixed RMSE limit in force (raw), if the step has one.</summary>
     public double? Limit { get; set; }
-    /// <summary>The Fit Diff was over <see cref="Limit"/>.</summary>
+    /// <summary>The RMSE was over <see cref="Limit"/>.</summary>
     public bool OverLimit { get; set; }
     /// <summary>A value was outside the production limits (σ check against the other systems) at the time.</summary>
     public bool Alarm { get; set; }
@@ -122,16 +122,19 @@ public static class CalStageKind
     };
 
     // ---- value names ----
-    public const string FitDiff = "Fit Diff";
-    public const string OffSampleFitDiff = "Off-Sample Fit Diff";
-    public const string PlainFitDiff = "Fit Diff (model)";
-    public const string LineshapeFitDiff = "Fit Diff (lineshape fit)";
+    public const string FitDiff = "RMSE";
+    public const string OffSampleFitDiff = "Off-Sample RMSE";
+    public const string PlainFitDiff = "RMSE (model)";
+    public const string LineshapeFitDiff = "RMSE (lineshape fit)";
 
-    /// <summary>A Fit Diff value: stored raw, shown ×1000, checked one-sided (only worse counts).</summary>
-    public static bool IsFitDiff(string name) => name.StartsWith("Fit Diff", StringComparison.Ordinal)
+    /// <summary>An RMSE value: stored raw, shown ×1000, checked one-sided (only worse counts).</summary>
+    public static bool IsFitDiff(string name) => name.StartsWith("RMSE", StringComparison.Ordinal)
+                                                 || name.EndsWith("RMSE", StringComparison.Ordinal)
+                                                 // older records' name for the same value
+                                                 || name.StartsWith("Fit Diff", StringComparison.Ordinal)
                                                  || name.EndsWith("Fit Diff", StringComparison.Ordinal);
 
-    /// <summary>The value's display scale: Fit Diffs ×1000 (the analysis Fit Diff scale).</summary>
+    /// <summary>The value's display scale: RMSEs ×1000 (the analysis RMSE scale).</summary>
     public static double Scale(string name) => IsFitDiff(name) ? 1000.0 : 1.0;
 
     /// <summary>Display text of a value.</summary>

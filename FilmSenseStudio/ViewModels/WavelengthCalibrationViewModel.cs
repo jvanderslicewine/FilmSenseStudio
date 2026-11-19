@@ -1275,7 +1275,7 @@ public sealed partial class WavelengthCalibrationViewModel : ObservableObject
                 // beat between the LED modulation/duty cycle and the spectrometer integration
                 // window — then every LED is fitted from that single combined spectrum in its
                 // own window. Neighboring LEDs' tails overlap where bands adjoin, so expect a
-                // somewhat higher Fit Diff there than the one-at-a-time sequence gives.
+                // somewhat higher RMSE there than the one-at-a-time sequence gives.
                 int frames = Math.Max(1, (int)Math.Round(ContinuousFrames));
                 StatusText = $"Continuous (all LEDs): averaging {frames} frames…";
                 double[]? sum = null;                      // dark-subtracted running sum
@@ -1852,9 +1852,9 @@ public sealed partial class WavelengthCalibrationViewModel : ObservableObject
                 var s = r.Fit.Shape;
                 // Shape params to F5 (nm / dimensionless), amplitude F2, fit-quality F6 — the fit resolves
                 // well below the old F2/F3, and the saved file is the archival record, so keep the digits.
-                // All 7 lineshape parameters + Fit Diff are recorded: the legacy 6 columns first (en br
+                // All 7 lineshape parameters + RMSE are recorded: the legacy 6 columns first (en br
                 // expL expR amp err — position-compatible with the old tool's readers), then E_L2 E_R2 S,
-                // then Fit Diff (= err × 1000, the Results-table value) so the file reads like the table.
+                // then RMSE (= err × 1000, the Results-table value) so the file reads like the table.
                 cal.Append(s.P.ToString("F5", ci)).Append('\t').Append(s.W.ToString("F5", ci)).Append('\t')
                    .Append(s.E_L.ToString("F5", ci)).Append('\t').Append(s.E_R.ToString("F5", ci)).Append('\t')
                    .Append(r.Fit.Amplitude.ToString("F2", ci)).Append('\t')

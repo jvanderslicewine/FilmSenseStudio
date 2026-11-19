@@ -349,7 +349,7 @@ public sealed partial class PlotStudioPage
         RebuildPlot();
     }
 
-    /// <summary>The selected records' range of every single-value column (time, temperatures, alignment, Fit Diff).</summary>
+    /// <summary>The selected records' range of every single-value column (time, temperatures, alignment, RMSE).</summary>
     private void RefreshCalibrationSelectionText()
     {
         CalClearButton.Visibility = _calSelection.Count > 0 ? Visibility.Visible : Visibility.Collapsed;

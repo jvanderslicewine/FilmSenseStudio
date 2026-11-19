@@ -47,8 +47,9 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- Toolbar -->
+        <!-- Toolbar (the dashboard keeps the panel at least as wide as this row: AnalysisPanel.RequiredWidth) -->
         <StackPanel
+            x:Name="AnalysisToolbar"
             Grid.Row="0"
             Orientation="Horizontal"
             Spacing="2">
@@ -456,7 +457,7 @@
                         Grid.Column="1"
                         VerticalAlignment="Center"
                         ContextRequested="Thickness_ContextRequested"
-                        FontFamily="Consolas"
+                        FontFamily="{StaticResource FsMonoFontFamily}"
                         FontSize="12"
                         FontWeight="{x:Bind local:LayerLook.Weight(_vm.RoughnessRow.ThicknessFit), Mode=OneWay}"
                         Foreground="{x:Bind local:LayerLook.Value(_vm.RoughnessRow.ThicknessFit), Mode=OneWay}"
@@ -599,7 +600,7 @@
                                 Grid.Column="1"
                                 VerticalAlignment="Center"
                                 ContextRequested="Thickness_ContextRequested"
-                                FontFamily="Consolas"
+                                FontFamily="{StaticResource FsMonoFontFamily}"
                                 FontSize="12"
                                 FontWeight="{x:Bind local:LayerLook.Weight(ThicknessFit), Mode=OneWay}"
                                 Foreground="{x:Bind local:LayerLook.Value(ThicknessFit), Mode=OneWay}"
@@ -726,7 +727,7 @@
                                 Padding="6,1"
                                 VerticalAlignment="Center"
                                 Click="MsaAuto_Click"
-                                ToolTipService.ToolTip="Auto MSA: thickness per sample, then each parameter that lowers the Fit Diff by 10 % when per sample (at least one stays shared)">
+                                ToolTipService.ToolTip="Auto MSA: thickness per sample, then each parameter that lowers the RMSE by 10 % when per sample (at least one stays shared)">
                                 <StackPanel Orientation="Horizontal" Spacing="4">
                                     <FontIcon FontSize="10" Glyph="&#xE945;" />
                                     <TextBlock FontSize="11" Text="Auto" />
@@ -1070,7 +1071,7 @@
                                         IsChecked="{x:Bind Included, Mode=TwoWay}" />
                                     <TextBlock
                                         VerticalAlignment="Center"
-                                        FontFamily="Consolas"
+                                        FontFamily="{StaticResource FsMonoFontFamily}"
                                         FontSize="11"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                         Text="{x:Bind FitDiffText, Mode=OneWay}" />
@@ -1210,9 +1211,9 @@
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock FontSize="12" Text="{x:Bind Led}" />
-                                        <TextBlock Grid.Column="1" HorizontalAlignment="Right" FontFamily="Consolas" FontSize="12" Text="{x:Bind Fs1}" />
-                                        <TextBlock Grid.Column="2" HorizontalAlignment="Right" FontFamily="Consolas" FontSize="12" Text="{x:Bind Studio}" />
-                                        <TextBlock Grid.Column="3" HorizontalAlignment="Right" FontFamily="Consolas" FontSize="12" Text="{x:Bind Difference}" />
+                                        <TextBlock Grid.Column="1" HorizontalAlignment="Right" FontFamily="{StaticResource FsMonoFontFamily}" FontSize="12" Text="{x:Bind Fs1}" />
+                                        <TextBlock Grid.Column="2" HorizontalAlignment="Right" FontFamily="{StaticResource FsMonoFontFamily}" FontSize="12" Text="{x:Bind Studio}" />
+                                        <TextBlock Grid.Column="3" HorizontalAlignment="Right" FontFamily="{StaticResource FsMonoFontFamily}" FontSize="12" Text="{x:Bind Difference}" />
                                     </Grid>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>

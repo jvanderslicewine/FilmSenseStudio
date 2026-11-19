@@ -735,9 +735,9 @@
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
                                     <TextBlock Style="{StaticResource FieldLabelStyle}" Text="Signal" />
-                                    <TextBlock Grid.Column="1" FontFamily="Consolas" Text="{Binding SignalValueText}" />
+                                    <TextBlock Grid.Column="1" FontFamily="{StaticResource FsMonoFontFamily}" Text="{Binding SignalValueText}" />
                                     <TextBlock Grid.Column="2" Style="{StaticResource FieldLabelStyle}" Text="Align X" />
-                                    <TextBlock Grid.Column="3" FontFamily="Consolas" Text="{Binding AlignXValueText}" />
+                                    <TextBlock Grid.Column="3" FontFamily="{StaticResource FsMonoFontFamily}" Text="{Binding AlignXValueText}" />
                                     <TextBlock
                                         Grid.Row="1"
                                         Style="{StaticResource FieldLabelStyle}"
@@ -746,7 +746,7 @@
                                     <TextBlock
                                         Grid.Row="1"
                                         Grid.Column="1"
-                                        FontFamily="Consolas"
+                                        FontFamily="{StaticResource FsMonoFontFamily}"
                                         Text="{Binding AngleValueText}"
                                         Visibility="{Binding HasAngleDetector, Converter={StaticResource BoolToVisibilityConverter}}" />
                                     <TextBlock
@@ -757,7 +757,7 @@
                                     <TextBlock
                                         Grid.Row="1"
                                         Grid.Column="3"
-                                        FontFamily="Consolas"
+                                        FontFamily="{StaticResource FsMonoFontFamily}"
                                         Text="{Binding AlignYValueText}" />
                                 </Grid>
                                 <Rectangle Height="1" Fill="{ThemeResource ControlStrokeColorDefaultBrush}" />

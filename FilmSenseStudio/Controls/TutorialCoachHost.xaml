@@ -637,7 +637,7 @@
                                 <TextBlock
                                     Grid.Column="2"
                                     VerticalAlignment="Center"
-                                    FontFamily="Consolas"
+                                    FontFamily="{StaticResource FsMonoFontFamily}"
                                     FontSize="14"
                                     FontWeight="SemiBold"
                                     Foreground="{ThemeResource TextFillColorPrimaryBrush}"

@@ -415,14 +415,15 @@
                 </StackPanel>
             </tkcontrols:SettingsCard>
 
-            <!-- FACTORY SETUP -->
+            <!-- FACTORY SETUP (Windows only: hidden by the macOS build) -->
             <TextBlock
+                x:Name="FactorySetupHeader"
                 Margin="2,16,0,4"
                 FontSize="13"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 Text="Factory Setup" />
 
-            <tkcontrols:SettingsCard Description="Show the Factory Setup screen (production tools such as wavelength calibration) in the navigation menu. Enabling requires the factory password." Header="Factory Setup mode">
+            <tkcontrols:SettingsCard x:Name="FactorySetupModeCard" Description="Show the Factory Setup screen (production tools such as wavelength calibration) in the navigation menu. Enabling requires the factory password." Header="Factory Setup mode">
                 <tkcontrols:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE99A;" />
                 </tkcontrols:SettingsCard.HeaderIcon>
@@ -433,6 +434,7 @@
             </tkcontrols:SettingsCard>
 
             <tkcontrols:SettingsCard
+                x:Name="FactorySetupStartupCard"
                 Description="Open the Factory Setup screen when the software starts."
                 Header="Open Factory Setup on startup"
                 IsEnabled="{Binding FactorySetupModeEnabled}">
@@ -470,7 +472,7 @@
                 </StackPanel>
             </tkcontrols:SettingsCard>
 
-            <tkcontrols:SettingsCard Description="How the LED spectral lineshape is integrated in the model. Auto (default) is FS-1's adaptive LED convolution, so Fit Diff, results and error bars match FS-1. The others are FS Studio's original sampling; Average and Sparse make fits roughly 2x / 4x faster (most noticeable in map fits)." Header="LED correction accuracy">
+            <tkcontrols:SettingsCard Description="How the LED spectral lineshape is integrated in the model. Auto (default) is FS-1's adaptive LED convolution, so RMSE, results and error bars match FS-1. The others are FS Studio's original sampling; Average and Sparse make fits roughly 2x / 4x faster (most noticeable in map fits)." Header="LED correction accuracy">
                 <tkcontrols:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE9D9;" />
                 </tkcontrols:SettingsCard.HeaderIcon>
@@ -498,6 +500,22 @@
                     <FontIcon Glyph="&#xE8E5;" />
                 </tkcontrols:SettingsCard.HeaderIcon>
                 <ToggleSwitch IsOn="{Binding OfferFormatUpgrade, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
+            <!-- LICENSING: the License page lives in the nav pane's footer; this card opens it too (licensing spec §8.12, D9).
+                 Hidden in a build that trusts no license key (every release before launch step L1). -->
+            <TextBlock
+                x:Name="LicensingHeader"
+                Margin="2,16,0,4"
+                FontSize="13"
+                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                Text="Licensing" />
+
+            <tkcontrols:SettingsCard x:Name="LicenseCard" Header="License">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE8D7;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <Button Click="OpenLicensePage_Click" Content="Open License page" />
             </tkcontrols:SettingsCard>
 
             <!-- DIAGNOSTICS -->

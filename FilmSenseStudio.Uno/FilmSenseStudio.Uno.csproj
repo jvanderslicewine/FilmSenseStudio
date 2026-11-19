@@ -1,0 +1,87 @@
+<Project Sdk="Uno.Sdk/6.7.49">
+  <!--
+    FS Studio on macOS (Uno Platform, Skia desktop). It compiles the SAME pages, controls and code as the Windows app
+    (..\FilmSenseStudio) — nothing is copied — so both look and behave the same. Windows-only pieces are guarded with
+    #if !HAS_UNO in the shared code and replaced here under Platforms\Desktop.
+
+    The Windows app stays the WinUI 3 project for now; the two merge into one Uno project once the Mac build is complete.
+    Build/run on the Mac:  dotnet run -f net10.0-desktop
+    Publish for the Mac:   dotnet publish -f net10.0-desktop -r osx-arm64 -c Release
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <UnoSingleProject>true</UnoSingleProject>
+    <AssemblyName>FilmSenseStudio</AssemblyName>
+    <RootNamespace>FilmSenseStudio</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+
+    <ApplicationTitle>FS Studio</ApplicationTitle>
+    <ApplicationId>com.filmsense.studio</ApplicationId>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationPublisher>Film Sense</ApplicationPublisher>
+    <Description>FS Studio: ellipsometry analysis for Film Sense instruments.</Description>
+
+    <UnoFeatures>Skia;</UnoFeatures>
+    <!-- same compile settings as the Windows app -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_BREAK_ON_UNHANDLED_EXCEPTION</DefineConstants>
+    <NoWarn>$(NoWarn);MVVMTK0045;NU1507;NETSDK1201;PRI257;Uno0001</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\FilmSense.Core\FilmSense.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.2.251219" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.Sizers" Version="8.2.251219" />
+    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+  </ItemGroup>
+
+  <!-- the Windows app's sources, shared -->
+  <PropertyGroup>
+    <WinApp>..\FilmSenseStudio\</WinApp>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(WinApp)**\*.cs" Exclude="$(WinApp)bin\**;$(WinApp)obj\**;$(WinApp)_t\**;$(WinApp)_verify\**;@(WindowsOnlyCompile)"
+             Link="%(RecursiveDir)%(Filename)%(Extension)" />
+    <ApplicationDefinition Include="$(WinApp)App.xaml" Link="App.xaml" />
+    <Page Include="$(WinApp)**\*.xaml" Exclude="$(WinApp)App.xaml;$(WinApp)bin\**;$(WinApp)obj\**"
+          Link="%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="$(WinApp)Assets\**\*.*" Exclude="$(WinApp)Assets\TutorialAudio\**" Link="Assets\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(WinApp)Examples\**\*.*" Link="Examples\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\layers\**\*.*" Link="layers\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!--
+    The build switch FilmSenseLicensingEnforced (licensing spec §8.12), the same as the Windows app's: false in Debug and in
+    every release before launch step L7. At L7 the Release value becomes true:
+      <FilmSenseLicensingEnforced Condition="'$(FilmSenseLicensingEnforced)' == '' and '$(Configuration)' == 'Release'">true</FilmSenseLicensingEnforced>
+    The code sees it only as the compile-time constant FS_LICENSING_ENFORCED (..\Directory.Build.targets). A test build
+    turns it on with -p:FilmSenseLicensingEnforced=true.
+  -->
+  <PropertyGroup>
+    <FilmSenseLicensingEnforced Condition="'$(FilmSenseLicensingEnforced)' == ''">false</FilmSenseLicensingEnforced>
+  </PropertyGroup>
+
+  <!--
+    Release gate for the Mac release, which is a Release publish of this project (licensing spec §8.2, build step 6;
+    there is no Mac package script): "dotnet publish -c Release" stops before anything is restored or compiled when the
+    build trusts the development key, or when FilmSenseLicensingEnforced is true and it isn't the production marker
+    trusting fs-2026-1 and fs-2027-1; once those pass, fslicense trust and fslicense selfcheck run. A publish run as a
+    target (msbuild -t:Publish) carries no marker at evaluation, so it is gated before anything is published. The rules
+    are FilmSenseLicenseReleaseGate in ..\Directory.Build.targets.
+  -->
+  <PropertyGroup>
+    <FilmSenseLicenseGateWhat>a Release publish of FS Studio for the Mac (dotnet publish -c Release)</FilmSenseLicenseGateWhat>
+  </PropertyGroup>
+  <Target Name="FilmSenseMacReleaseLicenseGate" BeforeTargets="Restore;PrepareForBuild"
+          Condition="'$(Configuration)' == 'Release' and '$(_IsPublishing)' == 'true'" DependsOnTargets="FilmSenseLicenseReleaseGate" />
+  <Target Name="FilmSenseMacReleaseLicenseGateOnPublish" BeforeTargets="PrepareForPublish"
+          Condition="'$(Configuration)' == 'Release' and '$(_IsPublishing)' != 'true'" DependsOnTargets="FilmSenseLicenseReleaseGate" />
+</Project>

@@ -10,7 +10,7 @@ namespace FilmSenseStudio.Calibration;
 /// Settings of the factory Wavelength Calibration procedure: the wavelength-cal model file, the pads' starting
 /// thicknesses, and which LED lineshape values the wavelength-cal fit varies (per instrument type). Production
 /// policy, so an edit applies for this session only; <see cref="Save"/> makes it the default that every restart
-/// returns to. (The Fit Diff limits and σ tolerances are the Production History's alarm settings.)
+/// returns to. (The RMSE limits and σ tolerances are the Production History's alarm settings.)
 /// </summary>
 public static class WvlCalProcedureSettings
 {

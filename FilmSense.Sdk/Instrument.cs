@@ -1,0 +1,339 @@
+using System.Runtime.CompilerServices;
+using System.Text;
+using FilmSense.Sdk.Licensing;
+using FilmSenseStudio.Analysis;
+using FilmSenseStudio.Calibration;
+using FilmSenseStudio.Services;
+
+namespace FilmSense.Sdk;
+
+/// <summary>An instrument operation failed (the message says why, in plain language).</summary>
+public sealed class InstrumentException(string message) : Exception(message);
+
+/// <summary>What the connected instrument is and can do.</summary>
+/// <param name="Model">"FS-8" or "FS-4".</param>
+/// <param name="CanAlign">Live alignment readings (firmware 9.x and later).</param>
+/// <param name="CanCalibrate">System Calibration from software (polarizer motor, firmware 9.x and later).</param>
+/// <param name="IsSimulated">The software instrument (<see cref="Instrument.ConnectSimulatedAsync"/>).</param>
+public sealed record InstrumentInfo(string Model, string SerialNumber, string Firmware, int Leds, double NominalAngle,
+    bool CanAlign, bool CanCalibrate, bool IsSimulated);
+
+/// <summary>A live alignment reading: the spot's offsets (X, Y) and the signal. Aligned = X and Y both within ±0.02 and
+/// a usable signal, as FS Studio requires before calibrating or measuring.</summary>
+public sealed record AlignmentReading(double X, double Y, double Intensity)
+{
+    public const double Tolerance = 0.02;
+    public bool XWithin => Math.Abs(X) <= Tolerance;
+    public bool YWithin => Math.Abs(Y) <= Tolerance;
+    public bool SignalOk => Intensity >= 1;
+    public bool IsAligned => XWithin && YWithin && SignalOk;
+
+    /// <summary>What to do next, in a sentence.</summary>
+    public string Advice => !SignalOk ? "No signal: check that a sample is on the stage and the beam reaches it."
+        : IsAligned ? "Aligned."
+        : $"Adjust the sample stage until X and Y are both within ±{Tolerance:0.00} (X {X:+0.000;-0.000}, Y {Y:+0.000;-0.000}).";
+}
+
+/// <summary>How far a calibration is (0–1) and what it is doing.</summary>
+public sealed record CalibrationProgress(double Fraction, string Text);
+
+/// <summary>The outcome of <see cref="Instrument.CalibrateAsync"/>. RMSE values are on the usual ×1000 scale.</summary>
+public sealed record CalibrationResult(bool Succeeded, bool Cancelled, string Message)
+{
+    /// <summary>The calibration fit's RMSE (×1000), when reported.</summary>
+    public double? Rmse { get; init; }
+    /// <summary>The off-sample calibration's RMSE (×1000), when reported.</summary>
+    public double? OffSampleRmse { get; init; }
+    /// <summary>The instrument's own report, as text.</summary>
+    public string Report { get; init; } = "";
+    /// <summary>The calibration values the instrument reported (source and detector rotation, angle, …).</summary>
+    public IReadOnlyDictionary<string, double> Values { get; init; } = new Dictionary<string, double>();
+}
+
+/// <summary>
+/// The parts of a calibration that need the person at the instrument. Implement it in your user interface (a dialog
+/// with OK / Cancel, an alignment display, a progress bar); the SDK calls it in order. Calls come on the thread that
+/// started the calibration (the UI thread when you start it there).
+/// </summary>
+public interface ICalibrationGuide
+{
+    /// <summary>Asks the user to do something (for example load the calibration wafer); true to go on, false to cancel.</summary>
+    Task<bool> ConfirmAsync(string title, string message, CancellationToken cancellationToken);
+
+    /// <summary>A live alignment reading while the user adjusts the stage (several a second). The calibration goes on
+    /// by itself once the sample has been aligned for a moment.</summary>
+    void ShowAlignment(AlignmentReading reading);
+
+    /// <summary>Calibration progress (don't touch the instrument or the wafer until it finishes).</summary>
+    void ShowProgress(CalibrationProgress progress);
+}
+
+/// <summary>
+/// A Film Sense instrument (FS-8, FS-4) on the network: measure, align, calibrate. One operation runs at a time.
+/// <code>
+/// await using var fs = await Instrument.ConnectAsync("169.254.1.1");
+/// var data = await fs.MeasureAsync();
+/// var fit  = Fitting.Fit(model, data);
+/// </code>
+/// Develop without hardware with <see cref="ConnectSimulatedAsync"/>: FS Studio's software instrument.
+/// </summary>
+public sealed class Instrument : IAsyncDisposable
+{
+    private readonly IFsApiService _fs;
+    private readonly SimulatedFsApiService? _sim;
+    private readonly FilmModel? _simSample;
+    private readonly SemaphoreSlim _busy = new(1, 1);
+    private readonly Random _noise = new();
+    private bool _connected = true;
+
+    private Instrument(IFsApiService fs, SimulatedFsApiService? sim, FilmModel? simSample)
+    {
+        _fs = fs;
+        _sim = sim;
+        _simSample = simSample;
+        Info = new InstrumentInfo("", "", "", 0, 65, false, false, sim != null);
+        _fs.ConnectionStateChanged += (_, state) =>
+        {
+            if (_connected && state != FsConnectionState.Connected)
+            {
+                _connected = false;
+                Disconnected?.Invoke(this, EventArgs.Empty);
+            }
+        };
+    }
+
+    /// <summary>Connects to the instrument at <paramref name="host"/> (its address on the network; a directly
+    /// connected instrument is usually 169.254.1.1).</summary>
+    public static async Task<Instrument> ConnectAsync(string host, int port = 4000, CancellationToken cancellationToken = default)
+    {
+        Guard.Enter();
+        var fs = new RealFsApiService();
+        if (!await fs.ConnectAsync(host, port, cancellationToken))
+            throw new InstrumentException($"Could not connect to the instrument at {host}{(fs.LastConnectError is { Length: > 0 } e ? ": " + e : ".")}");
+        var instrument = new Instrument(fs, null, null);
+        await instrument.ReadInfoAsync(cancellationToken);
+        return instrument;
+    }
+
+    /// <summary>
+    /// A software instrument (FS Studio's simulator), for developing without hardware: an FS-8 whose alignment settles
+    /// as if the stage were being adjusted, a System Calibration of about half a minute, and measurements of
+    /// <paramref name="sample"/> (with instrument-like noise), or of a film on silicon when none is given.
+    /// </summary>
+    public static async Task<Instrument> ConnectSimulatedAsync(FilmModel? sample = null, CancellationToken cancellationToken = default)
+    {
+        Guard.Enter();
+        var sim = new SimulatedFsApiService();
+        await sim.ConnectAsync("simulated", 4000, cancellationToken);
+        // without a sample, a 100 nm Cauchy film on silicon (the simulator's own canned file has other LEDs than an FS-8)
+        var instrument = new Instrument(sim, sim, sample ?? FilmModel.Prebuilt("Cauchy on Si"));
+        await instrument.ReadInfoAsync(cancellationToken);
+        return instrument;
+    }
+
+    /// <summary>What the instrument is and can do.</summary>
+    public InstrumentInfo Info { get; private set; }
+
+    public bool IsConnected => _connected && _fs.ConnectionState == FsConnectionState.Connected;
+
+    /// <summary>Raised when the connection is lost.</summary>
+    public event EventHandler? Disconnected;
+
+    public async Task DisconnectAsync()
+    {
+        _connected = false;
+        await _fs.DisconnectAsync();
+    }
+
+    public async ValueTask DisposeAsync() => await DisconnectAsync();
+
+    private async Task ReadInfoAsync(CancellationToken ct)
+    {
+        var version = await _fs.GetVersionAsync(ct);
+        double aoi = await _fs.GetNominalAoiAsync(ct) ?? 65;
+        var leds = await _fs.GetLedLineshapesAsync(ct);
+        var api = _fs.Api2Info;
+        int n = api is { LedCount: > 0 } ? api.LedCount : leds?.Length ?? 8;
+        Info = new InstrumentInfo(
+            n == 4 ? "FS-4" : "FS-8",
+            api?.Serial is { Length: > 0 } s ? s : version?.SerialNumber ?? "",
+            api?.Firmware is { Length: > 0 } f ? f : version?.SoftwareVersion ?? "",
+            n, aoi,
+            api is { } a && a.Supports(140) && a.Supports(141) && a.Supports(142),
+            SystemCalRunner.IsAvailable(_fs),
+            _sim != null);
+    }
+
+    // ---- measuring ---------------------------------------------------------------------------------------------------
+
+    /// <summary>Measures the sample on the stage and returns the data (as a Film Sense data file holds it).</summary>
+    /// <param name="acquisitionSeconds">Acquisition time; 0 keeps the instrument's setting.</param>
+    public async Task<Measurement> MeasureAsync(double acquisitionSeconds = 0, CancellationToken cancellationToken = default)
+    {
+        Guard.Enter();
+        await _busy.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            if (acquisitionSeconds > 0) await _fs.SetAcquisitionTimeAsync((float)acquisitionSeconds, cancellationToken);
+            if (_sim != null && _simSample != null) _sim.SetNextSingle(SimulatedFile());
+            if (!await _fs.SingleMeasurementAsync(cancellationToken))
+                throw new InstrumentException(IsConnected ? "The instrument did not complete the measurement." : "The connection to the instrument was lost.");
+            var bytes = await _fs.SaveSingleMeasurementExternalAsync(cancellationToken);
+            if (bytes is not { Length: > 0 }) throw new InstrumentException("The instrument did not return the measured data.");
+            var data = FsDataParser.OpenText(Encoding.UTF8.GetString(bytes));
+            return Measurement.FromData(data, null);
+        }
+        finally
+        {
+            _busy.Release();
+        }
+    }
+
+    /// <summary>The simulated instrument's next data file: the sample model at its LEDs and angle, with noise ~0.001.</summary>
+    private string SimulatedFile()
+    {
+        var m = Measurement.Simulate(_simSample!, Info.Model, Info.NominalAngle);
+        foreach (var list in new[] { m.Data.N, m.Data.C, m.Data.S })
+            foreach (var arr in list)
+                for (int i = 0; i < arr.Length; i++) arr[i] += 0.001 * Gauss();
+        return DataWriter.ToFilmSenseData(m.Data);
+    }
+
+    private double Gauss() => Math.Sqrt(-2 * Math.Log(1 - _noise.NextDouble())) * Math.Cos(2 * Math.PI * _noise.NextDouble());
+
+    // ---- alignment ---------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Live alignment readings (several a second) until you stop enumerating or cancel; the instrument measures
+    /// continuously meanwhile. Show them while the user adjusts the stage.
+    /// </summary>
+    public async IAsyncEnumerable<AlignmentReading> WatchAlignmentAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        Guard.Enter();
+        if (!Info.CanAlign) throw new NotSupportedException("Live alignment needs instrument firmware 9.x or later.");
+        await _busy.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            var status = await _fs.StartAlignAsync(CancellationToken.None);
+            if (status != FsApiStatus.Ok)
+                throw new InstrumentException(status == FsApiStatus.Busy ? "The instrument is busy (measuring or calibrating)." : $"Live alignment didn't start ({status}).");
+            try
+            {
+                uint lastSequence = 0;
+                while (!cancellationToken.IsCancellationRequested && IsConnected)
+                {
+                    await Task.Delay(120, CancellationToken.None);
+                    var a = await _fs.GetAlignAsync(CancellationToken.None);
+                    if (a is not { Aligning: true } || a.Sequence == 0 || a.Sequence == lastSequence) continue;
+                    lastSequence = a.Sequence;
+                    yield return new AlignmentReading(a.AlignX, a.AlignY, a.Intensity);
+                }
+            }
+            finally
+            {
+                await _fs.StopAlignAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            _busy.Release();
+        }
+    }
+
+    /// <summary>
+    /// Runs live alignment until the sample is aligned and steady (X and Y within ±0.02 with a usable signal, for
+    /// <paramref name="steadySeconds"/>), reporting each reading; returns the last one. Cancel to give up.
+    /// </summary>
+    public async Task<AlignmentReading> AlignAsync(Action<AlignmentReading>? onReading = null, double steadySeconds = 1.5,
+        CancellationToken cancellationToken = default)
+    {
+        DateTime? alignedSince = null;
+        await foreach (var r in WatchAlignmentAsync(cancellationToken))
+        {
+            onReading?.Invoke(r);
+            if (!r.IsAligned) { alignedSince = null; continue; }
+            alignedSince ??= DateTime.UtcNow;
+            if ((DateTime.UtcNow - alignedSince.Value).TotalSeconds >= steadySeconds) return r;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        throw new InstrumentException("Alignment stopped: the connection to the instrument was lost.");
+    }
+
+    // ---- calibration -------------------------------------------------------------------------------------------------
+
+    /// <summary>Title and message of the calibration's first step (FS Studio's wording).</summary>
+    public const string LoadWaferTitle = "Load the calibration wafer";
+    public const string LoadWaferMessage =
+        "Load the clean calibration wafer (native oxide on silicon, the reference wafer supplied with the instrument) on the " +
+        "sample stage. A dirty, scratched or wrong wafer gives a bad calibration and degrades the accuracy of every " +
+        "measurement made afterwards.";
+
+    /// <summary>
+    /// System Calibration as one action, as FS Studio runs it: asks the user to load the calibration wafer, guides the
+    /// alignment (live readings; it goes on once the wafer is aligned), then calibrates on the instrument with progress
+    /// (about a minute). Cancel at any point; a running calibration is stopped on the instrument.
+    /// </summary>
+    public async Task<CalibrationResult> CalibrateAsync(ICalibrationGuide guide, CancellationToken cancellationToken = default)
+    {
+        Guard.Enter();
+        EnsureConnected();
+        if (!Info.CanCalibrate)
+            throw new NotSupportedException("System Calibration from software needs an instrument with the polarizer motor and firmware 9.x or later.");
+
+        if (!await guide.ConfirmAsync(LoadWaferTitle, LoadWaferMessage, cancellationToken))
+            return new CalibrationResult(false, true, "Calibration cancelled.");
+        try
+        {
+            await AlignAsync(guide.ShowAlignment, cancellationToken: cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return new CalibrationResult(false, true, "Calibration cancelled during alignment.");
+        }
+
+        await _busy.WaitAsync(cancellationToken);
+        try
+        {
+            var outcome = await SystemCalRunner.RunAsync(_fs,
+                new Callback<SystemCalProgress>(p => guide.ShowProgress(new CalibrationProgress(p.Maximum > 0 ? Math.Clamp(p.Value / p.Maximum, 0, 1) : 0, p.Text))),
+                cancellationToken);
+            var values = new Dictionary<string, double>();
+            if (outcome.Values is { } c)
+            {
+                values["Source rotation"] = c.SrcRot; values["Detector rotation"] = c.DetRot; values["Angle"] = c.Angle;
+                values["Average intensity"] = c.AveInt; values["AlignX"] = c.AlignX; values["AlignY"] = c.AlignY;
+                values["Polarizer offset"] = c.PolOffset;
+            }
+            string message = outcome.StartFailure ?? outcome.State switch
+            {
+                FsSystemCalState.Succeeded => "Calibration succeeded.",
+                FsSystemCalState.Cancelled => "Calibration cancelled.",
+                _ => "Calibration failed.",
+            };
+            return new CalibrationResult(outcome.Succeeded, outcome.State == FsSystemCalState.Cancelled, message)
+            {
+                Rmse = outcome.SystemFitDiff * 1000,
+                OffSampleRmse = outcome.OffSampleFitDiff * 1000,
+                Report = outcome.Report,
+                Values = values,
+            };
+        }
+        finally
+        {
+            _busy.Release();
+        }
+    }
+
+    private void EnsureConnected()
+    {
+        if (!IsConnected) throw new InstrumentException("The instrument is not connected.");
+    }
+
+    /// <summary>Reports straight to a callback (on the thread that reports), unlike Progress&lt;T&gt;.</summary>
+    private sealed class Callback<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
+}

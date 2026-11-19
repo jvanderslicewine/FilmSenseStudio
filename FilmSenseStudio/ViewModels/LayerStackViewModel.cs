@@ -123,7 +123,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
             foreach (var r in AllRows) r.RefreshThicknessVisibility();
         });
         _session.FitCompleted += (_, outcome) => RunOnUi(() =>
-            FitStatus = outcome.Succeeded ? $"Fit complete. Fit Diff = {Services.UnitConverter.Format(outcome.Mse)}" : "Fit failed.");
+            FitStatus = outcome.Succeeded ? $"Fit complete. RMSE = {Services.UnitConverter.Format(outcome.Mse)}" : "Fit failed.");
         _session.SharedParametersFixed += (_, n) => RunOnUi(() =>
         {
             OnPropertyChangedAll();   // model-level Fit toggles (angle offset, non-uniformity, ...)
@@ -1367,8 +1367,8 @@ public sealed partial class LayerStackViewModel : ObservableObject
             var progress = new Action<string>(msg => RunOnUi(() => FitStatus = msg));
             await _session.RunBSplineExtractionAsync(idx, spacingEv, progress, _extractCts.Token);
             FitStatus = _extractCts.IsCancellationRequested
-                ? $"B-spline extraction cancelled. Fit Diff = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}."
-                : $"B-spline extraction complete. Fit Diff = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}.";
+                ? $"B-spline extraction cancelled. RMSE = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}."
+                : $"B-spline extraction complete. RMSE = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}.";
         }
         catch (Exception ex)
         {
@@ -1400,8 +1400,8 @@ public sealed partial class LayerStackViewModel : ObservableObject
             var progress = new Action<string>(msg => RunOnUi(() => FitStatus = msg));
             await _session.RunMultiStepExtractionAsync(idx, spacingEv, smoothNk, progress, _extractCts.Token);
             FitStatus = _extractCts.IsCancellationRequested
-                ? $"Multi-step extraction cancelled. Fit Diff = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}."
-                : $"Multi-step extraction complete. Fit Diff = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}.";
+                ? $"Multi-step extraction cancelled. RMSE = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}."
+                : $"Multi-step extraction complete. RMSE = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}.";
         }
         catch (Exception ex)
         {
@@ -1431,7 +1431,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
         {
             var progress = new Action<string>(msg => RunOnUi(() => FitStatus = msg));
             await _session.RefineByMisfitAsync(idx, spacingEv, maxAdd: 8, progress, _extractCts.Token);
-            FitStatus = $"Misfit refine complete. Fit Diff = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}.";
+            FitStatus = $"Misfit refine complete. RMSE = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}.";
         }
         catch (Exception ex)
         {
@@ -1458,7 +1458,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
         try
         {
             await _session.ConvertLayerToBSplineAsync(idx, nodeSpacingEv);
-            FitStatus = $"Converted to B-spline. Fit Diff = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}.";
+            FitStatus = $"Converted to B-spline. RMSE = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}.";
         }
         catch (Exception ex)
         {
@@ -1491,8 +1491,8 @@ public sealed partial class LayerStackViewModel : ObservableObject
             await _session.ExtractOpticalConstantsAsync(idx, method, spacingEv, progress, _extractCts.Token);
             string ledState = _session.LedCorrectionStatus;
             FitStatus = _extractCts.IsCancellationRequested
-                ? $"Extraction cancelled. Fit Diff = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}. {ledState}"
-                : $"Extraction complete. Fit Diff = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}. {ledState}";
+                ? $"Extraction cancelled. RMSE = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}. {ledState}"
+                : $"Extraction complete. RMSE = {Services.UnitConverter.Format(_session.ComputeCurrentMse())}. {ledState}";
         }
         catch (Exception ex)
         {

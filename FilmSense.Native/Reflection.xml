@@ -1,0 +1,41 @@
+<!--
+  What stays visible to reflection in filmsense.dll: only the classes that model, data and settings files are read
+  into and written from (Newtonsoft.Json finds their properties by reflection). Everything else (the solver, the
+  forward model, the AI pipeline) is compiled to machine code WITHOUT its names. A file type that fails to load in the
+  native library means its classes are missing here.
+-->
+<linker>
+  <assembly fullname="Newtonsoft.Json" preserve="all" />
+  <assembly fullname="FilmSense.Core">
+    <!-- models, materials, oscillators, tabulated data, the system model -->
+    <namespace fullname="FilmSenseStudio.Model" />
+    <namespace fullname="FilmSenseStudio.Model.Oscillators" />
+    <namespace fullname="FilmSenseStudio.Model.Context" />
+    <namespace fullname="FilmSenseStudio.Data" />
+    <namespace fullname="FilmSenseStudio.SystemModel" />
+    <namespace fullname="FilmSenseStudio.Analysis.Mapping" />
+    <!-- projects -->
+    <type fullname="FilmSenseStudio.Analysis.ProjectData" />
+    <type fullname="FilmSenseStudio.Analysis.ProjectSample" />
+    <type fullname="FilmSenseStudio.Analysis.ProjectParam" />
+    <type fullname="FilmSenseStudio.Analysis.SystemModelProject" />
+    <type fullname="FilmSenseStudio.Analysis.SystemSetup" />
+    <type fullname="FilmSenseStudio.Analysis.SystemChipSetup" />
+    <type fullname="FilmSenseStudio.Analysis.MsaParam" />
+    <type fullname="FilmSenseStudio.Analysis.MsaRecord" />
+    <type fullname="FilmSenseStudio.Analysis.MsaProvenance" />
+    <!-- the AI's recipe file -->
+    <type fullname="FilmSenseStudio.Analysis.TrainingRecipe" />
+    <type fullname="FilmSenseStudio.Analysis.RecipeRange" />
+    <type fullname="FilmSenseStudio.Analysis.RecipeThickness" />
+    <type fullname="FilmSenseStudio.Analysis.RecipeFilter" />
+    <type fullname="FilmSenseStudio.Analysis.RecipeClass" />
+    <type fullname="FilmSenseStudio.Analysis.RecipeStackLayer" />
+    <type fullname="FilmSenseStudio.Analysis.RecipeStack" />
+    <type fullname="FilmSenseStudio.Analysis.RecipeBatch" />
+    <type fullname="FilmSenseStudio.Analysis.RecipeBatchJob" />
+    <!-- settings -->
+    <type fullname="FilmSenseStudio.Services.AiGlassDefault/Stored" />
+    <type fullname="FilmSenseStudio.Services.MeasurementLogEntry" />
+  </assembly>
+</linker>

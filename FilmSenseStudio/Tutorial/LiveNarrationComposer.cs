@@ -27,7 +27,7 @@ public sealed record LiveNarrationContext(
     string CutOffLine = null,
     /// <summary>Background/teaching step: the concept must be delivered before the action.</summary>
     bool ConceptualStep = false,
-    /// <summary>Compact live app state (current Fit Diff, parameter values, peak misalignment)
+    /// <summary>Compact live app state (current RMSE, parameter values, peak misalignment)
     /// so the line can reference the user's actual situation.</summary>
     string LiveState = null,
     /// <summary>Mid-step check-in: the user has been working a while — one concrete situational
@@ -78,7 +78,7 @@ public sealed class LiveNarrationComposer
         "the user is fast, one compressed sentence. Vary your phrasing; never reuse the openings " +
         "of your recent lines. Output ONLY the spoken line.\n" +
         "Terminology guard (for accuracy only - never content to add on your own): psi is the " +
-        "amplitude ratio and delta the phase difference of the reflected polarizations; Fit Diff " +
+        "amplitude ratio and delta the phase difference of the reflected polarizations; RMSE " +
         "is the residual between measured and modeled spectra, lower is better.";
 
     /// <summary>Remembers a line that was actually spoken (for phrasing variety).</summary>

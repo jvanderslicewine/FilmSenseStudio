@@ -52,7 +52,11 @@ public sealed class OscEditorRow : ObservableObject
 /// </summary>
 public sealed partial class OscillatorEditorViewModel : ObservableObject
 {
-    private static readonly JsonSerializerSettings JsonSettings = new() { TypeNameHandling = TypeNameHandling.All };
+    private static readonly JsonSerializerSettings JsonSettings = new()
+    {
+        TypeNameHandling = TypeNameHandling.All,
+        SerializationBinder = new LegacyTypeBinder(),   // the engine's classes keep their saved "$type" names
+    };
     public const double DefaultBroadeningEv = 0.3;
 
     /// <summary>
@@ -78,7 +82,7 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
     private OscEditorRow _selectedOscillator;
 
     [ObservableProperty]
-    private string _mseText = "Fit Diff vs reference: -";
+    private string _mseText = "RMSE vs reference: -";
 
     [ObservableProperty]
     private DispersionFitTarget _fitTarget = DispersionFitTarget.All;
@@ -1304,7 +1308,7 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
         if (HasReference)
         {
             double mse = ComputeMseVsReference();
-            MseText = double.IsNaN(mse) ? "Fit Diff vs reference: -" : $"Fit Diff vs reference: {mse:G4}";
+            MseText = double.IsNaN(mse) ? "RMSE vs reference: -" : $"RMSE vs reference: {mse:G4}";
         }
         else
         {

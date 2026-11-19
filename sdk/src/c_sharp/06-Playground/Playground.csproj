@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- FilmSense SDK example 7: the SDK Playground, a local web app for trying the SDK by hand. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>FilmSensePlayground</AssemblyName>
+  </PropertyGroup>
+
+  <!-- Inside the FS Studio source tree the playground runs on the SDK's current source; elsewhere on the package. -->
+  <ItemGroup Condition="Exists('..\..\..\..\FilmSense.Sdk\FilmSense.Sdk.csproj')">
+    <ProjectReference Include="..\..\..\..\FilmSense.Sdk\FilmSense.Sdk.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="!Exists('..\..\..\..\FilmSense.Sdk\FilmSense.Sdk.csproj')">
+    <PackageReference Include="FilmSense.Sdk" Version="0.2.*" />
+  </ItemGroup>
+</Project>

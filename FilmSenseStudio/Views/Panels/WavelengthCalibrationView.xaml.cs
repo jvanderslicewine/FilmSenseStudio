@@ -273,7 +273,7 @@ public sealed partial class WavelengthCalibrationView : UserControl
                 Content = new TextBlock
                 {
                     Text = report,
-                    FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
+                    FontFamily = Services.AppFonts.Mono,
                     FontSize = 12,
                     IsTextSelectionEnabled = true,
                 },
@@ -293,7 +293,7 @@ public sealed partial class WavelengthCalibrationView : UserControl
         await dialog.ShowAsync();
     }
 
-    /// <summary>Copies the results table (all columns, including Fit Diff) to the clipboard as tab-separated
+    /// <summary>Copies the results table (all columns, including RMSE) to the clipboard as tab-separated
     /// text — the table itself isn't written to a cal file (the files store err = FitDiff/1000), so this is
     /// how the technician captures the on-screen table verbatim.</summary>
     private void CopyResults_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
@@ -302,7 +302,7 @@ public sealed partial class WavelengthCalibrationView : UserControl
         if (rows == null || rows.Count == 0) return;
 
         // No spaces inside any field: some paste targets split on whitespace (tabs AND spaces), which would
-        // break "LED 1" / "P (nm)" / "Fit Diff" into extra columns and shift the whole table. Tab-only fields
+        // break "LED 1" / "P (nm)" / "RMSE" into extra columns and shift the whole table. Tab-only fields
         // paste one-column-per-tab everywhere.
         var sb = new System.Text.StringBuilder();
         sb.Append("LED\tP(nm)\tW\tE_L\tE_R\tE_L2\tE_R2\tS\tFitDiff\r\n");

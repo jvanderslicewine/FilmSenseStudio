@@ -3293,8 +3293,12 @@ public sealed partial class ScatterPlot : UserControl
         if (trace.Count > 1)
         {
             Color ink = ExportSafe(EffectiveColor(s));
-            if (s.FillOpacity > 0) PlotCanvas.Children.Add(AreaUnder(trace, ink, s.FillOpacity, onRight, r, xmin, xmax, lo, hi));
-            PlotCanvas.Children.Add(TraceLine(s, ink, trace, r));
+            if (s.FillOpacity > 0 && s.FillToY != null)
+            {
+                if (BandBetween(s, ink, onRight, r, xmin, xmax, lo, hi) is { } band) PlotCanvas.Children.Add(band);
+            }
+            else if (s.FillOpacity > 0) PlotCanvas.Children.Add(AreaUnder(trace, ink, s.FillOpacity, onRight, r, xmin, xmax, lo, hi));
+            if (s.Thickness > 0) PlotCanvas.Children.Add(TraceLine(s, ink, trace, r));
         }
 
         DrawErrorBars(s, r, xmin, xmax, lo, hi, onRight);
@@ -3349,6 +3353,34 @@ public sealed partial class ScatterPlot : UserControl
         foreach (var p in trace) area.Points.Add(p);
         area.Points.Add(new Point(trace[^1].X, baseline));
         return area;
+    }
+
+    /// <summary>The shaded band between the series' Y and its <see cref="PlotSeries.FillToY"/> edge: the upper edge
+    /// left to right, then the lower edge back. Null when fewer than two points have both edges in view.</summary>
+    private Polygon? BandBetween(PlotSeries s, Color ink, bool onRight, FrameBox r, double xmin, double xmax, double lo, double hi)
+    {
+        var top = new List<Point>();
+        var bottom = new List<Point>();
+        int count = Math.Min(Math.Min(s.X.Length, s.Y.Length), s.FillToY!.Length);
+        for (int i = 0; i < count; i++)
+        {
+            double x = TX(s.X[i]), y0 = TYa(s.Y[i], onRight), y1 = TYa(s.FillToY[i], onRight);
+            if (!double.IsFinite(x) || !double.IsFinite(y0) || !double.IsFinite(y1) || x < xmin || x > xmax) continue;
+            top.Add(ToCanvas(x, y0, xmin, xmax, lo, hi, r));
+            bottom.Add(ToCanvas(x, y1, xmin, xmax, lo, hi, r));
+        }
+
+        if (top.Count < 2) return null;
+        byte alpha = (byte)Math.Round(255 * Math.Clamp(s.FillOpacity, 0, 1));
+        var band = new Polygon
+        {
+            Fill = new SolidColorBrush(Color.FromArgb(alpha, ink.R, ink.G, ink.B)),
+            IsHitTestVisible = false,
+            Clip = FrameClip(r),
+        };
+        foreach (var p in top) band.Points.Add(p);
+        for (int i = bottom.Count - 1; i >= 0; i--) band.Points.Add(bottom[i]);
+        return band;
     }
 
     private static RectangleGeometry FrameClip(FrameBox r) => new() { Rect = new Rect(r.Left, r.Top, r.Width, r.Height) };
@@ -4045,7 +4077,9 @@ public sealed partial class ScatterPlot : UserControl
             for (int i = 0; i < count; i++)
             {
                 double x = TX(s.X[i]);
-                if (x >= xMin && x <= xMax) yield return ty(s.Y[i]);
+                if (x < xMin || x > xMax) continue;
+                yield return ty(s.Y[i]);
+                if (s.FillToY is { } other && i < other.Length) yield return ty(other[i]);   // a band's other edge
             }
         }
     }
@@ -4343,6 +4377,11 @@ public sealed class PlotSeries
     /// <summary>Opacity of the fill between a line series and zero (or the axis bottom when zero is off-scale), as used
     /// for the Signal Display's LED shapes; 0 = no fill.</summary>
     public double FillOpacity { get; set; }
+
+    /// <summary>A range band: the fill (at <see cref="FillOpacity"/>) spans from <see cref="Y"/> to these values instead
+    /// of to zero, point by point (same length as X). With <see cref="Thickness"/> 0 only the band is drawn. The axis
+    /// range includes both edges.</summary>
+    public double[]? FillToY { get; set; }
 
     /// <summary>"Primary" plots against the left axis, "Secondary" against the right one.</summary>
     public string YAxisId { get; set; } = "Primary";

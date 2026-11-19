@@ -3,14 +3,24 @@
  "architecture": "stacks_v2_physics (two thickness heads)",
  "recipe_version": 1,
  "checkpoint_epochs": {
-  "cauchyOnTL": 57,
+  "cauchyOnTL": 59,
   "tlOnCauchy": 59,
   "cauchyOnCauchy": 59,
-  "metalOnCauchy": 59,
-  "metalOnSiO2": 57,
-  "cauchyOnMetal": 59,
-  "tlOnMetal": 58
+  "metalOnCauchy": 56,
+  "metalOnSiO2": 52,
+  "cauchyOnMetal": 57,
+  "tlOnMetal": 57
  },
+ "architectures": {
+  "cauchyOnTL": "msg_mixer",
+  "tlOnCauchy": "msg_mixer",
+  "cauchyOnCauchy": "msg_mixer",
+  "metalOnCauchy": "msg_mixer",
+  "metalOnSiO2": "msg_mixer",
+  "cauchyOnMetal": "msg_mixer",
+  "tlOnMetal": "msg_mixer"
+ },
+ "checkpoint_root": "checkpoints_v2_msg_mixer",
  "input": "float32 (B,8,4): N,C,S at the FS-8 LEDs (ascending wavelength) as (raw+1)/2, then depolarization D",
  "wavelengths_nm": [
   368.64,
@@ -721,5 +731,38 @@
    "roughnessNm",
    "nonUniformityPct"
   ]
+ },
+ "thickness_decode": {
+  "mode": "bins",
+  "scan_span": {
+   "cauchyOnTL": [
+    0.06,
+    0.3
+   ],
+   "tlOnCauchy": [
+    0.06,
+    0.3
+   ],
+   "cauchyOnCauchy": [
+    0.06,
+    0.3
+   ],
+   "metalOnCauchy": [
+    0.06,
+    0.3
+   ],
+   "metalOnSiO2": [
+    0.06,
+    0.3
+   ],
+   "cauchyOnMetal": [
+    0.15,
+    0.5
+   ],
+   "tlOnMetal": [
+    0.15,
+    0.5
+   ]
+  }
  }
 }

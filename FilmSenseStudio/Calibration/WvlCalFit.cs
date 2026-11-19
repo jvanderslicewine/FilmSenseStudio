@@ -18,7 +18,7 @@ public sealed record LineshapeTerm(int Led, int Field)
     public string Label => $"LED{Led + 1} {ProductionCheck.FieldName(Field)}";
 }
 
-/// <summary>Outcome of <see cref="WvlCalFit.Run"/>. Fit Diffs are ×1000 (the analysis scale).</summary>
+/// <summary>Outcome of <see cref="WvlCalFit.Run"/>. RMSEs are ×1000 (the analysis scale).</summary>
 public sealed class WvlCalFitResult
 {
     public double PlainFitDiff { get; init; } = double.NaN;
@@ -35,7 +35,7 @@ public sealed class WvlCalFitResult
 
 /// <summary>
 /// The factory WAVELENGTH-CAL FIT: the thermal-oxide pads (1–5 µm) measured on the instrument are fit to the
-/// wavelength-cal model, first with only each pad's thickness free (the plain Fit Diff), then also with the
+/// wavelength-cal model, first with only each pad's thickness free (the plain RMSE), then also with the
 /// selected LED lineshape values free (the final lineshapes). It replaces the FS-1 web UI's "Use Wvl Offset"
 /// fit: those offsets start at 0 on every fit and add to the current lineshape — the same as fitting the
 /// lineshape values from their current values, which this does directly.
@@ -43,7 +43,7 @@ public sealed class WvlCalFitResult
 /// The LED convolution is the FS-1's own ("Auto" / FS-1 1001 integration, <see cref="LedQuadratureDensity.FilmSense"/>)
 /// whatever the app setting, and — as on the FS-1 while offsets are fit — it is rebuilt on every model
 /// evaluation (new lineshapes; the node count follows the current film thickness). Both fits use the same
-/// convolution and the same Fit Diff: the RMS of all pads' N, C and S residuals, ×1000.
+/// convolution and the same RMSE: the RMS of all pads' N, C and S residuals, ×1000.
 /// </summary>
 public static class WvlCalFit
 {

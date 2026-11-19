@@ -135,7 +135,7 @@
                     <CheckBox
                         x:Name="TxtCheck"
                         Content="Per-point results (.txt, tab-separated)"
-                        ToolTipService.ToolTip="Every point's results (fitted parameters, additional parameters, Fit Diff) in a text file next to the report"
+                        ToolTipService.ToolTip="Every point's results (fitted parameters, additional parameters, RMSE) in a text file next to the report"
                         Visibility="Collapsed" />
                     <ComboBox
                         x:Name="PageBox"

@@ -926,7 +926,7 @@ public sealed partial class PlotStudioPage : Page
 
         var text = new TextBlock
         {
-            FontFamily = new FontFamily("Consolas"),
+            FontFamily = Services.AppFonts.Mono,
             FontSize = 13,
             Text = $"Points     {n}\n"
                  + $"Mean       {mean:0.######}\n"

@@ -31,6 +31,26 @@ public sealed partial class AnalysisPanel : UserControl
     private FrameworkElement? _addCauchyItem;
     private FrameworkElement? _addFromFileItem;
 
+    /// <summary>Width the panel needs to show its whole toolbar: the buttons' natural widths, the spacing between them
+    /// and the panel's padding (0 before the first layout).</summary>
+    public double RequiredWidth
+    {
+        get
+        {
+            double w = 0;
+            int n = 0;
+            foreach (var child in AnalysisToolbar.Children)
+            {
+                if (child.Visibility != Visibility.Visible) continue;
+                w += child.DesiredSize.Width;
+                n++;
+            }
+            if (n == 0 || w <= 0) return 0;
+            var pad = ((Grid)AnalysisToolbar.Parent).Padding;
+            return Math.Ceiling(w + AnalysisToolbar.Spacing * (n - 1) + pad.Left + pad.Right);
+        }
+    }
+
     public AnalysisPanel()
     {
         InitializeComponent();
@@ -2763,12 +2783,16 @@ public sealed partial class AnalysisPanel : UserControl
             {
                 // Recipe runs: pick a folder; the files go in a new date-stamped folder inside it
                 // (fs8_training_2026-10-30_1432\training_<class>_<substrate>.parquet).
+#if HAS_UNO
+                string? folderPath = Tutorial.MacFileDialogs.PickFiles(start, "Choose a folder for the training set", Array.Empty<string>(), folders: true).FirstOrDefault();
+#else
                 var picker = new Windows.Storage.Pickers.FolderPicker();
                 picker.FileTypeFilter.Add("*");
                 if (hwnd != IntPtr.Zero) WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
-                var folder = await picker.PickSingleFolderAsync();
-                if (folder is null) return;
-                string runDir = System.IO.Path.Combine(folder.Path, $"fs8_training_{DateTime.Now:yyyy-MM-dd_HHmm}");
+                string? folderPath = (await picker.PickSingleFolderAsync())?.Path;
+#endif
+                if (folderPath is null) return;
+                string runDir = System.IO.Path.Combine(folderPath, $"fs8_training_{DateTime.Now:yyyy-MM-dd_HHmm}");
                 System.IO.Directory.CreateDirectory(runDir);
                 path = System.IO.Path.Combine(runDir, "training.parquet");   // only its folder is used
             }
@@ -2927,7 +2951,7 @@ public sealed partial class AnalysisPanel : UserControl
             await ShowErrorAsync("AI fit", "Load or simulate FS-8 data first.");
             return;
         }
-        // null = detect: every substrate with a v2 model runs, the lowest final Fit Diff wins (Si vs glass spectra
+        // null = detect: every substrate with a v2 model runs, the lowest final RMSE wins (Si vs glass spectra
         // differ far more than any film can mimic); "metal" = the user's own substrate (the Si export's film-on-metal experts)
         bool forceMetal = substrate == "metal";
         if (forceMetal) substrate = "si";
@@ -2953,7 +2977,7 @@ public sealed partial class AnalysisPanel : UserControl
                 return System.Threading.Tasks.Task.Run(() =>
                     Services.Fs8V2InferenceService.Run(data, sub, progress: ((IProgress<string>)progress).Report));
             }))).ToList();
-            var tried = perSub.Select(r => $"{r.Substrate}: {r.Paths[0].Class} Fit Diff {r.Paths[0].MseFinal:0.00}").ToList();
+            var tried = perSub.Select(r => $"{r.Substrate}: {r.Paths[0].Class} RMSE {r.Paths[0].MseFinal:0.00}").ToList();
             sw.Stop();
 
             // a film on a metal (or other absorbing) substrate: the trained substrates can't represent it, and one
@@ -3042,13 +3066,13 @@ public sealed partial class AnalysisPanel : UserControl
                 // The multi-sample fit lands in different minima from different samples' models (SiO2/SiNx map: 1.8 from
                 // one, 12-42 from others), and one sample can't tell a stack's order apart: it runs from each starting
                 // model (the chosen structure's best variants, and the mirrored order's for a stack) and the lowest joint
-                // Fit Diff is kept.
+                // RMSE is kept.
                 // every start runs side by side on copies (the live model untouched); only the best is then applied
                 _vm.FitStatus = $"Multi-sample fit: trying {starts.Count} starting models in parallel...";
                 var mses = await Task.WhenAll(starts.Select(st => session.TrialAutoMsaAsync(st.Path.Final, st.Seeds, System.Threading.CancellationToken.None)));
                 int bi = 0;
                 for (int i = 1; i < mses.Length; i++)
-                    if (mses[i] < mses[bi] || !double.IsFinite(mses[bi])) bi = i;
+                    if (Analysis.DecisionPrecision.Better(mses[i], mses[bi]) || !double.IsFinite(mses[bi])) bi = i;
                 var runs = starts.Select((st, i) => $"{Services.Fs8V2InferenceService.ClassName(st.Path.Class)} from {st.From} {mses[i]:0.00}");
                 string line = $"Multi-sample fit from {starts.Count} starting models: {string.Join(", ", runs)}.";
                 await ApplyAiPathAsync(starts[bi].Path);
@@ -3089,7 +3113,7 @@ public sealed partial class AnalysisPanel : UserControl
             PrimaryButtonText = "Si",
             SecondaryButtonText = "Glass",
             CloseButtonText = allowMetal ? "Metal..." : "Cancel",
-            // the lower Fit Diff is the default button
+            // the lower RMSE is the default button
             DefaultButton = a == si ? ContentDialogButton.Primary : ContentDialogButton.Secondary,
             XamlRoot = XamlRoot,
         };
@@ -3168,7 +3192,7 @@ public sealed partial class AnalysisPanel : UserControl
                     new TextBlock
                     {
                         Text = $"The AI predicts a {name} substrate and used book values for it. Its best model that way: " +
-                               $"{PathTitle(pick)}, Fit Diff {pick.MseFinal:0.00}.\n\n" +
+                               $"{PathTitle(pick)}, RMSE {pick.MseFinal:0.00}.\n\n" +
                                "Glasses differ, and the substrate's optical constants change the film's results. Choose your " +
                                "glass (a library material or your saved layer) and the AI refits with its optical constants fixed.",
                         TextWrapping = TextWrapping.Wrap,
@@ -3324,7 +3348,7 @@ public sealed partial class AnalysisPanel : UserControl
 
         // The structure the AI chose most often (user rule: not whichever sample is first), ties to the more complex
         // structure; within it, the variant with the most fitted terms (its add-ons free on every sample), ties to the
-        // lower Fit Diff.
+        // lower RMSE.
         var group = all.GroupBy(x => x.Path.Class)
             .OrderByDescending(g => g.Count())
             .ThenByDescending(g => g.Max(x => x.Path.Level))
@@ -3352,7 +3376,7 @@ public sealed partial class AnalysisPanel : UserControl
         if (r == null) return double.NaN;
         _vm.FitStatus = (note != null ? note + " " : "") +
                         $"Multi-sample fit: per sample thickness{(r.Added.Count > 0 ? ", " + string.Join(", ", r.Added) : "")}; " +
-                        $"Fit Diff {r.MseBefore:F2} → {r.MseAfter:F2}.";
+                        $"RMSE {r.MseBefore:F2} → {r.MseAfter:F2}.";
         RefreshMsaTable();
         return r.MseAfter;
     }
@@ -3414,7 +3438,7 @@ public sealed partial class AnalysisPanel : UserControl
     /// <summary>
     /// The AI explanation: (1) what the network inferred for each class (its optical constants and complexities, the Fit
     /// Diff at those values and after thickness scan + LM); (2) each class's ladder (every step tried on top of the
-    /// AI's model: seed, fitted value, Fit Diff before -> after, decision); (3) all thickness candidates, collapsed.
+    /// AI's model: seed, fitted value, RMSE before -> after, decision); (3) all thickness candidates, collapsed.
     /// Returns the path the user switches to (the runner-up, or the pick back), or null to leave the model as is.
     /// </summary>
     private async System.Threading.Tasks.Task<Services.Fs8V2Path> ShowAiV2ReportAsync(Services.Fs8V2Result r, double seconds)
@@ -3463,11 +3487,11 @@ public sealed partial class AnalysisPanel : UserControl
         var runnerUp = r.Paths.Count > 1 ? r.Paths[1] : null;
         root.Children.Add(new TextBlock
         {
-            Text = $"Pick: {PathTitle(pick)}    Fit Diff {pick.MseFinal:0.00}",
+            Text = $"Pick: {PathTitle(pick)}    RMSE {pick.MseFinal:0.00}",
             FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
         });
-        root.Children.Add(Note($"Fit Diff = the app's N,C,S MSE. Every class runs its own ladder; the simplest class (with its " +
-                              $"complexities) is kept unless a more complex class's final Fit Diff (+1, the noise floor) is at least 35 % lower per complexity level climbed (two levels: 58 %); a two-layer stack counts as its layers' levels + 2 (Cauchy on Tauc-Lorentz: 3, metal on Cauchy or SiO2: 4); a class that stopped being itself in the fit (a metal gone soft or thick) can't be picked. {seconds:0.0} s."));
+        root.Children.Add(Note($"RMSE = the app's N,C,S MSE. Every class runs its own ladder; the simplest class (with its " +
+                              $"complexities) is kept unless a more complex class's final RMSE (+1, the noise floor) is at least 35 % lower per complexity level climbed (two levels: 58 %); a two-layer stack counts as its layers' levels + 2 (Cauchy on Tauc-Lorentz: 3, metal on Cauchy or SiO2: 4); a class that stopped being itself in the fit (a metal gone soft or thick) can't be picked. {seconds:0.0} s."));
 
         // 1. what the AI inferred
         root.Children.Add(Heading("1. What the AI inferred"));
@@ -3493,17 +3517,17 @@ public sealed partial class AnalysisPanel : UserControl
                 path == null ? "" : $"{path.MseBase:0.00}",
             }, cls == pick.Class, false));
         }
-        root.Children.Add(Table(new[] { "Class", "Thickness (top 1)", "Optical constants", "Complexities (network)", "Fit Diff as inferred", "after d-scan + LM" }, aiRows));
+        root.Children.Add(Table(new[] { "Class", "Thickness (top 1)", "Optical constants", "Complexities (network)", "RMSE as inferred", "after d-scan + LM" }, aiRows));
         root.Children.Add(Note("The network's complexity values are guidance only: below their floors (0.5 nm / 0.5 %) they count as " +
                                "absent, and the ladder decides by LM."));
 
         // 2. the ladder, per class
-        root.Children.Add(Heading("2. Ladder: each step LM-fitted on top of the AI model; kept if it cuts the Fit Diff by 25 % (roughness + grading together: 50 %)"));
+        root.Children.Add(Heading("2. Ladder: each step LM-fitted on top of the AI model; kept if it cuts the RMSE by 25 % (roughness + grading together: 50 %)"));
         foreach (var path in r.Paths)
         {
             root.Children.Add(new TextBlock
             {
-                Text = $"{(path == pick ? "PICK:  " : "")}{PathTitle(path)}    Fit Diff {path.MseBase:0.00} -> {path.MseFinal:0.00}" + (path.NotClass != null ? $"    (not a {path.Class} any more: {path.NotClass})" : ""),
+                Text = $"{(path == pick ? "PICK:  " : "")}{PathTitle(path)}    RMSE {path.MseBase:0.00} -> {path.MseFinal:0.00}" + (path.NotClass != null ? $"    (not a {path.Class} any more: {path.NotClass})" : ""),
                 FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0),
                 Foreground = path == pick ? accent : normal, TextWrapping = TextWrapping.Wrap,
             });
@@ -3512,7 +3536,7 @@ public sealed partial class AnalysisPanel : UserControl
                 s.Step, s.Seed ?? "", s.Fitted ?? "", $"{s.MseBefore:0.00} -> {s.MseAfter:0.00}", s.Decision,
             }, s.Decision.StartsWith("ADDED"), s.Decision.StartsWith("rejected"))).ToList();
             if (rows.Count == 0) root.Children.Add(Note("No steps tried."));
-            else root.Children.Add(Table(new[] { "Step", "Seed", "Fitted", "Fit Diff", "Decision" }, rows));
+            else root.Children.Add(Table(new[] { "Step", "Seed", "Fitted", "RMSE", "Decision" }, rows));
             var skipped = path.Ladder.Where(s => s.Seed == null && s.Decision.StartsWith("not eligible: "))
                 .Select(s => $"{s.Step} ({s.Decision["not eligible: ".Length..]})").ToList();
             if (skipped.Count > 0) root.Children.Add(Note("Not tried: " + string.Join("; ", skipped)));
@@ -3524,14 +3548,14 @@ public sealed partial class AnalysisPanel : UserControl
             cand.AppendLine((c.IsStack
                 ? $"{S(c.Class),-24} #{c.Rank}x{c.RankBot} p={c.Probability:0.00}  d {c.ThicknessAi,7:0.0}/{c.ThicknessAiBot,-7:0.0} -> {c.ThicknessScan,7:0.0}/{c.ThicknessScanBot,-7:0.0} nm   "
                 : $"{S(c.Class),-24} #{c.Rank} p={c.Probability:0.00}  d {c.ThicknessAi,7:0.0} -> {c.ThicknessScan,7:0.0} nm   ") +
-                            $"Fit Diff {c.MseAi,7:0.00} -> {c.MseScan,6:0.00}{(double.IsNaN(c.MseFit) ? "" : $" -> {c.MseFit,6:0.00}")}");
+                            $"RMSE {c.MseAi,7:0.00} -> {c.MseScan,6:0.00}{(double.IsNaN(c.MseFit) ? "" : $" -> {c.MseFit,6:0.00}")}");
         root.Children.Add(new Expander
         {
             Header = $"All thickness candidates ({r.Candidates.Count}): AI -> thickness scan -> LM",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(0, 12, 0, 0),
-            Content = new TextBlock { Text = cand.ToString(), FontFamily = new FontFamily("Consolas"), FontSize = 12, IsTextSelectionEnabled = true },
+            Content = new TextBlock { Text = cand.ToString(), FontFamily = Services.AppFonts.Mono, FontSize = 12, IsTextSelectionEnabled = true },
         });
 
         var dlg = new ContentDialog
@@ -4353,6 +4377,14 @@ public sealed partial class AnalysisPanel : UserControl
 
     private async Task<string?> PickFileAsync(params string[] extensions)
     {
+#if HAS_UNO
+        // macOS: the native open panel, in the last folder (or Documents)
+        await Task.CompletedTask;
+        var macPick = Tutorial.NativeOpenFileDialog.PickFiles(IntPtr.Zero, Services.LastFolder.Path ?? Tutorial.NativeOpenFileDialog.DefaultFolder, "Open", extensions);
+        string? macPath = macPick.Length > 0 ? macPick[0] : null;
+        Services.LastFolder.Note(macPath);
+        return macPath;
+#endif
         // Once a working folder is known, the native dialog starts there (WinRT pickers cannot
         // start in an arbitrary folder); first run falls back to the Documents-library picker.
         if (Services.LastFolder.Path is { } start)
@@ -4379,6 +4411,12 @@ public sealed partial class AnalysisPanel : UserControl
 
     private async Task<System.Collections.Generic.List<string>> PickFilesAsync(params string[] extensions)
     {
+#if HAS_UNO
+        await Task.CompletedTask;
+        var macPicked = Tutorial.NativeOpenFileDialog.PickFiles(IntPtr.Zero, Services.LastFolder.Path ?? Tutorial.NativeOpenFileDialog.DefaultFolder, "Open", extensions);
+        if (macPicked.Length > 0) Services.LastFolder.Note(macPicked[0]);
+        return macPicked.ToList();
+#endif
         if (Services.LastFolder.Path is { } start)
         {
             IntPtr hwnd = App.MainWindow is null ? IntPtr.Zero : WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);

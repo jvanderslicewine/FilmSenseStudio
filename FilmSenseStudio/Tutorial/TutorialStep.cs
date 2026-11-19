@@ -150,7 +150,7 @@ public sealed class TutorialStep
     public bool AllowSkip { get; init; } = true;
     public string? StruggleTip { get; init; }
 
-    /// <summary>When true, <see cref="TutorialService.ResolveBody"/> injects Fit Diff before/after stats.</summary>
+    /// <summary>When true, <see cref="TutorialService.ResolveBody"/> injects RMSE before/after stats.</summary>
     public bool ShowFitDiffComparison { get; init; }
 
     /// <summary>

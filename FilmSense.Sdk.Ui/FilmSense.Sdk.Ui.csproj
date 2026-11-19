@@ -1,0 +1,41 @@
+<Project Sdk="Uno.Sdk/6.7.49">
+  <!--
+    FilmSense.Sdk.Ui: ready-made controls for programs built on the FilmSense SDK, in FS Studio's look.
+      ModelBuilder       - FS Studio's layer stack: build and edit a model layer by layer
+      PoweredByFilmSense - the attribution badge (the ModelBuilder shows one of its own)
+    Uno Platform (WinUI API): Windows and macOS desktop programs.
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+    <UnoSingleProject>true</UnoSingleProject>
+    <OutputType>Library</OutputType>
+    <AssemblyName>FilmSense.Sdk.Ui</AssemblyName>
+    <RootNamespace>FilmSense.Sdk.Ui</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <Version>0.2.0</Version>
+    <UnoFeatures>Skia;</UnoFeatures>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;NU1507;Uno0001</NoWarn>
+
+    <!-- NuGet package (FilmSense.Native\build-dotnet.ps1); depends on the FilmSense.Sdk package -->
+    <IsPackable>true</IsPackable>
+    <PackageId>FilmSense.Sdk.Ui</PackageId>
+    <Authors>Film Sense</Authors>
+    <Company>Film Sense</Company>
+    <Product>FilmSense SDK</Product>
+    <Description>Ready-made FilmSense SDK controls in FS Studio's look for Windows and macOS desktop programs (Uno Platform, WinUI API): the model builder and the "Powered by Film Sense" badge.</Description>
+    <PackageTags>ellipsometry;thin film;film sense;uno platform</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- PrivateAssets none: the SDK package's material library and AI files (its content) reach programs that reference
+         only this package -->
+    <ProjectReference Include="..\FilmSense.Sdk\FilmSense.Sdk.csproj" PrivateAssets="none" />
+    <EmbeddedResource Include="..\FilmSenseStudio\Assets\FS-Monogram_white.png" LogicalName="FilmSense.Sdk.Ui.fs-monogram-white.png" />
+    <EmbeddedResource Include="..\FilmSenseStudio\Assets\FS-Monogram_black.png" LogicalName="FilmSense.Sdk.Ui.fs-monogram-black.png" />
+  </ItemGroup>
+  <!-- the shipped XML documentation keeps to the public API -->
+  <Import Project="..\FilmSense.Native\tools\xmldoc\xmldoc.targets" />
+</Project>

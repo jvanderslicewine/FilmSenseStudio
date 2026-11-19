@@ -342,11 +342,12 @@ public sealed partial class GraphsViewModel : ObservableObject
                 }
                 else
                 {
-                    // Smooth Plot: measured data as solid points, model as a smooth SOLID dense-grid curve.
+                    // Measured data are points, never connected (user): the model connects them. Smooth Plot: the model is
+                    // a smooth dense-grid curve, DOTTED in the data's own colour.
                     bool smooth = SmoothPlot && p.EllSmooth != null;
-                    if (p.EllMeas != null) AddSpectral(series, p.EllMeas, isGenerated: false, p.Label, si, markersOnly: smooth);
+                    if (p.EllMeas != null) AddSpectral(series, p.EllMeas, isGenerated: false, p.Label, si, markersOnly: true, familyColors: smooth);
                     var gen = smooth ? p.EllSmooth : p.EllGen;
-                    if (gen != null) AddSpectral(series, gen, isGenerated: true, p.Label, si, markersOnly: false, smoothCurve: smooth);
+                    if (gen != null) AddSpectral(series, gen, isGenerated: true, p.Label, si, markersOnly: false, smoothCurve: smooth, familyColors: smooth);
                     anyEll = true;
                 }
             }
@@ -768,6 +769,8 @@ public sealed partial class GraphsViewModel : ObservableObject
                     Color = isGenerated ? GeneratedColor : SampleColor(sampleIndex, k),
                     Thickness = 2.2,
                     IsDashed = isGenerated,
+                    IsScatter = !isGenerated,   // measured: points, never connected
+                    MarkerSize = MeasuredMarkerSize(xs.Count),
                     YAxisId = "Primary",
                     YAxisLabel = SelectedDataParameter,
                 });
@@ -815,6 +818,8 @@ public sealed partial class GraphsViewModel : ObservableObject
                         Color = isGenerated ? GeneratedColor : SampleColor(sampleIndex, k + slotOffset),
                         Thickness = 2.2,
                         IsDashed = isGenerated,
+                        IsScatter = !isGenerated,
+                        MarkerSize = MeasuredMarkerSize(xs.Count),
                         YAxisId = "Primary",
                         YAxisLabel = d.DisplayChannel,
                     });
@@ -858,6 +863,8 @@ public sealed partial class GraphsViewModel : ObservableObject
                 Color = isGenerated ? GeneratedColor : SampleColor(sampleIndex, 0),
                 Thickness = 2.2,
                 IsDashed = isGenerated,
+                IsScatter = !isGenerated,
+                MarkerSize = MeasuredMarkerSize(y.Length),
                 YAxisId = "Primary",
                 YAxisLabel = d.DisplayChannel,
             });
@@ -878,6 +885,8 @@ public sealed partial class GraphsViewModel : ObservableObject
                     Color = isGenerated ? GeneratedColor : SampleColor(sampleIndex, 1),
                     Thickness = 2.2,
                     IsDashed = isGenerated,
+                    IsScatter = !isGenerated,
+                    MarkerSize = MeasuredMarkerSize(ys.Length),
                     YAxisId = "Primary",
                     YAxisLabel = d.DisplayChannel,
                 });
@@ -885,15 +894,18 @@ public sealed partial class GraphsViewModel : ObservableObject
         }
     }
 
-    private void AddSpectral(List<PlotSeries> series, EllipsometryData d, bool isGenerated, string label, int sampleIndex = 0, bool markersOnly = false, bool smoothCurve = false)
+    /// <summary>Measured points: large on sparse data (an FS-8's 8 LEDs), small on dense spectra so they still read as a trace.</summary>
+    private static double MeasuredMarkerSize(int points) => points > 60 ? 4.0 : points > 25 ? 7.0 : 12.0;
+
+    private void AddSpectral(List<PlotSeries> series, EllipsometryData d, bool isGenerated, string label, int sampleIndex = 0, bool markersOnly = false, bool smoothCurve = false, bool familyColors = false)
     {
         // Smooth Plot points follow the red/green family convention: Psi is ALWAYS a red shade and
         // Delta ALWAYS a green shade (shades rotate per sample), matching the n/k plot's families.
         // Standard curves: the FilmSense brand DEFAULT — Psi = FS red, Delta = FS gold (the first
         // sample; additional samples keep the rotating palette so they stay distinguishable).
-        Color PsiColor() => markersOnly ? NkRedShades[sampleIndex % NkRedShades.Length]
+        Color PsiColor() => familyColors ? NkRedShades[sampleIndex % NkRedShades.Length]
             : sampleIndex == 0 ? FsPsiRed : SampleColor(sampleIndex, 0);
-        Color DeltaColor() => markersOnly ? NkGreenShades[sampleIndex % NkGreenShades.Length]
+        Color DeltaColor() => familyColors ? NkGreenShades[sampleIndex % NkGreenShades.Length]
             : sampleIndex == 0 ? FsDeltaGold : SampleColor(sampleIndex, 1);
 
         if (DoubleYAxis)
@@ -956,16 +968,16 @@ public sealed partial class GraphsViewModel : ObservableObject
                 X = UnitConverter.WavelengthArrayToDisplay(d.Wavelengths),
                 Y = y,
                 Name = name,
-                Color = isGenerated ? GeneratedColor : color,
+                // Smooth Plot: the dense model curve is DOTTED in the data's colour (user); the ordinary generated
+                // overlay stays dashed white.
+                Color = isGenerated && !smoothCurve ? GeneratedColor : color,
                 Thickness = 2.2,
-                // Smooth Plot: the dense model curve draws SOLID (a dashed line visually exaggerates
-                // small point-to-curve offsets); the ordinary generated overlay stays dashed.
                 IsDashed = isGenerated && !smoothCurve,
-                // Smooth Plot: measured points draw as SOLID filled dots under the smooth model curve,
-                // sized to stay clearly visible against the dense curve.
+                LineStyle = isGenerated && smoothCurve ? PlotLineStyle.Dot : PlotLineStyle.Solid,
+                // Measured data: filled dots, never connected; smaller on dense spectra so they read as a trace.
                 IsScatter = markersOnly,
                 IsOutline = false,
-                MarkerSize = 12.0,
+                MarkerSize = MeasuredMarkerSize(d.Wavelengths.Length),
                 YAxisId = axisId,
                 YAxisLabel = axisLabel,
             });

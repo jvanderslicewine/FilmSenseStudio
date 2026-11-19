@@ -58,6 +58,27 @@
                 </NavigationViewItem>
             </NavigationView.MenuItems>
 
+            <NavigationView.FooterMenuItems>
+                <!--  This computer's FS Studio license (licensing spec §8.12, D9); the dot: a notice, a term warning or a
+                      deactivation Film Sense hasn't got yet. Removed in code from a build that trusts no license key.  -->
+                <NavigationViewItem
+                    x:Name="LicenseNavItem"
+                    Content="License"
+                    Tag="license">
+                    <NavigationViewItem.Icon>
+                        <!-- Key -->
+                        <FontIcon Glyph="&#xE8D7;" />
+                    </NavigationViewItem.Icon>
+                    <NavigationViewItem.InfoBadge>
+                        <InfoBadge
+                            x:Name="LicenseDot"
+                            Background="{ThemeResource FsBusyBrush}"
+                            Style="{ThemeResource CautionDotInfoBadgeStyle}"
+                            Visibility="Collapsed" />
+                    </NavigationViewItem.InfoBadge>
+                </NavigationViewItem>
+            </NavigationView.FooterMenuItems>
+
             <Frame x:Name="ContentFrame" />
         </NavigationView>
 
@@ -68,8 +89,16 @@
             Background="{ThemeResource FsStatusBarBackgroundBrush}"
             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
             BorderThickness="0,1,0,0">
-            <Grid Padding="12,0">
+            <!--  Three columns, so the license line (column 1) trims within the space the connection group (column 0) and
+                  the clock (column 2) leave, and never draws over them in a narrow window  -->
+            <Grid Padding="12,0" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <StackPanel
+                    Grid.Column="0"
                     HorizontalAlignment="Left"
                     Orientation="Horizontal"
                     Spacing="8">
@@ -147,9 +176,42 @@
                         Style="{ThemeResource AccentButtonStyle}"
                         ToolTipService.ToolTip="Connect to the instrument at the saved address" />
                 </StackPanel>
+                <!--  Licensing, only what needs attention (licensing spec §8.12): a notice, a term warning, or the reason
+                      once the license stopped in this session; never a failed check. Opens the License page.  -->
+                <Button
+                    x:Name="LicenseStatusButton"
+                    Grid.Column="1"
+                    Height="22"
+                    Padding="6,0"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Click="LicenseStatusButton_Click"
+                    ToolTipService.ToolTip="Open the License page"
+                    Visibility="Collapsed">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Ellipse
+                            Width="9"
+                            Height="9"
+                            VerticalAlignment="Center"
+                            Fill="{ThemeResource FsBusyBrush}" />
+                        <TextBlock
+                            x:Name="LicenseStatusText"
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            FontSize="12"
+                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                            TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                </Button>
                 <TextBlock
                     x:Name="ClockText"
-                    HorizontalAlignment="Right"
+                    Grid.Column="2"
                     VerticalAlignment="Center"
                     FontSize="12"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

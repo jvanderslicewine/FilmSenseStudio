@@ -210,7 +210,7 @@ public sealed partial class SystemMatrixView : UserControl
             {
                 var text = new TextBlock
                 {
-                    Text = "—", FontFamily = new FontFamily("Consolas"), FontSize = 15,
+                    Text = "—", FontFamily = Services.AppFonts.Mono, FontSize = 15,
                     HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
                 };
                 var cell = new Border

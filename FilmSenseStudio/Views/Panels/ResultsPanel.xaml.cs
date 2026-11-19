@@ -240,7 +240,7 @@ public sealed partial class ResultsPanel : UserControl
         dialog.Resources["ContentDialogMaxHeight"] = Math.Max(980.0, (XamlRoot?.Size.Height ?? 1000) - 30);
         foreach (var (label, tip, open) in new (string, string, Func<Task>)[]
         {
-            ("Parameter sensitivity…", "Sweep one parameter and plot the Fit Diff at each value.", async () => ParamSensitivity_Click(null, null)),
+            ("Parameter sensitivity…", "Sweep one parameter and plot the RMSE at each value.", async () => ParamSensitivity_Click(null, null)),
             ("Correlation matrix…", "How strongly each pair of fit parameters trades off.", async () => CorrelationMatrix_Click(null, null)),
         })
         {
@@ -349,7 +349,7 @@ public sealed partial class ResultsPanel : UserControl
                 note = r == null
                     ? $"{head} Load data from two or more samples first (Append FS Data)."
                     : $"{head} Fit per sample: thickness{(r.Added.Count > 0 ? ", " + string.Join(", ", r.Added) : "")}. " +
-                      $"Fit Diff {r.MseBefore:F2} → {r.MseAfter:F2}.";
+                      $"RMSE {r.MseBefore:F2} → {r.MseAfter:F2}.";
             }
             catch (OperationCanceledException)
             {
@@ -405,7 +405,7 @@ public sealed partial class ResultsPanel : UserControl
         {
             box.Children.Add(new TextBlock
             {
-                Text = $"  {(r.Kept ? "Kept" : "Rolled back")}: {r.AppliedTitle} — Fit Diff {r.MseBefore:F2} → {r.MseAfter:F2}, " +
+                Text = $"  {(r.Kept ? "Kept" : "Rolled back")}: {r.AppliedTitle} — RMSE {r.MseBefore:F2} → {r.MseAfter:F2}, " +
                        $"{r.ParamsBefore} → {r.ParamsAfter} fit parameters",
                 FontSize = 11,
                 TextWrapping = TextWrapping.Wrap,
@@ -433,7 +433,7 @@ public sealed partial class ResultsPanel : UserControl
         // The picker sits at the top of the LEFT column (above the grade), so the plots start at the top of the window. It is
         // rebuilt with each render (never moved: re-parenting the ComboBox that fired the change left the view empty —
         // "Element is already the child of another element").
-        // The overall grade first (user): the joint fit's Fit Diff and error bars, no plots; then each sample (a film
+        // The overall grade first (user): the joint fit's RMSE and error bars, no plots; then each sample (a film
         // whose optics are all shared shows the joint index band there).
         var reports = new[] { ($"Overall ({per.Count} samples): grade {report.Grade}", report) }
             .Concat(per.Select(smp => ($"{smp.Label}: grade {smp.Report.Grade}", smp.Report))).ToList();
@@ -457,7 +457,7 @@ public sealed partial class ResultsPanel : UserControl
             bar.Children.Add(pickRow);
             bar.Children.Add(new TextBlock
             {
-                Text = $"Multi-sample fit of {per.Count} samples: Fit Diff {report.ConvergedMse:F2}",
+                Text = $"Multi-sample fit of {per.Count} samples: RMSE {report.ConvergedMse:F2}",
                 FontSize = 12, VerticalAlignment = VerticalAlignment.Center,
                 Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Microsoft.UI.Xaml.Media.Brush,
             });
@@ -504,32 +504,58 @@ public sealed partial class ResultsPanel : UserControl
         static Windows.UI.Color BandColor(int score) => score >= 85 ? FsBlue : score >= 65 ? FsGold
             : Windows.UI.Color.FromArgb(255, 229, 72, 77);
 
-        // ---- grade header ----
+        // ---- grade header: the letter, the verdict, and which criteria set the grade ----
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
         header.Children.Add(new TextBlock
         {
             Text = string.IsNullOrEmpty(report.Grade) ? report.Score.ToString() : report.Grade,
             FontSize = 48,
             FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-            Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(BandColor(report.Score)),
+            Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(string.IsNullOrEmpty(report.Grade) ? BandColor(report.Score) : GradeColor(report.Grade)),
             VerticalAlignment = VerticalAlignment.Center,
         });
         var headText = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
-        headText.Children.Add(new TextBlock
+        bool concise = report.Checks is { Count: > 0 };
+        if (concise)
         {
-            Text = report.Verdict,
-            FontSize = 14,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 460,
-        });
+            // "Conditionally qualified" in bold, the advice under it; which criteria set the grade is the next section
+            string rec = report.Recommendation ?? "";
+            int dot = rec.IndexOf(". ", StringComparison.Ordinal);
+            string status = dot > 0 ? rec[..dot] : rec.TrimEnd('.');
+            string advice = dot > 0 ? rec[(dot + 2)..] : "";
+            headText.Children.Add(new TextBlock
+            {
+                Text = (report.NewModelAdvised ? "New model advised · " : "") + status,
+                FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxWidth = 400,
+            });
+            if (advice.Length > 0)
+                headText.Children.Add(new TextBlock
+                {
+                    Text = advice, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 400,
+                    Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Microsoft.UI.Xaml.Media.Brush,
+                });
+            if (!string.IsNullOrEmpty(report.GradeBasis)) ToolTipService.SetToolTip(header, report.GradeBasis);
+        }
+        else
+        {
+            headText.Children.Add(new TextBlock
+            {
+                Text = report.Verdict,
+                FontSize = 14,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 400,
+            });
+        }
+
         header.Children.Add(headText);
         host.Children.Add(header);
 
-        // ---- recommendation: do they need a new model? ----
-        if (!string.IsNullOrEmpty(report.Recommendation))
+        // ---- recommendation: do they need a new model? (the concise header already says it) ----
+        if (!concise && !string.IsNullOrEmpty(report.Recommendation))
         {
-            var recColor = report.NewModelAdvised ? Windows.UI.Color.FromArgb(255, 229, 72, 77) : BandColor(report.Score);
+            var recColor = report.NewModelAdvised ? Windows.UI.Color.FromArgb(255, 229, 72, 77)
+                : string.IsNullOrEmpty(report.Grade) ? BandColor(report.Score) : GradeColor(report.Grade);
             host.Children.Add(new Border
             {
                 BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(recColor),
@@ -544,7 +570,10 @@ public sealed partial class ResultsPanel : UserControl
             });
         }
 
-        // ---- summary bullets ----
+        // ---- the result and the grading criteria (older reports: the summary bullets) ----
+        if (report.Checks is { Count: > 0 })
+            RenderGradeCriteria(host, report, session);
+        else
         foreach (var b in report.Summary ?? Array.Empty<FilmSenseStudio.Analysis.ReportBullet>())
         {
             var row = new Grid { ColumnSpacing = 8 };
@@ -584,7 +613,7 @@ public sealed partial class ResultsPanel : UserControl
                     var val = new TextBlock { Text = cells[1], FontSize = 12, HorizontalAlignment = HorizontalAlignment.Right };
                     Grid.SetColumn(val, 1);
                     row2.Children.Add(val);
-                    ToolTipService.SetToolTip(row2, $"{cells[0]}: Fit Diff {cells[1]}");
+                    ToolTipService.SetToolTip(row2, $"{cells[0]}: RMSE {cells[1]}");
                     body.Children.Add(row2);
                     continue;
                 }
@@ -592,7 +621,7 @@ public sealed partial class ResultsPanel : UserControl
                 body.Children.Add(new TextBlock
                 {
                     Text = extra, FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 360,
-                    FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
+                    FontFamily = Services.AppFonts.Mono,
                 });
             }
             Grid.SetColumn(body, 1);
@@ -635,53 +664,14 @@ public sealed partial class ResultsPanel : UserControl
         host = details;
         host.Children.Add(new TextBlock
         {
-            Text = $"Fit Diff {report.ConvergedMse:F2} · noise floor {report.EffectiveFloorMse:F2}" +
+            Text = $"RMSE {report.ConvergedMse:F2} · noise floor {report.EffectiveFloorMse:F2}" +
                    (report.NoiseFloorFromData ? " (measured)" : " (assumed)"),
             FontSize = 11,
             Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Microsoft.UI.Xaml.Media.Brush,
         });
 
-        // ---- category bars ----
-        var catGrid = new Grid { ColumnSpacing = 8, RowSpacing = 6 };
-        catGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
-        catGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        catGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
-        var cats = new[]
-        {
-            ("Fit quality", report.FitQuality), ("Completeness", report.Completeness),
-            ("Sensitivity", report.Sensitivity), ("Reliability", report.Reliability),
-        };
-        for (int i = 0; i < cats.Length; i++)
-        {
-            catGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var (label, cat) = cats[i];
-            var tb = new TextBlock { Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
-            ToolTipService.SetToolTip(tb, cat.Summary);
-            Grid.SetRow(tb, i);
-            catGrid.Children.Add(tb);
-
-            var bar = new ProgressBar
-            {
-                Minimum = 0, Maximum = 100, Value = cat.Score,
-                Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(BandColor(cat.Score)),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            ToolTipService.SetToolTip(bar, cat.Summary);
-            Grid.SetRow(bar, i);
-            Grid.SetColumn(bar, 1);
-            catGrid.Children.Add(bar);
-
-            var num = new TextBlock
-            {
-                Text = cat.Score.ToString(), FontSize = 12, FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
-                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
-            };
-            Grid.SetRow(num, i);
-            Grid.SetColumn(num, 2);
-            catGrid.Children.Add(num);
-        }
-
-        host.Children.Add(catGrid);
+        // (The old 0–100 category bars are gone: the grade comes from the criteria above, and the score only places the
+        // model within its grade.)
 
         // ---- findings ----
         if (report.Findings.Count == 0)
@@ -729,14 +719,36 @@ public sealed partial class ResultsPanel : UserControl
         copy.Click += (_, _) =>
         {
             var sb = new StringBuilder();
-            sb.AppendLine($"Model Validation — grade {report.Grade} (score {report.Score}/100)");
+            sb.AppendLine($"Model Validation — grade {report.Grade}");
             sb.AppendLine(report.Verdict);
-            foreach (var b in report.Summary ?? Array.Empty<FilmSenseStudio.Analysis.ReportBullet>())
-                sb.AppendLine($"• {b.Text.Replace("\t", ": Fit Diff ")}");
-            sb.AppendLine($"Fit Diff {report.ConvergedMse:F3} (started {report.StartMse:F3}) · " +
+            if (!string.IsNullOrEmpty(report.GradeBasis)) sb.AppendLine(report.GradeBasis);
+            if (!string.IsNullOrEmpty(report.Recommendation)) sb.AppendLine(report.Recommendation);
+            sb.AppendLine();
+            if (!string.IsNullOrEmpty(report.ResultTable))
+            {
+                sb.AppendLine(report.ResultTable.Replace("\t", "   "));
+                sb.AppendLine();
+            }
+
+            if (report.Checks is { Count: > 0 } checks)
+            {
+                sb.AppendLine("Grading criteria (the grade is the lowest grade any criterion allows):");
+                foreach (var c in checks)
+                {
+                    string mark = c.NotApplicable ? "–" : c.Passed ? "✓" : c.Cap;
+                    sb.AppendLine($"[{mark}] {c.Criterion}: {c.Measured}");
+                    if (!string.IsNullOrEmpty(c.Requirement)) sb.AppendLine($"      limits: {c.Requirement}");
+                    foreach (var n in c.Notes ?? Array.Empty<string>()) sb.AppendLine($"      {n}");
+                }
+            }
+            else
+            {
+                foreach (var b in report.Summary ?? Array.Empty<FilmSenseStudio.Analysis.ReportBullet>())
+                    sb.AppendLine($"• {b.Text.Replace("\t", ": RMSE ")}");
+            }
+
+            sb.AppendLine($"RMSE {report.ConvergedMse:F3} (started {report.StartMse:F3}) · " +
                           $"noise floor {report.EffectiveFloorMse:F3} ({(report.NoiseFloorFromData ? "measured" : "assumed")})");
-            sb.AppendLine($"Fit quality {report.FitQuality.Score} · Completeness {report.Completeness.Score} · " +
-                          $"Sensitivity {report.Sensitivity.Score} · Reliability {report.Reliability.Score}");
             sb.AppendLine();
             foreach (var f in report.Findings)
                 sb.AppendLine($"[{(f.Severity == 2 ? "SEVERE" : f.Severity == 1 ? "warn" : "info")}] {f.Title} — {f.Detail}");
@@ -745,6 +757,15 @@ public sealed partial class ResultsPanel : UserControl
             foreach (var p in report.Parameters)
                 sb.AppendLine($"{p.Name}\t{p.Value:G6}\t{p.Sigma:G4}\t{p.SensitivityMse:G4}\t{p.SensitivityRatio:G4}\t{p.WorstAbsRho:F3}\t{p.WorstRhoPartner}");
 
+            sb.AppendLine();
+            sb.AppendLine("How the grade is determined");
+            foreach (var (title, text) in FilmSenseStudio.Analysis.ModelReportMath.GradingMethod)
+            {
+                sb.AppendLine();
+                sb.AppendLine(title);
+                sb.AppendLine(text);
+            }
+
             var pkg = new DataPackage();
             pkg.SetText(sb.ToString());
             Clipboard.SetContent(pkg);
@@ -752,35 +773,234 @@ public sealed partial class ResultsPanel : UserControl
         host.Children.Add(copy);
     }
 
-    /// <summary>A film's n (left axis) and k (right axis) with their Monte Carlo 90 % range as dashed bounds.</summary>
+    /// <summary>
+    /// The result (each film's thickness and index with its 90 % range) and the grading criteria, concisely: one line
+    /// per criterion that lowers the grade (worst first: badge, criterion, value, limits), the criteria met folded into
+    /// one line, and the method behind the info button. Each row's tooltip explains it.
+    /// </summary>
+    private void RenderGradeCriteria(StackPanel host, FilmSenseStudio.Analysis.ModelReport report,
+        FilmSenseStudio.Analysis.AnalysisSession session)
+    {
+        var secondary = Application.Current.Resources["TextFillColorSecondaryBrush"] as Microsoft.UI.Xaml.Media.Brush;
+        var semi = Microsoft.UI.Text.FontWeights.SemiBold;
+        TextBlock Heading(string text) => new() { Text = text, FontSize = 13, FontWeight = semi, Margin = new Thickness(0, 6, 0, 0) };
+
+        // ---- the result: thickness and index of each film ----
+        if (!string.IsNullOrEmpty(report.ResultTable))
+        {
+            var box = new StackPanel { Spacing = 2 };
+            box.Children.Add(Heading("Result (90 % range)"));
+            foreach (var line in report.ResultTable.Split('\n').Skip(1))
+            {
+                var cells = line.Split('\t');
+                var row = new Grid { ColumnSpacing = 12, HorizontalAlignment = HorizontalAlignment.Left };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.Children.Add(new TextBlock { Text = cells[0], FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
+                if (cells.Length > 1)
+                {
+                    var val = new TextBlock { Text = cells[1].Trim(), FontSize = 12, FontFamily = Services.AppFonts.Mono };
+                    Grid.SetColumn(val, 1);
+                    row.Children.Add(val);
+                }
+
+                ToolTipService.SetToolTip(row, line.Replace("\t", "  "));
+                box.Children.Add(row);
+            }
+
+            host.Children.Add(box);
+        }
+
+        // ---- the criteria that lower the grade ----
+        var checks = report.Checks!;
+        var failed = checks.Where(c => !c.Passed).OrderByDescending(c => c.Cap, StringComparer.Ordinal).ToList();
+        var met = checks.Where(c => c.Passed).ToList();
+
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        titleRow.Children.Add(Heading(failed.Count == 0 ? "All criteria met" : $"Why {report.Grade}"));
+        var how = new Button
+        {
+            Content = new FontIcon { Glyph = ((char)0xE946).ToString(), FontSize = 11 },
+            Padding = new Thickness(3, 1, 3, 1), VerticalAlignment = VerticalAlignment.Bottom,
+            Flyout = new Flyout { Content = MethodView() },
+        };
+        ToolTipService.SetToolTip(how, "How the grade is determined");
+        titleRow.Children.Add(how);
+        host.Children.Add(titleRow);
+
+        var table = new StackPanel { Spacing = 4 };
+        foreach (var c in failed) table.Children.Add(CheckRowView(c, c.Cap == report.Grade, session, secondary));
+        host.Children.Add(table);
+
+        // ---- the criteria met, folded ----
+        if (met.Count > 0)
+        {
+            var list = new StackPanel { Spacing = 4 };
+            foreach (var c in met) list.Children.Add(CheckRowView(c, false, session, secondary));
+            int applicable = met.Count(c => !c.NotApplicable);
+            var fold = new Expander
+            {
+                Header = failed.Count == 0 ? $"{applicable} criteria" : $"{applicable} criteria met",
+                Content = list,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                IsExpanded = false,
+            };
+            bool folded = false;   // folded once when shown (Uno opens a fresh Expander expanded)
+            fold.Loaded += (_, _) => { if (!folded) { folded = true; fold.IsExpanded = false; } };
+            host.Children.Add(fold);
+        }
+    }
+
+    /// <summary>How the grade is determined (ModelReportMath.GradingMethod), scrollable, for the info button.</summary>
+    private static FrameworkElement MethodView()
+    {
+        var panel = new StackPanel { Spacing = 8, MaxWidth = 460 };
+        foreach (var (title, text) in FilmSenseStudio.Analysis.ModelReportMath.GradingMethod)
+        {
+            panel.Children.Add(new TextBlock { Text = title, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            panel.Children.Add(new TextBlock { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Margin = new Thickness(0, -6, 0, 0) });
+        }
+
+        return new ScrollViewer { Content = panel, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0) };
+    }
+
+    /// <summary>One criterion on one line: the badge (the grade it allows, ✓ met, – not checked), the criterion, its value
+    /// and its limits; a failed criterion's fix on the right; notes (the other structures) on a second line. The
+    /// explanation is the row's tooltip.</summary>
+    private FrameworkElement CheckRowView(FilmSenseStudio.Analysis.GradeCheck c, bool emphasized,
+        FilmSenseStudio.Analysis.AnalysisSession session, Microsoft.UI.Xaml.Media.Brush secondary)
+    {
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        FrameworkElement badge;
+        if (c.Passed)
+        {
+            badge = new FontIcon
+            {
+                Glyph = ((char)(c.NotApplicable ? 0xE738 : 0xE73E)).ToString(), FontSize = 13,   // dash / check
+                Foreground = c.NotApplicable ? secondary : new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 76, 160, 110)),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            };
+        }
+        else
+        {
+            badge = new Border
+            {
+                Width = 22, Height = 20, CornerRadius = new CornerRadius(3), VerticalAlignment = VerticalAlignment.Center,
+                Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(GradeColor(c.Cap)),
+                Child = new TextBlock
+                {
+                    Text = c.Cap, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(c.Cap == "B" ? Windows.UI.Color.FromArgb(255, 30, 30, 30) : Microsoft.UI.Colors.White),
+                },
+            };
+        }
+
+        row.Children.Add(badge);
+
+        // (Foreground is only ever set to a real brush: a null brush hides the text.)
+        var name = new TextBlock
+        {
+            Text = c.Criterion, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
+            FontWeight = emphasized ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+        };
+        var value = new TextBlock { Text = c.Measured, FontSize = 13, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        if (c.NotApplicable) { name.Foreground = secondary; value.Foreground = secondary; }
+        var limits = new TextBlock { Text = c.Requirement, FontSize = 11, Foreground = secondary, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+        Grid.SetColumn(name, 1);
+        Grid.SetColumn(value, 2);
+        Grid.SetColumn(limits, 3);
+        row.Children.Add(name);
+        row.Children.Add(value);
+        row.Children.Add(limits);
+
+        var notes = c.Notes ?? Array.Empty<string>();
+        if (notes.Count > 0)
+        {
+            row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var noteLine = new TextBlock
+            {
+                Text = string.Join(" · ", notes), FontSize = 11, Foreground = secondary, TextWrapping = TextWrapping.Wrap,
+            };
+            Grid.SetRow(noteLine, 1);
+            Grid.SetColumn(noteLine, 1);
+            Grid.SetColumnSpan(noteLine, 3);
+            row.Children.Add(noteLine);
+        }
+
+        if (!string.IsNullOrEmpty(c.Info))
+            ToolTipService.SetToolTip(row, new TextBlock { Text = c.Info, TextWrapping = TextWrapping.Wrap, MaxWidth = 360 });
+
+        if (!c.Passed && c.Action != null)
+        {
+            // the Apply button reports back under the row
+            var feedback = new StackPanel();
+            Grid.SetRow(feedback, row.RowDefinitions.Count);
+            row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetColumn(feedback, 1);
+            Grid.SetColumnSpan(feedback, 3);
+            row.Children.Add(feedback);
+            var btn = MakeApplyButton(c.Action, feedback, session);
+            btn.MinWidth = 0;
+            btn.Padding = new Thickness(8, 2, 8, 2);
+            btn.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(btn, 4);
+            row.Children.Add(btn);
+        }
+
+        return row;
+    }
+
+    /// <summary>The grade's color: A blue, B gold, C amber, D and F red (the letter and the criteria badges).</summary>
+    private static Windows.UI.Color GradeColor(string grade) => grade switch
+    {
+        "A" => FsBlue,
+        "B" => FsGold,
+        "C" => Windows.UI.Color.FromArgb(255, 0xE0, 0x8A, 0x2E),
+        _ => Windows.UI.Color.FromArgb(255, 229, 72, 77),
+    };
+
+    /// <summary>A film's n (left axis) and k (right axis), each with its Monte Carlo 90 % range as a lighter shaded band.</summary>
     private static FrameworkElement NkBandPlot(FilmSenseStudio.Analysis.NkBand b)
     {
         var kColor = Windows.UI.Color.FromArgb(255, 0xC0, 0x62, 0x2B);
+        bool hasK = b.KHi.Max() > 1e-4;
+        // the bands first, so the n and k lines draw over them; a band is a fill only (no outline), out of the legend
         var series = new List<Controls.PlotSeries>
         {
-            new() { X = b.Wavelengths, Y = b.N, Name = "n", Color = FsBlue, Thickness = 2.2, YAxisId = "Primary", YAxisLabel = "n" },
-            new() { X = b.Wavelengths, Y = b.NLo, Name = "/n lo", Color = FsBlue, Thickness = 1, LineStyle = Controls.PlotLineStyle.Dash },
-            new() { X = b.Wavelengths, Y = b.NHi, Name = "/n hi", Color = FsBlue, Thickness = 1, LineStyle = Controls.PlotLineStyle.Dash },
+            new() { X = b.Wavelengths, Y = b.NHi, FillToY = b.NLo, FillOpacity = BandOpacity, Thickness = 0, Name = "/n range", Color = FsBlue, YAxisId = "Primary", YAxisLabel = "n" },
         };
-        if (b.KHi.Max() > 1e-4)
-        {
+        if (hasK)
+            series.Add(new() { X = b.Wavelengths, Y = b.KHi, FillToY = b.KLo, FillOpacity = BandOpacity, Thickness = 0, Name = "/k range", Color = kColor, YAxisId = "Secondary", YAxisLabel = "k" });
+        series.Add(new() { X = b.Wavelengths, Y = b.N, Name = "n", Color = FsBlue, Thickness = 2.2, YAxisId = "Primary", YAxisLabel = "n" });
+        if (hasK)
             series.Add(new() { X = b.Wavelengths, Y = b.K, Name = "k", Color = kColor, Thickness = 2.2, YAxisId = "Secondary", YAxisLabel = "k" });
-            series.Add(new() { X = b.Wavelengths, Y = b.KLo, Name = "/k lo", Color = kColor, Thickness = 1, LineStyle = Controls.PlotLineStyle.Dash, YAxisId = "Secondary" });
-            series.Add(new() { X = b.Wavelengths, Y = b.KHi, Name = "/k hi", Color = kColor, Thickness = 1, LineStyle = Controls.PlotLineStyle.Dash, YAxisId = "Secondary" });
-        }
 
-        bool hasK = b.KHi.Max() > 1e-4;
         var plot = new Controls.ScatterPlot { Height = 240, MinWidth = 560, ShowLegend = true, ShowSecondaryAxis = hasK };
         plot.SetSeriesAndRedraw(series, "Wavelength [nm]", $"Index Range: {b.Layer}");
         plot.EnableSmartLegend();
 
         // Max and min of the 90 % range at the wavelength under the cursor, in a box beside it.
         return WithInfo("Index Range",
-            "The film's n (and k) with the range the data allows. The dashed lines are the 90 % range from a Monte Carlo " +
-            $"simulation: {b.Draws} parameter sets drawn from the fit's error bars and their correlations, n and k computed " +
-            "for each, and the 5th to 95th percentile kept. Hover over the plot to read the range at any wavelength.",
+            "The film's n (and k) with its 90 % confidence range at each wavelength (shaded): the spread of n and k over the " +
+            "parameter sets the data supports. A Markov chain starts at the fit and steps through parameter space along the " +
+            "fit's covariance (every fitted parameter, thickness included, with their correlations), accepting each set by how " +
+            "well it fits: sets that fit badly are improbable, impossible ones (out of bounds, k < 0) are never taken. Where the " +
+            $"model is linear in its parameters this is exactly the covariance result. {b.Draws} effective samples. This is the " +
+            "precision within the chosen model. Hover to read the range at any wavelength.",
             IndexHoverTable(plot, b, hasK));
     }
+
+    /// <summary>Opacity of the index plot's range bands (light enough that the line and the grid show through).</summary>
+    private const double BandOpacity = 0.30;
 
     /// <summary>The index plot's hover box: a small table at the wavelength under the cursor — min, max and range across
     /// the top, n (and k) down the side.</summary>
@@ -790,7 +1010,7 @@ public sealed partial class ResultsPanel : UserControl
         for (int c = 0; c < 4; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         int rows = hasK ? 3 : 2;
         for (int r = 0; r < rows; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var mono = new Microsoft.UI.Xaml.Media.FontFamily("Consolas");
+        var mono = Services.AppFonts.Mono;
         TextBlock Cell(int r, int c, string text, bool bold = false)
         {
             var tb = new TextBlock
@@ -877,7 +1097,7 @@ public sealed partial class ResultsPanel : UserControl
     /// (hidden off the plot area). Replaces the plot's own dwell readout.</summary>
     private static FrameworkElement WithHoverBox(Controls.ScatterPlot plot, Func<double, string> text)
     {
-        var label = new TextBlock { FontSize = 12, FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas") };
+        var label = new TextBlock { FontSize = 12, FontFamily = Services.AppFonts.Mono };
         return WithHoverBox(plot, label, x => label.Text = text(x));
     }
 
@@ -923,13 +1143,13 @@ public sealed partial class ResultsPanel : UserControl
         return host;
     }
 
-    /// <summary>Fit Diff vs thickness (everything else refit), the thickness range (Fit Diff within 10 % of its minimum)
+    /// <summary>RMSE vs thickness (everything else refit), the thickness range (RMSE within 10 % of its minimum)
     /// shaded.</summary>
     private static FrameworkElement ThicknessScanPlot(FilmSenseStudio.Analysis.ThicknessScan t)
     {
         var series = new List<Controls.PlotSeries>
         {
-            new() { X = t.Thickness, Y = t.Mse, Name = "Fit Diff", Color = FsBlue, Thickness = 2, YAxisId = "Primary", YAxisLabel = "Fit Diff" },
+            new() { X = t.Thickness, Y = t.Mse, Name = "RMSE", Color = FsBlue, Thickness = 2, YAxisId = "Primary", YAxisLabel = "RMSE" },
             new() { X = t.Thickness, Y = t.Mse, Name = "/points", Color = FsBlue, IsScatter = true, MarkerSize = 5 },
         };
         var plot = new Controls.ScatterPlot { Height = 220, MinWidth = 560, ShowLegend = false };
@@ -977,13 +1197,13 @@ public sealed partial class ResultsPanel : UserControl
         }
 
         return WithInfo("Thickness Range",
-            "Fit Diff against the film's thickness. At each thickness the thickness is held and every other fit parameter " +
+            "RMSE against the film's thickness. At each thickness the thickness is held and every other fit parameter " +
             "is refit, so the curve shows how well the data pins the thickness down. The hatched band is the thickness " +
-            "range: the thicknesses whose Fit Diff stays within 10 % of the minimum. A narrow, deep minimum means a " +
+            "range: the thicknesses whose RMSE stays within 10 % of the minimum. A narrow, deep minimum means a " +
             "well-determined thickness; a flat curve or a second dip means it is not. Double-click the plot to zoom in on " +
             "the range, and again to zoom back out.",
             WithHoverBox(plot, x =>
-                $"{x:F1} nm\nFit Diff {Interp(t.Thickness, t.Mse, x):F2}\n" +
+                $"{x:F1} nm\nRMSE {Interp(t.Thickness, t.Mse, x):F2}\n" +
                 $"range {(t.RangeOpenLo ? "<" : "")}{lo:F1} – {hi:F1}{(t.RangeOpenHi ? "+" : "")} nm"));
     }
 
@@ -1055,7 +1275,7 @@ public sealed partial class ResultsPanel : UserControl
     private static async Task<List<string>> PickDataFilesAsync()
     {
         string[] extensions = { ".fs", ".txt", ".dat", ".bin" };
-        if (FilmSenseStudio.Services.LastFolder.Path is { } start)
+        if (FilmSenseStudio.Tutorial.NativeOpenFileDialog.StartFolder(FilmSenseStudio.Services.LastFolder.Path) is { } start)
         {
             IntPtr hwnd = App.MainWindow is null ? IntPtr.Zero : WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
             var picked = FilmSenseStudio.Tutorial.NativeOpenFileDialog.PickFiles(hwnd, start, "Add data", extensions);
@@ -1171,7 +1391,7 @@ public sealed partial class ResultsPanel : UserControl
         {
             if (lastResult == null) return;
             var tsvOut = new StringBuilder();
-            tsvOut.Append(lastFriendly ?? lastResult.ParamName).Append('\t').AppendLine("Fit Diff");
+            tsvOut.Append(lastFriendly ?? lastResult.ParamName).Append('\t').AppendLine("RMSE");
             for (int i = 0; i < lastResult.Values.Length; i++)
                 tsvOut.Append(lastResult.Values[i].ToString("G9")).Append('\t').AppendLine(lastResult.FitDiff[i].ToString("G9"));
             var pkg = new DataPackage();
@@ -1257,9 +1477,9 @@ public sealed partial class ResultsPanel : UserControl
                 {
                     new()
                     {
-                        X = result.Values, Y = result.FitDiff, Name = "Fit Diff",
+                        X = result.Values, Y = result.FitDiff, Name = "RMSE",
                         Color = FsRed, Thickness = 2.2,
-                        YAxisId = "Primary", YAxisLabel = "Fit Diff",
+                        YAxisId = "Primary", YAxisLabel = "RMSE",
                     },
                 };
                 if (double.IsFinite(result.BestFitValue) && double.IsFinite(result.MinFitDiff))
@@ -1268,18 +1488,18 @@ public sealed partial class ResultsPanel : UserControl
                     {
                         X = new[] { result.BestFitValue }, Y = new[] { result.MinFitDiff },
                         Name = "Best fit", Color = FsBlue, IsScatter = true, MarkerSize = 10,
-                        YAxisId = "Primary", YAxisLabel = "Fit Diff",
+                        YAxisId = "Primary", YAxisLabel = "RMSE",
                     });
                 }
-                plot.SetSeriesAndRedraw(series, friendly, "Fit Diff sensitivity");
+                plot.SetSeriesAndRedraw(series, friendly, "RMSE sensitivity");
                 plot.Visibility = Visibility.Visible;
 
                 int iMin = 0;
                 for (int i = 1; i < result.FitDiff.Length; i++)
                     if (result.FitDiff[i] < result.FitDiff[iMin]) iMin = i;
                 statusText.Text =
-                    $"Established minimum (fit before the sweep): Fit Diff {result.MinFitDiff:G4} at {result.BestFitValue:G5}.   " +
-                    $"Sweep minimum: Fit Diff {result.FitDiff[iMin]:G4} at {result.Values[iMin]:G5}. " +
+                    $"Established minimum (fit before the sweep): RMSE {result.MinFitDiff:G4} at {result.BestFitValue:G5}.   " +
+                    $"Sweep minimum: RMSE {result.FitDiff[iMin]:G4} at {result.Values[iMin]:G5}. " +
                     "A single sharp valley at the established minimum means the parameter is uniquely determined; " +
                     "several similar valleys or a flat curve mean the data cannot pin it down.";
                 statusText.Visibility = Visibility.Visible;

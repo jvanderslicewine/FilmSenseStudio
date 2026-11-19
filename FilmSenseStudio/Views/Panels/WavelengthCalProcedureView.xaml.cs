@@ -230,7 +230,7 @@ public sealed partial class WavelengthCalProcedureView : UserControl
         save.Click += (_, _) => WvlCalProcedureSettings.Save();
         _settingsState = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
         SettingsPanel.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { save, _settingsState } });
-        SettingsPanel.Children.Add(Note("The Fit Diff limits and the production-check tolerances are in Factory Setup ▸ Production History ▸ Alarm settings."));
+        SettingsPanel.Children.Add(Note("The RMSE limits and the production-check tolerances are in Factory Setup ▸ Production History ▸ Alarm settings."));
         ShowSettingsState();
     }
 

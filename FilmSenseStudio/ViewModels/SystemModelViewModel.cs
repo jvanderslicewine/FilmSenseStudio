@@ -22,7 +22,7 @@ namespace FilmSenseStudio.ViewModels;
 /// The System chip's editor in the Analysis panel (System Model mode): the LEDs in the fit, the system parameters
 /// grouped as on the instrument (each per LED, the same for all LEDs, or λ-dependent), the fits (joint, FS-1's
 /// sequence, every record) and the comparison with FS-1's own results for the selected record.
-/// Fit Diff is shown ×1000, as everywhere in FS Studio.
+/// RMSE is shown ×1000, as everywhere in FS Studio.
 /// </summary>
 public sealed partial class SystemModelViewModel : ObservableObject
 {
@@ -38,10 +38,10 @@ public sealed partial class SystemModelViewModel : ObservableObject
     public ObservableCollection<SystemLedViewModel> Leds { get; } = new();
     public ObservableCollection<SystemCompareRowViewModel> Comparison { get; } = new();
 
-    /// <summary>What the FS-1 comparison table shows: Fit Diff or one of FS-1's logged parameters.</summary>
+    /// <summary>What the FS-1 comparison table shows: RMSE or one of FS-1's logged parameters.</summary>
     private static readonly (string Name, Func<Fs1OpticsResult, double> Fs1, Func<SystemParameters, SpectralParameter>? Studio)[] Quantities =
     {
-        ("Fit Diff", f => f.OpticsFitDiff * 1000, null),
+        ("RMSE", f => f.OpticsFitDiff * 1000, null),
         ("Detector rotation", f => f.RotDet, p => p.RotDet),
         ("Compensator retardance", f => f.RetComp, p => p.RetComp),
         ("Compensator azimuth", f => f.RotComp, p => p.RotComp),
@@ -111,12 +111,12 @@ public sealed partial class SystemModelViewModel : ObservableObject
     }
 
     public string FitDiffText => double.IsFinite(_session.SystemFitDiff)
-        ? $"Fit Diff {(_session.SystemFitDiff * 1000).ToString("0.###", CultureInfo.InvariantCulture)}"
-        : "Fit Diff -";
+        ? $"RMSE {(_session.SystemFitDiff * 1000).ToString("0.###", CultureInfo.InvariantCulture)}"
+        : "RMSE -";
 
     public bool HasBatch => _session.CurrentSystemModel?.LastBatch != null;
 
-    /// <summary>Calibration data is open (not a simulation): fits, Fit Diff and the FS-1 comparison apply.</summary>
+    /// <summary>Calibration data is open (not a simulation): fits, RMSE and the FS-1 comparison apply.</summary>
     public bool HasMeasurement => _session.CurrentSystemModel?.Data.IsSimulation == false;
 
     public SystemModelViewModel()
@@ -217,7 +217,7 @@ public sealed partial class SystemModelViewModel : ObservableObject
             Status = r == null ? "Fit failed."
                 : !string.IsNullOrEmpty(r.Error) ? $"Fit failed: {r.Error}"
                 : r.Cancelled ? "Fit cancelled."
-                : $"{r.Method}: Fit Diff {outcome.Mse.ToString("0.###", CultureInfo.InvariantCulture)} ({watch.Elapsed.TotalSeconds:0.0} s).";
+                : $"{r.Method}: RMSE {outcome.Mse.ToString("0.###", CultureInfo.InvariantCulture)} ({watch.Elapsed.TotalSeconds:0.0} s).";
         }
         finally
         {
@@ -279,7 +279,7 @@ public sealed partial class SystemModelViewModel : ObservableObject
         Status = "System parameters reset to FS-1's starting values.";
     }
 
-    /// <summary>The Fit-all-records result as CSV: time, temperatures, Fit Diff (×1000) and every fitted value per
+    /// <summary>The Fit-all-records result as CSV: time, temperatures, RMSE (×1000) and every fitted value per
     /// record, then FS-1's logged values under the same names.</summary>
     public string BuildBatchCsv()
     {
@@ -299,7 +299,7 @@ public sealed partial class SystemModelViewModel : ObservableObject
         var fs1Keys = b.Fs1Series.Keys.ToList();
         var ci = CultureInfo.InvariantCulture;
         var sb = new StringBuilder();
-        var header = new List<string> { "Record", "Time [h]", "Temp", "SrcTemp", "Fit Diff (x1000)" };
+        var header = new List<string> { "Record", "Time [h]", "Temp", "SrcTemp", "RMSE (x1000)" };
         header.AddRange(keys.Select(k => IsFitDiff(k) ? $"{Name(k)} (x1000)" : Name(k)));
         header.AddRange(fs1Keys.Select(k => IsFitDiff(k) ? $"FS-1 {Name(k)} (x1000)" : $"FS-1 {Name(k)}"));
         sb.AppendLine(string.Join(",", header.Select(Quote)));
@@ -486,7 +486,7 @@ public sealed class SystemValueViewModel : INotifyPropertyChanged
     }
 }
 
-/// <summary>An LED: whether it takes part in fits, and its current Fit Diff (×1000).</summary>
+/// <summary>An LED: whether it takes part in fits, and its current RMSE (×1000).</summary>
 public sealed partial class SystemLedViewModel : ObservableObject
 {
     private readonly SystemModelState _state;

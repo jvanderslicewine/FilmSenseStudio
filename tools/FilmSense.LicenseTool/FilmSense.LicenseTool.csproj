@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Internal (never shipped): a verifier, selfcheck and dev-file tool for the engine's licensing code
+       (FilmSense.Core/Licensing, internal: fslicense is one of the engine's friends).
+       - verify-fixtures: the website's cross-language fixtures (test-fixtures/licensing) through the verifier;
+       - selfcheck: the verifier's rules and the client documents, with throwaway in-memory keys;
+       - selftest -root dir: the license store, state, tombstones, notices and entitlements, on a temporary folder
+         (never the real store), with throwaway keys and no network (spec step 7);
+       - selftest-net [-root dir]: the licensing client, the check-in scheduler and the request files against an
+         in-process localhost stub server that signs with throwaway keys; nothing reaches the real license servers
+         (spec step 11);
+       - selftest-sdk [-root dir]: the SDK's License facade and Guard, the filmsense license commands (in-process, and
+         as filmsense processes: the CLI is built beside this tool) and the native exports' code, against the same stub
+         (spec steps 6 and 13);
+       - make-client-fixtures dir: samples of the client documents for the website's test (spec step 5);
+       - trust: the keys a build trusts, with their fingerprints (the release gates run trust and selfcheck);
+       - issue: dev-key License-1 files, for testing only.
+       It makes no keys (only the website's scripts/licensing/make-signing-key.mjs does) and no production license
+       (only the license server does). Licensing spec §10 steps 4, 5, 7 and 11. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>fslicense</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\FilmSense.Sdk\FilmSense.Sdk.csproj" />
+    <ProjectReference Include="..\..\FilmSense.Core\FilmSense.Core.csproj" />
+    <!-- selftest-sdk runs the CLI's license commands in-process (LicenseCommand) and as filmsense processes -->
+    <ProjectReference Include="..\..\FilmSense.Cli\FilmSense.Cli.csproj" />
+  </ItemGroup>
+  <!-- selftest-studio checks FS Studio's licensing service and the texts its License page and activation screen show (spec
+       step 16): the app's two UI-free licensing files, compiled here as they are -->
+  <ItemGroup>
+    <Compile Include="..\..\FilmSenseStudio\Services\LicensingService.cs" Link="Studio\LicensingService.cs" />
+    <Compile Include="..\..\FilmSenseStudio\Services\LicensingViews.cs" Link="Studio\LicensingViews.cs" />
+  </ItemGroup>
+</Project>

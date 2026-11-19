@@ -2,13 +2,13 @@
 
 Date: 2026-11-03. Samples: 2L-04, 2L-10, 2L-12 in `Documents\FS-8 AI Test Datasets` (source paths and the measurement report are listed in `Dataset Index.csv`).
 
-No app code or recipe was changed for this. All numbers come from a scratch test harness that compiles the app's own forward model, fit and AI service. No network was retrained, so the "2 Lorentz" rows below are direct fits, not AI results. Fit Diff is on the app's scale (file `Fit_Diff` x 1000).
+No app code or recipe was changed for this. All numbers come from a scratch test harness that compiles the app's own forward model, fit and AI service. No network was retrained, so the "2 Lorentz" rows below are direct fits, not AI results. RMSE is on the app's scale (file `Fit_Diff` x 1000).
 
 ## Bottom line
 
 - **The AI's `metal` class can't represent NbTiN.** It was trained on Drude broadening up to 1.5 eV with one Lorentz. The measurement report's Drude-Lorentz has 4.78 eV and two Lorentz terms. The data, the engine and the SiO2 are fine.
-- **The second Lorentz is the main fix.** It takes Fit Diff at the known thicknesses from about 85 to about 6.
-- **Fitting the top layer's optics gets a good Fit Diff easily, but not the right thickness.** With all optics free, several different thickness pairs fit better than the report's answer. This is the problem to solve next.
+- **The second Lorentz is the main fix.** It takes RMSE at the known thicknesses from about 85 to about 6.
+- **Fitting the top layer's optics gets a good RMSE easily, but not the right thickness.** With all optics free, several different thickness pairs fit better than the report's answer. This is the problem to solve next.
 
 ## Decision
 
@@ -18,7 +18,7 @@ The AI will fit the top layer's properties, as it does for metal on SiO2 on Si. 
 
 Structure: Si / 2.00 nm native SiO2 (fixed) / thermal SiO2 / NbTiN. The optics came from a multi-sample fit of all three samples with shared n,k and a nominal 7 nm film. The report quotes roughly +/-4 nm on NbTiN and +/-14 nm on SiO2 for that fit, and calls these samples challenging.
 
-| Sample | NbTiN (nm) | SiO2 (nm) | Stored Fit Diff |
+| Sample | NbTiN (nm) | SiO2 (nm) | Stored RMSE |
 |---|---|---|---|
 | 2L-04 | 6.84 | 105.54 | 1.7 |
 | 2L-10 | 7.16 | 103.92 | 2.2 |
@@ -33,7 +33,7 @@ NbTiN n,k table:
 
 Report's Drude-Lorentz: e1_inf 1 (fixed), wp 9.1816, G 4.776; Lorentz 1 Amp 5.5819, En 3.5251, Br 0.50787; Lorentz 2 Amp 5.2414, En 1.5906, Br 1.9887. These map directly to the app's Drude and Lorentz forms (rms n,k against the table: 0.01).
 
-Check of the engine: with the table, the app gives Fit Diff 2.71 / 2.32 / 2.91 and returns the report's thicknesses to about 0.01 nm.
+Check of the engine: with the table, the app gives RMSE 2.71 / 2.32 / 2.91 and returns the report's thicknesses to about 0.01 nm.
 
 ## 2. What the AI does today
 
@@ -44,14 +44,14 @@ Check of the engine: with the table, the app gives Fit Diff 2.71 / 2.32 / 2.91 a
 | 2L-12 | Cauchy 64.4 nm, 21.61 | 10.71, 4.7 / 137.4 nm | 15.70 |
 
 1. **Wrong starting thicknesses.** The stack network proposes 2.8-4.3 nm on 131-157 nm. It predicts a Drude broadening of about 1.0 eV, inside what it trained on. The scan reaches only +/-6 % on the SiO2 (+/-30 % on films under 30 nm), so about 106 nm is never tried.
-2. **The fit settles in the wrong place.** Even started at the true thicknesses with the network's optics, the one-Lorentz model drifts to about 10 / 128 nm (Fit Diff 13.6-14.4). During these fits the app's wide bounds let the Lorentz broadening reach 26-79 eV.
+2. **The fit settles in the wrong place.** Even started at the true thicknesses with the network's optics, the one-Lorentz model drifts to about 10 / 128 nm (RMSE 13.6-14.4). During these fits the app's wide bounds let the Lorentz broadening reach 26-79 eV.
 3. **Cauchy stands.** A metal stack is level 4, so with the 35 % per level rule it must reach about 3.3 to replace a Cauchy at 23. This rule is doing its job: the 10-11 models have the wrong thicknesses.
 
 ## 3. Which dispersion can represent NbTiN
 
 Random starts, bounded fits, all three samples. Other limits as trained today (Einf 1-5, Ep 4-16, Lorentz Amp 0-30, Br 0.3-4, En 1-6).
 
-| Dispersion | Fit Diff at report's thicknesses | Starts reaching 3.3 or less, thicknesses free (of 60) |
+| Dispersion | RMSE at report's thicknesses | Starts reaching 3.3 or less, thicknesses free (of 60) |
 |---|---|---|
 | 1 Lorentz, Drude Br to 1.5 eV (today) | 83.6-86.1 | 0 |
 | 1 Lorentz, Drude Br to 6 eV | 17.2-19.7 | 0 |
@@ -83,7 +83,7 @@ An earlier "about 8 eV" suggestion was too high: there's no gain above 6 eV.
 
 Drude + 2 Lorentz, all optics and both thicknesses free, starts seeded from the report:
 
-| Sample | Fit Diff | NbTiN / SiO2 (nm) | Einf | Ep | Drude Br | Lorentz 1 Amp, Br, En | Lorentz 2 Amp, Br, En |
+| Sample | RMSE | NbTiN / SiO2 (nm) | Einf | Ep | Drude Br | Lorentz 1 Amp, Br, En | Lorentz 2 Amp, Br, En |
 |---|---|---|---|---|---|---|---|
 | 2L-04 | 0.23 | 14.2 / 119.5 | 3.40 | 4.26 | 1.59 | 2.07, 0.90, 4.38 | 12.0, 2.42, 1.31 |
 | 2L-04 | 0.28 | 12.9 / 117.7 | 3.99 | 4.21 | 1.36 | 1.79, 0.78, 3.79 | 12.1, 2.57, 1.41 |
@@ -93,7 +93,7 @@ Drude + 2 Lorentz, all optics and both thicknesses free, starts seeded from the 
 | 2L-12 | 0.27 | 14.2 / 119.3 | 3.30 | 3.93 | 1.43 | 2.10, 0.88, 4.46 | 13.19, 2.51, 1.32 |
 | 2L-12 | 0.52 | 7.0 / 130.2 | 3.24 | 5.53 | 1.30 | 4.33, 3.03, 4.81 | 20.18, 2.29, 1.34 |
 
-For comparison, the optics refit at the report's thicknesses (Fit Diff 5.8-6.1):
+For comparison, the optics refit at the report's thicknesses (RMSE 5.8-6.1):
 
 | Sample | Einf | Ep | Drude Br | Lorentz 1 Amp, Br, En | Lorentz 2 Amp, Br, En |
 |---|---|---|---|---|---|
@@ -101,7 +101,7 @@ For comparison, the optics refit at the report's thicknesses (Fit Diff 5.8-6.1):
 | 2L-10 | 0.83 | 7.97 | 3.80 | 5.93, 0.54, 3.52 | 7.40, 2.38, 1.62 |
 | 2L-12 | 0.72 | 7.69 | 4.10 | 5.83, 0.53, 3.52 | 9.88, 2.45, 1.57 |
 
-With free thicknesses in the bounded test, the fits reaching 3.3 or less ended at 4.8-15.3 nm on 104-133 nm. So the SiO2 thickness isn't independent while the top layer's optics float, and Fit Diff alone can't pick the right pair. Fit Diffs under 1 from 10 free parameters are probably fitting noise too.
+With free thicknesses in the bounded test, the fits reaching 3.3 or less ended at 4.8-15.3 nm on 104-133 nm. So the SiO2 thickness isn't independent while the top layer's optics float, and RMSE alone can't pick the right pair. RMSEs under 1 from 10 free parameters are probably fitting noise too.
 
 ### Ideas for being choosy (none tested)
 

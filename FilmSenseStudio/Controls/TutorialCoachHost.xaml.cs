@@ -48,7 +48,7 @@ public sealed partial class TutorialCoachHost : UserControl
     private int _checkInsThisStep;
 
     /// <summary>
-    /// Compact live-session snapshot for the composer: current Fit Diff, film parameters and
+    /// Compact live-session snapshot for the composer: current RMSE, film parameters and
     /// their fit flags, and — on the nudging steps — the actual psi-peak misalignment, so the
     /// narrator can say "come down about twenty nanometers" instead of generic advice.
     /// </summary>
@@ -60,7 +60,7 @@ public sealed partial class TutorialCoachHost : UserControl
             var sb = new System.Text.StringBuilder();
 
             double mse = session.ComputeCurrentMse();
-            if (double.IsFinite(mse)) sb.Append($"Fit Diff {mse:0.###}. ");
+            if (double.IsFinite(mse)) sb.Append($"RMSE {mse:0.###}. ");
 
             var film = session.Model?.Layers?.FirstOrDefault(
                 l => !l.IsSubstrate && l.Material is FilmSenseStudio.Model.CauchyModel);

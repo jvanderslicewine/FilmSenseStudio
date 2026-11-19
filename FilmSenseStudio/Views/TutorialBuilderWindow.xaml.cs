@@ -25,7 +25,7 @@ public sealed partial class TutorialBuilderWindow : Window
     public TutorialBuilderWindow()
     {
         InitializeComponent();
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1220, 860));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32 { Width = 1220, Height = 860 });
 
         CompletionCombo.ItemsSource = Enum.GetNames<TutorialCompletionKind>();
         PrepareCombo.ItemsSource = Enum.GetNames<TutorialPrepareAction>();

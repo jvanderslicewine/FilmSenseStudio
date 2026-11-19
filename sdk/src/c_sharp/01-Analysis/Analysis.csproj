@@ -1,0 +1,37 @@
+<Project Sdk="Uno.Sdk/6.7.49">
+  <!--
+    FilmSense SDK example 1: Analysis. FS Studio's model builder, data and model files, Fit with its statistics, the AI fit.
+    The example is AnalysisPage.cs (Program.cs only starts it; TestHooks.cs lets Film Sense test it).
+      dotnet run -f net10.0-desktop        (Windows and macOS)
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-desktop</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <UnoSingleProject>true</UnoSingleProject>
+    <AssemblyName>FilmSenseAnalysis</AssemblyName>
+    <RootNamespace>AnalysisExample</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationTitle>FilmSense SDK Analysis</ApplicationTitle>
+    <ApplicationId>com.filmsense.sdk.analysis</ApplicationId>
+    <ApplicationPublisher>Film Sense</ApplicationPublisher>
+    <UnoFeatures>Skia;</UnoFeatures>
+    <NoWarn>$(NoWarn);NU1507;Uno0001</NoWarn>
+  </PropertyGroup>
+
+  <!-- Inside the FS Studio source tree it runs on the SDK's current source; elsewhere on the packages. -->
+  <ItemGroup Condition="Exists('..\..\..\..\FilmSense.Sdk.Ui\FilmSense.Sdk.Ui.csproj')">
+    <ProjectReference Include="..\..\..\..\FilmSense.Sdk.Ui\FilmSense.Sdk.Ui.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="!Exists('..\..\..\..\FilmSense.Sdk.Ui\FilmSense.Sdk.Ui.csproj')">
+    <PackageReference Include="FilmSense.Sdk.Ui" Version="0.2.*" />
+  </ItemGroup>
+
+  <!-- the sample measurement -->
+  <ItemGroup Condition="Exists('..\..\..\..\FilmSenseStudio\Examples\TransparentFilm\SiNx on Si.fs')">
+    <Content Include="..\..\..\..\FilmSenseStudio\Examples\TransparentFilm\SiNx on Si.fs" Link="data\SiNx on Si.fs" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('..\..\data\SiNx on Si.fs')">
+    <Content Include="..\..\data\SiNx on Si.fs" Link="data\SiNx on Si.fs" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

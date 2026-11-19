@@ -1,0 +1,23 @@
+<Project>
+  <!-- The XML documentation of a shipped SDK assembly keeps to its public API: the compiler also writes the /// comments
+       of internal and private members (and of generated code), which describe how the SDK works inside. After each
+       compile the internal xmldoc tool removes them from the file in obj (the copy in bin and in the package follow).
+       The paths use $(IntermediateOutputPath) inside the targets: this file is imported in the project body, before the
+       SDK sets that property, so a property defined here at evaluation would see it empty.
+       The tool is built only when its source changes and is otherwise run as it is: builds running at the same time
+       (the native library's platforms, the packages) then only read it. -->
+  <PropertyGroup>
+    <XmlDocToolDir>$(MSBuildThisFileDirectory)</XmlDocToolDir>
+    <XmlDocToolDll>$(MSBuildThisFileDirectory)bin\Release\net10.0\xmldoc.dll</XmlDocToolDll>
+  </PropertyGroup>
+  <Target Name="BuildXmlDocTool" Inputs="$(XmlDocToolDir)Program.cs;$(XmlDocToolDir)xmldoc.csproj" Outputs="$(XmlDocToolDll)">
+    <Exec Command="dotnet build &quot;$(XmlDocToolDir)xmldoc.csproj&quot; -c Release -nologo -v q" />
+  </Target>
+  <Target Name="KeepXmlDocsPublic" AfterTargets="CoreCompile" DependsOnTargets="BuildXmlDocTool"
+          Condition="'$(GenerateDocumentationFile)' == 'true'"
+          Inputs="@(IntermediateAssembly);@(DocFileItem)" Outputs="$(IntermediateOutputPath)xmldoc.stamp">
+    <WriteLinesToFile File="$(IntermediateOutputPath)xmldoc.refs" Lines="@(ReferencePath->'%(FullPath)')" Overwrite="true" />
+    <Exec Command="dotnet &quot;$(XmlDocToolDll)&quot; --strip &quot;@(IntermediateAssembly->'%(FullPath)')&quot; &quot;@(DocFileItem->'%(FullPath)')&quot; &quot;$(IntermediateOutputPath)xmldoc.refs&quot;" />
+    <Touch Files="$(IntermediateOutputPath)xmldoc.stamp" AlwaysCreate="true" />
+  </Target>
+</Project>

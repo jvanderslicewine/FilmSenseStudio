@@ -16,11 +16,11 @@ using static ProductionTables;
 /// <summary>
 /// Factory Setup ▸ Production History: every calibration value reported for each system, each re-checked
 /// against the CURRENT production history (that system left out, as for a new calibration) — values
-/// outside the production limits are red, with the average and range on hover; a Fit Diff over its fixed
+/// outside the production limits are red, with the average and range on hover; an RMSE over its fixed
 /// Wavelength Calibration limit is red with the limit on hover.
 ///  • One system, All data (the default when a system is picked): each of its records, newest first — the
 ///    spectrometer lineshapes, every procedure step's values, and the final lineshapes.
-///  • One quantity (an LED's lineshape, or a step value such as the straight-through Fit Diff) across every
+///  • One quantity (an LED's lineshape, or a step value such as the straight-through RMSE) across every
 ///    record shown, by date, with the average and σ of the rows.
 /// The filter choices are STATIC (kept while clicking around; the view is recreated on every navigation);
 /// the single quantity is remembered across restarts (default: the LED nearest 633 nm).

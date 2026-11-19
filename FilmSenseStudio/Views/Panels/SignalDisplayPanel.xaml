@@ -53,22 +53,22 @@
             </Grid.ColumnDefinitions>
             <StackPanel VerticalAlignment="Bottom">
                 <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Align X" />
-                <TextBlock FontFamily="Consolas" FontSize="15" Text="{Binding AlignXValueText}" />
+                <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" FontSize="15" Text="{Binding AlignXValueText}" />
             </StackPanel>
             <StackPanel Grid.Column="1" VerticalAlignment="Bottom">
                 <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Align Y" />
-                <TextBlock FontFamily="Consolas" FontSize="15" Text="{Binding AlignYValueText}" />
+                <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" FontSize="15" Text="{Binding AlignYValueText}" />
             </StackPanel>
             <StackPanel
                 Grid.Column="2"
                 VerticalAlignment="Bottom"
                 Visibility="{Binding HasAngleDetector, Converter={StaticResource BoolToVisibilityConverter}}">
                 <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Angle" />
-                <TextBlock FontFamily="Consolas" FontSize="15" Text="{Binding AngleValueText}" />
+                <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" FontSize="15" Text="{Binding AngleValueText}" />
             </StackPanel>
             <StackPanel Grid.Column="3" VerticalAlignment="Bottom">
                 <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Signal" />
-                <TextBlock FontFamily="Consolas" FontSize="15" Text="{Binding SignalValueText}" />
+                <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" FontSize="15" Text="{Binding SignalValueText}" />
             </StackPanel>
         </Grid>
         <Grid Grid.Row="1" Grid.Column="1" RowSpacing="10">

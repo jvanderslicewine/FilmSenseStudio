@@ -1,4 +1,5 @@
-// Stand-ins for the app's Services the physics sources touch (the WinUI app's versions read Windows settings).
+// Stand-ins for the engine's Services the physics sources touch (FsPhysics compiles only the physics folders of
+// FilmSense.Core, not its settings, logging and unit services).
 using System;
 
 namespace FilmSenseStudio.Services

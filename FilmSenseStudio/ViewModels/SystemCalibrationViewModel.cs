@@ -154,7 +154,7 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Ends the run: the dialog shows Succeeded / Failed / Cancelled and the Calibration Fit Diff (×1000); the
+    /// Ends the run: the dialog shows Succeeded / Failed / Cancelled and the Calibration RMSE (×1000); the
     /// instrument's messages and calibration values go to the production screens (Factory Setup ▸ Instrument via
     /// <see cref="SystemCalibrationRecord"/>; in Factory Setup mode, the production history) and the log.
     /// </summary>
@@ -170,7 +170,7 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
         };
         ResultTitle = $"System Calibration {outcome}";
         ResultDetail = o.State == FsSystemCalState.Cancelled ? "The previous calibration is unchanged."
-            : o.SystemFitDiff is { } fitDiff ? $"Calibration Fit Diff: {fitDiff * 1000:0.00}"
+            : o.SystemFitDiff is { } fitDiff ? $"Calibration RMSE: {fitDiff * 1000:0.00}"
             : "";
 
         string message = o.State == FsSystemCalState.Cancelled

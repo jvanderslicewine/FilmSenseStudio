@@ -64,11 +64,11 @@ public sealed partial class GraphsViewModel
         return list;
     }
 
-    /// <summary>Dynamic-tab quantities: Fit Diff, FS-1's straight-through Psi/Delta/P drift, each fitted or logged
+    /// <summary>Dynamic-tab quantities: RMSE, FS-1's straight-through Psi/Delta/P drift, each fitted or logged
     /// parameter, FS-1's other logged per-LED values, the measured matrix elements and the record's temperatures and alignment.</summary>
     private List<string> SystemDynamicNames(SystemModelState s)
     {
-        var names = new List<string> { "Fit Diff" };
+        var names = new List<string> { "RMSE" };
         var loggedCols = s.Data.Records.Count > 0 ? s.Data.Records[0].LedLogged : new Dictionary<string, double[]>();
         IEnumerable<string> LoggedLabels(bool drift) => InstrumentMatrixData.LoggedLedColumns
             .Where(c => c.Drift == drift && loggedCols.ContainsKey(c.Column)).Select(c => c.Label);
@@ -93,7 +93,7 @@ public sealed partial class GraphsViewModel
     /// <summary>The value key behind a dynamic-tab name ("Detector rotation" → "RotDet").</summary>
     private static string SystemDynamicKey(SystemModelState s, string name)
     {
-        if (name == "Fit Diff") return "FitDiff";
+        if (name == "RMSE") return "FitDiff";
         foreach (var sp in s.Parameters.All)
         {
             if (name == sp.Label) return sp.Key;
@@ -292,7 +292,7 @@ public sealed partial class GraphsViewModel
         var batch = s.LastBatch;
         var logged = Logged(s);
         int done = batch?.Completed ?? 0;
-        double scale = key == "FitDiff" ? 1000 : 1;   // Fit Diff ×1000, as everywhere in FS Studio
+        double scale = key == "FitDiff" ? 1000 : 1;   // RMSE ×1000, as everywhere in FS Studio
         bool anyStudio = false, anyFs1 = false;
         for (int led = 0; led < wl.Length; led++)
         {

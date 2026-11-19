@@ -9,6 +9,12 @@ reflectance simultaneously with ellipsometry via the multi-sample optimizer.
 WPF/.NET. All C# is therefore unverified by build. The numerical cores were validated in Python.
 First task in VS Code: **build the solution and fix compile errors**, then test behavior.
 
+> **Project layout since 2026-11-14:** the UI-free engine (Model, Optimization, Data, DataProcess, SystemModel, most
+> of Analysis, the AI inference and instrument services) lives in the `FilmSense.Core` library (.NET 10, no Windows
+> dependencies) with the same subfolders and namespaces. A path below such as `FilmSenseStudio/Model/...` is now
+> `FilmSense.Core/Model/...`. The WinUI app (`FilmSenseStudio/`) references it and, at startup
+> (`Services/WindowsHost.cs`), points the engine's settings store and local data folder at the packaged app's.
+
 ---
 
 ## What the user wants (overall)

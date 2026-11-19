@@ -93,7 +93,7 @@
                             Command="{Binding ConnectAndVerifyCommand}"
                             Content="Connect and verify"
                             Style="{StaticResource AccentButtonStyle}" />
-                        <TextBlock FontFamily="Consolas" Text="{Binding ConnectionDetail}" TextWrapping="Wrap" />
+                        <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" Text="{Binding ConnectionDetail}" TextWrapping="Wrap" />
                         <TextBlock Text="{Binding HardwareDetail}" TextWrapping="Wrap" />
                         <TextBlock
                             FontSize="12"
@@ -151,7 +151,7 @@
                             Command="{Binding RunVerificationMeasureCommand}"
                             Content="Measure Native Ox"
                             Style="{StaticResource AccentButtonStyle}" />
-                        <TextBlock FontFamily="Consolas" Text="{Binding MeasurementResultText}" TextWrapping="Wrap" />
+                        <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" Text="{Binding MeasurementResultText}" TextWrapping="Wrap" />
                     </StackPanel>
 
                     <!-- QC pads -->
@@ -170,7 +170,7 @@
                         <ItemsControl ItemsSource="{Binding QcPadResults}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate x:DataType="setup:QcPadMeasurementResult">
-                                    <TextBlock FontFamily="Consolas" Text="{x:Bind Summary}" TextWrapping="Wrap" />
+                                    <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" Text="{x:Bind Summary}" TextWrapping="Wrap" />
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>

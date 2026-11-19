@@ -162,7 +162,7 @@ public sealed class MapViewModel
 
     /// <summary>
     /// The map results dropdown: per-point fit results (app fit when available - fitted parameters, the derived
-    /// Additional Parameters and Fit Diff - otherwise the file's stored results) plus the hardware/measurement parameters.
+    /// Additional Parameters and RMSE - otherwise the file's stored results) plus the hardware/measurement parameters.
     /// </summary>
     public List<string> ResultQuantities
     {
@@ -176,7 +176,7 @@ public sealed class MapViewModel
             {
                 list.AddRange(map.FitResultNames);
                 list.AddRange(DerivedQuantityList().Select(d => d.Name));
-                list.Add("Fit Diff");
+                list.Add("RMSE");
             }
             else
             {
@@ -250,7 +250,7 @@ public sealed class MapViewModel
     {
         var map = _session.CurrentMap;
         if (map == null || !map.HasAppFitResults) return;
-        SetQuantity(map.FitResultNames.Count > 0 ? map.FitResultNames[0] : "Fit Diff");
+        SetQuantity(map.FitResultNames.Count > 0 ? map.FitResultNames[0] : "RMSE");
     }
 
     /// <summary>Title shown above the large map.</summary>
@@ -387,7 +387,7 @@ public sealed class MapViewModel
                 "Avg Intensity" => p.AvgIntensity,
                 "X-Align" => p.AlignX,
                 "Y-Align" => p.AlignY,
-                "Fit Diff" => map.FitMse != null && i < map.FitMse.Count ? map.FitMse[i] : double.NaN,
+                "RMSE" => map.FitMse != null && i < map.FitMse.Count ? map.FitMse[i] : double.NaN,
                 _ when appIdx >= 0 => At(i < map.FitResultValues.Count ? map.FitResultValues[i] : null, appIdx),
                 _ when derived != null => derived[i],
                 _ when fileIdx >= 0 => At(p.ParamValues, fileIdx),

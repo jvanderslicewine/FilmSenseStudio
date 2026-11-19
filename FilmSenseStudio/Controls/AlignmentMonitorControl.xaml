@@ -150,7 +150,7 @@
                 FontSize="12"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 Text="Alignment" />
-            <TextBlock FontFamily="Consolas" FontSize="13" Text="{Binding AlignXyText}" />
+            <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" FontSize="13" Text="{Binding AlignXyText}" />
             <StackPanel
                 Spacing="1"
                 ToolTipService.ToolTip="The angle detector (front-align detector) senses the angle of incidence and sample tilt; the instrument uses it to correct the angle of incidence."
@@ -159,16 +159,16 @@
                     FontSize="12"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     Text="Angle Detector" />
-                <TextBlock FontFamily="Consolas" FontSize="13" Text="{Binding AngleDetectorText}" />
+                <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" FontSize="13" Text="{Binding AngleDetectorText}" />
             </StackPanel>
             <StackPanel Spacing="1" ToolTipService.ToolTip="{Binding SignalRangeText}">
                 <TextBlock
-                    FontFamily="Consolas"
+                    FontFamily="{StaticResource FsMonoFontFamily}"
                     FontSize="13"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     Text="{Binding IntensityText}" />
                 <TextBlock
-                    FontFamily="Consolas"
+                    FontFamily="{StaticResource FsMonoFontFamily}"
                     FontSize="13"
                     Text="{Binding SignalPercentText}" />
             </StackPanel>

@@ -49,7 +49,7 @@ public sealed class MeasurementCoordinator
     // ---- Live per-point auto-fit (active only when a model is loaded during a scan) -----
     private int _liveFitInFlight;                       // Interlocked guard: 1 while a fit runs
     private readonly object _liveFitGate = new();
-    private List<string> _liveFitNames;                 // model-param names (+ "Fit Diff"); established on first fit
+    private List<string> _liveFitNames;                 // model-param names (+ "RMSE"); established on first fit
     private readonly Dictionary<string, List<double>> _liveFitSeries = new(StringComparer.Ordinal);
     private int _liveFitCount;
 
@@ -342,12 +342,12 @@ public sealed class MeasurementCoordinator
                 {
                     if (_liveFitNames == null)
                     {
-                        _liveFitNames = new List<string>(values.Keys) { "Fit Diff" };
+                        _liveFitNames = new List<string>(values.Keys) { "RMSE" };
                         foreach (var nm in _liveFitNames) _liveFitSeries[nm] = new List<double>();
                     }
                     foreach (var nm in _liveFitNames)
                     {
-                        double val = nm == "Fit Diff" ? mse : (values.TryGetValue(nm, out var x) ? x : double.NaN);
+                        double val = nm == "RMSE" ? mse : (values.TryGetValue(nm, out var x) ? x : double.NaN);
                         _liveFitSeries[nm].Add(val);
                     }
                     _liveFitCount++;

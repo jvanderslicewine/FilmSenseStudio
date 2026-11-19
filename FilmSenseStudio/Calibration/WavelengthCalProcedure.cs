@@ -50,7 +50,7 @@ public enum WvlProcStep
 ///     sent to the instrument;
 ///  5. the final System Calibration.
 /// Every result is logged as it comes in one production-history record (<see cref="ProductionRecord.Stages"/>).
-/// A Fit Diff over its limit (<see cref="ProductionAlarms"/>) or a value outside the production limits is
+/// An RMSE over its limit (<see cref="ProductionAlarms"/>) or a value outside the production limits is
 /// flagged and the operator chooses Continue or Cancel. Cancelling sets <see cref="CalibrationRequired"/>
 /// (measuring disabled, "Calibration Required") until the procedure completes or a System Calibration succeeds.
 /// A singleton: a run survives navigating away from Factory Setup (the views are rebuilt on every visit).
@@ -488,7 +488,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             values["Overloads"] = s.Overloads;
             values["AlignX"] = s.AlignX;
             values["AlignY"] = s.AlignY;
-            for (int i = 0; i < s.FitDiffPerWavelength.Count; i++) values[$"Fit Diff LED{i + 1}"] = s.FitDiffPerWavelength[i];
+            for (int i = 0; i < s.FitDiffPerWavelength.Count; i++) values[$"RMSE LED{i + 1}"] = s.FitDiffPerWavelength[i];
             var stage = new CalStage
             {
                 Kind = CalStageKind.StraightThrough, Time = DateTime.Now, Values = values,
@@ -532,7 +532,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             };
             await CheckStageAsync(stage, ct);
             if (o.Succeeded && kind == CalStageKind.FinalSystemCal)
-                Detail = $"Final System Calibration succeeded (Fit Diff {o.SystemFitDiff * 1000:0.000}).";
+                Detail = $"Final System Calibration succeeded (RMSE {o.SystemFitDiff * 1000:0.000}).";
             return;
         }
     }
@@ -652,7 +652,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
         ShowProgress = false;
         WriteFinalWvlCal(final);
         Update(rec => rec.FinalLeds = final);
-        Detail = $"Wavelength-cal fit: Fit Diff {r.PlainFitDiff:0.000} → {r.LineshapeFitDiff:0.000} with {terms.Count} lineshape values fitted. " +
+        Detail = $"Wavelength-cal fit: RMSE {r.PlainFitDiff:0.000} → {r.LineshapeFitDiff:0.000} with {terms.Count} lineshape values fitted. " +
                  (Simulated ? "Final lineshapes: simulated (not written to an instrument)." : "Final lineshapes written to the instrument.");
     }
 

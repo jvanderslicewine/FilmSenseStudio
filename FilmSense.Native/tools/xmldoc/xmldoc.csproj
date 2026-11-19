@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- INTERNAL build tool: keeps an assembly's XML documentation to its public API. The compiler writes the /// comments
+       of internal and private members (and of generated code) into the file too, and those describe the inside.
+       Run by FilmSense.Sdk and FilmSense.Sdk.Ui after compiling (strip); as a release check, without strip it lists
+       what would be removed and exits with 1. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Reflection.MetadataLoadContext" Version="10.0.0" />
+  </ItemGroup>
+</Project>

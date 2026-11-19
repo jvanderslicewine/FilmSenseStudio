@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    FilmSense native library: the FilmSense SDK compiled to machine code (Native AOT) with a plain C interface
+    (include/filmsense.h), for C, C++, Python, LabVIEW and any language that can call a C library. No .NET is
+    needed on the user's computer. Output: filmsense.dll (Windows), libfilmsense.dylib (macOS).
+    Build: build-native.ps1 here (one folder per platform under sdk/bin). Internal: this folder holds the AI files' key.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>filmsense</AssemblyName>
+    <RootNamespace>FilmSense.Native</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <!-- protection: no stack-trace method names and no debug symbols in what ships -->
+    <IlcGenerateStackTraceData>false</IlcGenerateStackTraceData>
+    <!-- names only for what Reflection.xml keeps, not for every type the code touches -->
+    <IlcGenerateCompleteTypeMetadata>false</IlcGenerateCompleteTypeMetadata>
+    <DebugType>none</DebugType>
+    <NoWarn>$(NoWarn);IL2026;IL2104;IL3050;IL3053</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="tools\**" />
+    <None Remove="tools\**" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FilmSense.Sdk\FilmSense.Sdk.csproj" />
+    <ProjectReference Include="..\FilmSense.Core\FilmSense.Core.csproj" />
+    <!-- only the classes files are read into keep their names (see Reflection.xml); the engine's names are dropped -->
+    <TrimmerRootDescriptor Include="Reflection.xml" />
+  </ItemGroup>
+</Project>

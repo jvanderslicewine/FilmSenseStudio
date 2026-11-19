@@ -377,7 +377,7 @@
                   dead read) and summarized so setting changes show a measurable effect.  -->
             <TextBlock
                 Grid.Row="3"
-                FontFamily="Consolas"
+                FontFamily="{StaticResource FsMonoFontFamily}"
                 FontSize="12"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 Text="{Binding CaptureStatsText}"
@@ -415,7 +415,7 @@
                         Background="Transparent"
                         BorderThickness="0"
                         Click="CopyResults_Click"
-                        ToolTipService.ToolTip="Copy the results table (all columns, including Fit Diff) as tab-separated text — paste into a spreadsheet or notes">
+                        ToolTipService.ToolTip="Copy the results table (all columns, including RMSE) as tab-separated text — paste into a spreadsheet or notes">
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <FontIcon FontSize="13" Glyph="&#xE8C8;" />
                             <TextBlock FontSize="12" Text="Copy" />

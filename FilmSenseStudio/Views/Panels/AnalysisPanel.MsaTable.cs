@@ -193,7 +193,7 @@ public sealed partial class AnalysisPanel
             var r = await session.AutoMsaAsync(t => dq.TryEnqueue(() => _vm.FitStatus = t), System.Threading.CancellationToken.None);
             if (r != null)
                 _vm.FitStatus = $"Auto MSA: per sample thickness{(r.Added.Count > 0 ? ", " + string.Join(", ", r.Added) : "")}. " +
-                                $"Fit Diff {r.MseBefore:F2} → {r.MseAfter:F2}.";
+                                $"RMSE {r.MseBefore:F2} → {r.MseAfter:F2}.";
             RefreshMsaTable();
         }
         catch (System.Exception ex)
@@ -319,7 +319,7 @@ public sealed partial class AnalysisPanel
         var value = new TextBlock
         {
             Text = p.Value.ToString("G6", CultureInfo.CurrentCulture),
-            FontFamily = new FontFamily("Consolas"),
+            FontFamily = Services.AppFonts.Mono,
             FontSize = 13,
             VerticalAlignment = VerticalAlignment.Center,
             FontWeight = LayerLook.Weight(p.Fit),

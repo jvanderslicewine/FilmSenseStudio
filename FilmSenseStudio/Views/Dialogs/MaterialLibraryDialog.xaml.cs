@@ -304,7 +304,7 @@ public sealed partial class MaterialLibraryDialog : ContentDialog
 
     private static async Task<string?> PickFileAsync(params string[] extensions)
     {
-        if (FilmSenseStudio.Services.LastFolder.Path is { } start && App.MainWindow is not null)
+        if (NativeOpenFileDialog.StartFolder(FilmSenseStudio.Services.LastFolder.Path) is { } start && App.MainWindow is not null)
         {
             var h = WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow);
             var picked = NativeOpenFileDialog.PickFiles(h, start, "Browse materials", extensions);

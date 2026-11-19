@@ -318,13 +318,7 @@ public sealed class LayerRowViewModel : ObservableObject
     /// <summary>Shape-combo entries, index-aligned with <see cref="GradeProfile"/>.</summary>
     internal static readonly string[] ProfileNames = { "Linear", "Exponential", "Parabolic", "S-curve" };
 
-    internal static string ProfileLabel(GradeProfile p) => p switch
-    {
-        GradeProfile.Exponential => "Exponential",
-        GradeProfile.Parabolic => "Parabolic",
-        GradeProfile.SCurve => "S-curve",
-        _ => "Linear",
-    };
+    internal static string ProfileLabel(GradeProfile p) => GradeProfileNames.Label(p);
 
     private static string MaterialKindLabel(IMaterialModel material) => material?.MaterialType switch
     {

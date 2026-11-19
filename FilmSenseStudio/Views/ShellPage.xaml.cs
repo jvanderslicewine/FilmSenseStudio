@@ -19,6 +19,10 @@ public sealed partial class ShellPage : Page
     {
         InitializeComponent();
 
+        // A build that trusts no license key (every release before launch step L1) can't activate anything, so it shows
+        // no License item (nor the Options card or the status-bar line), and the pane is as it was before licensing.
+        if (!LicensingService.HasLicensing) NavView.FooterMenuItems.Remove(LicenseNavItem);
+
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         _navigation = new NavigationService(ContentFrame);
 
@@ -39,6 +43,9 @@ public sealed partial class ShellPage : Page
         ViewModels.PlotStudioState.OpenRequested += OnPlotStudioRequested;
         FactorySetupSettings.Current.Changed += OnFactorySetupSettingsChanged;
         ApplyFactorySetupVisibility();
+        LicenseUi.LicensePageRequested += OpenLicensePage;
+        if (LicensingService.Current is { } licensing) licensing.Changed += OnLicensingChanged;
+        UpdateLicenseIndicators();
 
         if (SetupSettings.Current.ShowWizardOnStartup && !SetupSettings.Current.HasCompletedSetup)
         {
@@ -55,13 +62,22 @@ public sealed partial class ShellPage : Page
             _navigation.Navigate(typeof(DashboardPage));
         }
 
+#if HAS_UNO
+        QueueCompactItemFix();
+        NavView.PaneClosed += (_, _) => QueueCompactItemFix();
+#endif
+
         ClockText.Text = DateTime.Now.ToString("HH:mm:ss");
         _clockTimer.Start();
         UpdateConnectionStatus(AppServices.FsApi.ConnectionState);
 
-        // Auto-connect to the last-used instrument on startup (if enabled and not in simulation).
+        // Auto-connect to the last-used instrument on startup (if enabled and not in simulation). Only the primary
+        // instance does: a second copy must not fight the first over the instrument's single FS-API session (SingleInstance).
+        // A factory-first launch (Factory Setup opens on startup) doesn't either, as MeasurementViewModel: the persisted
+        // address is a competing unit there, and the technician connects explicitly from the Factory screen.
         var s = InstrumentSettings.Current;
-        if (s.AutoConnect && !s.UseSimulation && !string.IsNullOrWhiteSpace(s.Address)
+        bool factoryFirst = FactorySetupSettings.Current.ModeEnabled && FactorySetupSettings.Current.OpenOnStartup;
+        if (s.AutoConnect && !s.UseSimulation && SingleInstance.IsPrimary && !factoryFirst && !string.IsNullOrWhiteSpace(s.Address)
             && AppServices.FsApi.ConnectionState == FsConnectionState.Disconnected)
         {
             _ = TryConnectAsync(s.Address);
@@ -140,6 +156,39 @@ public sealed partial class ShellPage : Page
         TutorialBuilderBridge.Changed -= OnBuilderBridgeChanged;
         ViewModels.PlotStudioState.OpenRequested -= OnPlotStudioRequested;
         FactorySetupSettings.Current.Changed -= OnFactorySetupSettingsChanged;
+        LicenseUi.LicensePageRequested -= OpenLicensePage;
+        if (LicensingService.Current is { } licensing) licensing.Changed -= OnLicensingChanged;
+    }
+
+    // ---- licensing: the nav dot and the status bar (licensing spec §8.12) ---------
+
+    // raised on the UI thread
+    private void OnLicensingChanged(object? sender, EventArgs e) => UpdateLicenseIndicators();
+
+    /// <summary>The License item's dot (a notice, a term warning, a deactivation Film Sense hasn't got) and the status
+    /// bar's line (a notice, a term warning, or the reason once the license stopped in this session; never a failed
+    /// check). Neither shows in a build that trusts no license key (<see cref="LicensingService.HasLicensing"/>).</summary>
+    private void UpdateLicenseIndicators()
+    {
+        var view = LicensingService.HasLicensing ? LicensingService.Current?.View : null;
+        // without a trusted key the License item was removed before it loaded, and the Uno build never sets its dot's field
+        if (LicenseDot != null) LicenseDot.Visibility = view?.Attention == true ? Visibility.Visible : Visibility.Collapsed;
+        string? text = view?.StatusBarText;
+        LicenseStatusText.Text = text ?? string.Empty;
+        ToolTipService.SetToolTip(LicenseStatusButton, text);
+        LicenseStatusButton.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void LicenseStatusButton_Click(object sender, RoutedEventArgs e) => OpenLicensePage();
+
+    /// <summary>Shows the License page (the status bar's line, the Options card).</summary>
+    private void OpenLicensePage()
+    {
+        if (!LicensingService.HasLicensing) return;
+        if (!ReferenceEquals(NavView.SelectedItem, LicenseNavItem))
+            NavView.SelectedItem = LicenseNavItem;   // SelectionChanged navigates
+        else
+            _navigation.Navigate(typeof(LicensePage));
     }
 
     // Changed fires on the UI thread (the Options toggles run there).
@@ -147,7 +196,11 @@ public sealed partial class ShellPage : Page
 
     private void ApplyFactorySetupVisibility()
     {
+#if HAS_UNO
+        const bool enabled = false;   // Factory Setup (StellarNet wavelength calibration, production tools) is Windows-only
+#else
         bool enabled = FactorySetupSettings.Current.ModeEnabled;
+#endif
         FactorySetupNavItem.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
 
         // If the mode is switched OFF while the Factory Setup page is showing, return home.
@@ -220,8 +273,38 @@ public sealed partial class ShellPage : Page
         }
     }
 
+#if HAS_UNO
+    /// <summary>
+    /// macOS (Uno): the selected item can keep the 14 px right margin its content grid reserves for the expand
+    /// chevron, although the closed compact pane shows icons only. The grid's slot is then 26 px wide and its layout
+    /// clip cut off the Home icon's right stroke until the pointer passed over it. Each item gets the closed-compact
+    /// state WinUI gives it (no margin) whenever the pane is closed.
+    /// </summary>
+    private void QueueCompactItemFix() => _dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () =>
+    {
+        if (NavView.DisplayMode != NavigationViewDisplayMode.Compact || NavView.IsPaneOpen) return;
+        foreach (var item in NavView.MenuItems.Concat(NavView.FooterMenuItems).OfType<NavigationViewItem>())
+            if (FindDescendant<Microsoft.UI.Xaml.Controls.Primitives.NavigationViewItemPresenter>(item) is { } presenter)
+                VisualStateManager.GoToState(presenter, "ClosedCompactAndTopLevelItem", false);
+    });
+
+    private static T? FindDescendant<T>(DependencyObject node) where T : class
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+        {
+            var child = VisualTreeHelper.GetChild(node, i);
+            if (child is T t) return t;
+            if (FindDescendant<T>(child) is { } found) return found;
+        }
+        return null;
+    }
+#endif
+
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
+#if HAS_UNO
+        QueueCompactItemFix();
+#endif
         // Settings merged into Options (the nav settings gear is hidden).
         if (args.SelectedItem is NavigationViewItem item)
         {
@@ -235,6 +318,9 @@ public sealed partial class ShellPage : Page
                     break;
                 case "factorysetup":
                     _navigation.Navigate(typeof(FactorySetupPage));
+                    break;
+                case "license":
+                    _navigation.Navigate(typeof(LicensePage));
                     break;
                 default:
                     _navigation.Navigate(typeof(DashboardPage));

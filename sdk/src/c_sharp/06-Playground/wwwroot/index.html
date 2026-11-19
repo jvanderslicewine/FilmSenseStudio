@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FilmSense SDK Playground</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <img src="fs-monogram.png" alt="" class="logo">
+  <h1>FilmSense SDK Playground</h1>
+  <span id="version" class="dim"></span>
+  <span class="grow"></span>
+  <span id="license" class="chip"></span>
+</header>
+
+<div id="error" class="error hidden"></div>
+
+<main>
+  <!-- ======================= left: data and building ======================= -->
+  <section class="col">
+    <div class="card">
+      <h2>Measurement</h2>
+      <div class="row">
+        <select id="exampleSel" class="grow"></select>
+        <button id="openExample">Open</button>
+      </div>
+      <div class="row">
+        <button id="openFileBtn" class="grow">Open a data file…</button>
+        <input id="dataFile" type="file" accept=".fs,.txt,.dat" hidden>
+      </div>
+      <div id="dataInfo" class="dim small"></div>
+    </div>
+
+    <div class="card">
+      <h2>Model</h2>
+      <label class="lbl">New model on a substrate</label>
+      <div class="row">
+        <input id="substrate" list="libList" value="Si" class="grow" placeholder="Library material">
+        <button id="newModel">New</button>
+      </div>
+      <label class="lbl">Ready-made model</label>
+      <div class="row">
+        <select id="prebuiltSel" class="grow"></select>
+        <button id="usePrebuilt">Use</button>
+      </div>
+      <div class="row">
+        <button id="openModelBtn" class="grow">Open a model file…</button>
+        <input id="modelFile" type="file" accept=".mod,.json" hidden>
+      </div>
+      <label class="lbl">AI fit (finds the structure)</label>
+      <div class="row">
+        <select id="aiSubstrate" class="grow"></select>
+        <button id="aiFit" class="accent">AI fit</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Add a layer</h2>
+      <div class="row">
+        <select id="kind" class="grow">
+          <option value="library">Library material</option>
+          <option value="cauchy">Cauchy</option>
+          <option value="cauchyfs">Cauchy FS</option>
+          <option value="tl">Tauc-Lorentz</option>
+          <option value="gaussian">Gaussian oscillator</option>
+          <option value="drude">Drude (metal)</option>
+          <option value="ema">EMA mix</option>
+        </select>
+      </div>
+      <div id="kindFields"></div>
+      <div class="grid2">
+        <label class="lbl">Name (optional)<input id="layerName" placeholder="from the material"></label>
+        <label class="lbl">Thickness, nm<input id="thickness" type="number" value="100" step="any"></label>
+      </div>
+      <div class="row">
+        <label class="check"><input id="fitThickness" type="checkbox" checked> fit thickness</label>
+        <span class="grow"></span>
+        <select id="where"></select>
+      </div>
+      <button id="addLayer" class="accent wide">Add layer</button>
+    </div>
+
+    <div class="card">
+      <h2>Model options</h2>
+      <div class="row">
+        <label class="check"><input id="roughOn" type="checkbox"> surface roughness</label>
+        <input id="roughD" type="number" value="2" step="any" class="num" title="nm"> <span class="dim small">nm</span>
+      </div>
+      <label class="check"><input type="checkbox" data-option="nonUniformity"> thickness non-uniformity</label>
+      <label class="check"><input type="checkbox" data-option="angleSpread"> angle spread</label>
+      <label class="check"><input type="checkbox" data-option="backsideReflection"> backside reflection</label>
+      <label class="check"><input type="checkbox" data-option="depolarization"> fit depolarization</label>
+      <label class="check"><input type="checkbox" data-option="ledCorrection"> LED bandwidth correction</label>
+    </div>
+  </section>
+
+  <!-- ======================= center: the model ======================= -->
+  <section class="col">
+    <div class="card">
+      <div class="row">
+        <h2 class="grow">Model diagram</h2>
+        <label class="dim small">digits
+          <select id="digits"><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select>
+        </label>
+        <a class="btn" href="/download/diagram" download>Diagram .svg</a>
+        <a class="btn" href="/download/model" download>Model .mod</a>
+      </div>
+      <div id="diagram" class="diagram"></div>
+    </div>
+
+    <div class="card">
+      <h2>Layers <span class="dim small">(top first; edit values, tick fit, × removes)</span></h2>
+      <div id="layers"></div>
+      <div id="globals"></div>
+    </div>
+  </section>
+
+  <!-- ======================= right: fitting ======================= -->
+  <section class="col">
+    <div class="card">
+      <div class="row">
+        <div class="grow">
+          <div class="dim small">RMSE</div>
+          <div id="rmse" class="big">–</div>
+        </div>
+        <label class="dim small">iterations <input id="iters" type="number" value="100" class="num"></label>
+        <button id="fit" class="accent">Fit</button>
+      </div>
+      <div id="fitInfo" class="dim small"></div>
+      <table id="fitTable" class="tbl"></table>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <h2 class="grow">Data and model</h2>
+        <select id="angleSel"></select>
+      </div>
+      <div id="chart" class="chart"></div>
+      <div class="legend"><span class="sw n"></span>N <span class="sw c"></span>C <span class="sw s"></span>S
+        <span class="dim small">· points measured, lines model</span></div>
+    </div>
+
+    <div class="card">
+      <h2>Model as text</h2>
+      <pre id="text"></pre>
+    </div>
+  </section>
+</main>
+
+<datalist id="libList"></datalist>
+
+<!-- Required by the FilmSense SDK license: visible, uncovered, full size whenever the program is open. -->
+<div id="fs-badge" class="badge" title="This program uses the FilmSense SDK">
+  <img src="fs-monogram.png" alt="">
+  <span>Powered by Film Sense</span>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

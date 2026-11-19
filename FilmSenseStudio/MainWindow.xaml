@@ -47,6 +47,8 @@
             </TitleBar.IconSource>
         </TitleBar>
 
-        <views:ShellPage Grid.Row="1" />
+        <!--  The shell, or (only while the build switch FilmSenseLicensingEnforced is on, for a computer not licensed at
+              start) the start-up activation screen (licensing spec §8.12a); set in code.  -->
+        <Border x:Name="ContentHost" Grid.Row="1" />
     </Grid>
 </Window>

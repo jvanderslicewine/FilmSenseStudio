@@ -78,11 +78,24 @@ public static class ProductionHistory
     {
         LoadError = null;
         if (!File.Exists(path)) return new();
+        static void RenameLegacyValueNames(ProductionRecord r)
+        {
+            // Records saved before the goodness-of-fit number was renamed name it "Fit Diff": same value, now "RMSE".
+            foreach (var stage in r.Stages ?? new())
+                foreach (var key in stage.Values.Keys.Where(k => k.Contains("Fit Diff", StringComparison.Ordinal)).ToList())
+                {
+                    string renamed = key.Replace("Fit Diff", "RMSE", StringComparison.Ordinal);
+                    if (!stage.Values.ContainsKey(renamed)) stage.Values[renamed] = stage.Values[key];
+                    stage.Values.Remove(key);
+                }
+        }
         try
         {
             // Files from before the single-file history may still hold deleted records: skip them.
-            return (JsonSerializer.Deserialize<HistoryFile>(File.ReadAllText(path), JsonOpts)?.Records ?? new())
+            var records = (JsonSerializer.Deserialize<HistoryFile>(File.ReadAllText(path), JsonOpts)?.Records ?? new())
                 .Where(r => !r.Deleted).ToList();
+            foreach (var r in records) RenameLegacyValueNames(r);
+            return records;
         }
         catch (Exception ex)
         {

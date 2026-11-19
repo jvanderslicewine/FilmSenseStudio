@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <!-- Inside the FS Studio source tree it runs on the SDK's current source; elsewhere on the package. -->
+  <ItemGroup Condition="Exists('..\..\..\..\FilmSense.Sdk\FilmSense.Sdk.csproj')">
+    <ProjectReference Include="..\..\..\..\FilmSense.Sdk\FilmSense.Sdk.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="!Exists('..\..\..\..\FilmSense.Sdk\FilmSense.Sdk.csproj')">
+    <PackageReference Include="FilmSense.Sdk" Version="0.2.*" />
+  </ItemGroup>
+  <!-- the sample measurement(s), copied next to the program (found from Visual Studio as well as dotnet run) -->
+  <ItemGroup>
+    <Content Include="..\..\data\*.fs" Link="data\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

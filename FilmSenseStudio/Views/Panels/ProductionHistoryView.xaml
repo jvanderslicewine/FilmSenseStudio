@@ -32,7 +32,7 @@
                 MinWidth="200"
                 FontSize="12"
                 SelectionChanged="Filter_SelectionChanged"
-                ToolTipService.ToolTip="What to show: with one system selected, All data shows each of its calibrations in full. Or one quantity — an LED's lineshape, or a calibration value such as the straight-through Fit Diff — across every calibration, by date, with its average and σ." />
+                ToolTipService.ToolTip="What to show: with one system selected, All data shows each of its calibrations in full. Or one quantity — an LED's lineshape, or a calibration value such as the straight-through RMSE — across every calibration, by date, with its average and σ." />
             <ComboBox
                 x:Name="SystemFilter"
                 Grid.Column="1"
@@ -117,11 +117,11 @@
                         <NumberBox
                             Width="220"
                             HorizontalAlignment="Left"
-                            Header="Fit Diff tolerance (σ)"
+                            Header="RMSE tolerance (σ)"
                             Minimum="0.5"
                             SmallChange="0.5"
                             SpinButtonPlacementMode="Compact"
-                            ToolTipService.ToolTip="A Fit Diff above the production average + this many σ is flagged (only a worse fit counts). Default 2 — tighter than the other values."
+                            ToolTipService.ToolTip="An RMSE above the production average + this many σ is flagged (only a worse fit counts). Default 2 — tighter than the other values."
                             Value="{Binding FitDiffToleranceSigma, Mode=TwoWay}" />
                         <NumberBox
                             Width="220"
@@ -134,7 +134,7 @@
                             Value="{Binding ParamToleranceSigma, Mode=TwoWay}" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Spacing="6">
-                        <TextBlock FontWeight="SemiBold" Text="Wavelength Calibration limits (Fit Diff ×1000)" />
+                        <TextBlock FontWeight="SemiBold" Text="Wavelength Calibration limits (RMSE ×1000)" />
                         <NumberBox
                             Width="220"
                             HorizontalAlignment="Left"
@@ -142,7 +142,7 @@
                             Minimum="0.001"
                             SmallChange="0.05"
                             SpinButtonPlacementMode="Compact"
-                            ToolTipService.ToolTip="The straight-through calibration's Fit Diff must be at or below this (×1000; default 0.4 = 0.0004)."
+                            ToolTipService.ToolTip="The straight-through calibration's RMSE must be at or below this (×1000; default 0.4 = 0.0004)."
                             Value="{Binding StraightThroughLimit, Mode=TwoWay}" />
                         <NumberBox
                             Width="220"
@@ -151,7 +151,7 @@
                             Minimum="0.001"
                             SmallChange="0.05"
                             SpinButtonPlacementMode="Compact"
-                            ToolTipService.ToolTip="The first System Calibration's Sys. Cal. Fit Diff must be at or below this (×1000; default 0.7 = 0.0007)."
+                            ToolTipService.ToolTip="The first System Calibration's Sys. Cal. RMSE must be at or below this (×1000; default 0.7 = 0.0007)."
                             Value="{Binding SystemCalLimit, Mode=TwoWay}" />
                         <NumberBox
                             Width="220"
@@ -160,7 +160,7 @@
                             Minimum="0.001"
                             SmallChange="0.1"
                             SpinButtonPlacementMode="Compact"
-                            ToolTipService.ToolTip="The thermal-oxide pads' Fit Diff after fitting the LED lineshapes must be at or below this (×1000; default 4.0 = 0.004)."
+                            ToolTipService.ToolTip="The thermal-oxide pads' RMSE after fitting the LED lineshapes must be at or below this (×1000; default 4.0 = 0.004)."
                             Value="{Binding WvlFitLimit, Mode=TwoWay}" />
                         <NumberBox
                             Width="220"
@@ -169,7 +169,7 @@
                             Minimum="0.001"
                             SmallChange="0.05"
                             SpinButtonPlacementMode="Compact"
-                            ToolTipService.ToolTip="The final System Calibration's Sys. Cal. Fit Diff must be at or below this (×1000; default 0.7 = 0.0007)."
+                            ToolTipService.ToolTip="The final System Calibration's Sys. Cal. RMSE must be at or below this (×1000; default 0.7 = 0.0007)."
                             Value="{Binding FinalCalLimit, Mode=TwoWay}" />
                     </StackPanel>
                 </Grid>

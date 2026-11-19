@@ -30,7 +30,7 @@ public static class TutorialSampleStore
     /// <summary>Relative window (%) of target Cauchy A before scroll steps advance.</summary>
     public const double CauchyATolerancePercent = 10.0;
 
-    /// <summary>Required relative Fit Diff drop to keep an added complexity term.</summary>
+    /// <summary>Required relative RMSE drop to keep an added complexity term.</summary>
     public const double ComplexityImprovementFraction = 0.20;
 
     /// <summary>Max |Δλ| (nm) between measured and model Ψ-peak wavelengths to advance thickness coaching.</summary>

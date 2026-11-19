@@ -17,7 +17,7 @@
             TextWrapping="Wrap" />
         <TextBlock
             x:Name="FilesText"
-            FontFamily="Consolas"
+            FontFamily="{StaticResource FsMonoFontFamily}"
             FontSize="12"
             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
             TextWrapping="Wrap" />

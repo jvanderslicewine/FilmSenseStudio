@@ -169,7 +169,7 @@
                 <TextBlock
                     FontSize="11"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="Tip: drag on eps-2 to ZOOM; the fit / Fit Diff honor only the visible (zoomed) wavelengths. Double-click to zoom to extents (fit everything). Drag handles — center sets energy/amplitude, side handles set broadening (0.3 eV default). After the first oscillator, Shift+click eps-2 to drop one matched to the reference; then adjust only via handles or parameters."
+                    Text="Tip: drag on eps-2 to ZOOM; the fit / RMSE honor only the visible (zoomed) wavelengths. Double-click to zoom to extents (fit everything). Drag handles — center sets energy/amplitude, side handles set broadening (0.3 eV default). After the first oscillator, Shift+click eps-2 to drop one matched to the reference; then adjust only via handles or parameters."
                     TextWrapping="Wrap" />
             </StackPanel>
         </ScrollViewer>

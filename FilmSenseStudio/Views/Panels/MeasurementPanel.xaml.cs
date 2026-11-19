@@ -589,12 +589,17 @@ public sealed partial class MeasurementPanel : UserControl
         {
             try
             {
+#if HAS_UNO
+                await Task.CompletedTask;
+                string? pickedPath = Tutorial.MacFileDialogs.PickFiles(folder, "Choose a folder", Array.Empty<string>(), folders: true).FirstOrDefault();
+#else
                 var picker = new FolderPicker();
                 picker.FileTypeFilter.Add("*");
                 if (App.MainWindow is not null)
                     WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
-                var picked = await picker.PickSingleFolderAsync();
-                if (picked is not null) { folder = picked.Path; folderText.Text = folder; }
+                string? pickedPath = (await picker.PickSingleFolderAsync())?.Path;
+#endif
+                if (pickedPath is not null) { folder = pickedPath; folderText.Text = folder; }
             }
             catch (Exception ex) { Services.AppLog.Error("Folder picker failed", ex); }
         };

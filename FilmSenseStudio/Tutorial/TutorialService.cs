@@ -136,11 +136,11 @@ public sealed class TutorialService
     {
         if (!step.ShowFitDiffComparison)
         {
-            // Inject current Fit Diff into "note baseline" steps.
+            // Inject current RMSE into "note baseline" steps.
             if (step.Id.StartsWith("note-fitdiff", StringComparison.OrdinalIgnoreCase)
                 && double.IsFinite(_baselineMse))
             {
-                return $"{step.Body}\n\nCurrent Fit Diff: {Fmt(_baselineMse)}";
+                return $"{step.Body}\n\nCurrent RMSE: {Fmt(_baselineMse)}";
             }
             return step.Body;
         }
@@ -152,11 +152,11 @@ public sealed class TutorialService
 
         double pct = before > 0 ? (before - after) / before * 100.0 : double.NaN;
         string verdict = ImprovedEnough(before, after)
-            ? "Fit Diff dropped by ~20% or more — this complexity earned its place; keep it."
+            ? "RMSE dropped by ~20% or more — this complexity earned its place; keep it."
             : "~20% reduction was not achieved, so a Reset is needed to remove the unused complexity.";
 
         string head = string.IsNullOrWhiteSpace(step.Body) ? "" : step.Body + "\n\n";
-        return $"{head}Fit Diff\nBefore: {Fmt(before)}\nAfter: {Fmt(after)}\nChange: {FmtPct(pct)}\n\n{verdict}";
+        return $"{head}RMSE\nBefore: {Fmt(before)}\nAfter: {Fmt(after)}\nChange: {FmtPct(pct)}\n\n{verdict}";
     }
 
     public void SkipStep()

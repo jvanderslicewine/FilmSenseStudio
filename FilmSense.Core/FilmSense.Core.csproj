@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    FilmSense.Core: the UI-free engine of FS Studio — optical models, fitting, data files, analysis session, AI
+    inference and the instrument link. No Windows or UI dependencies, so the same library runs on Windows and macOS,
+    under the desktop app and under the SDK.
+
+    Namespaces stay FilmSenseStudio.* so saved files keep their "$type" names (see LegacyTypeBinder, which also keeps
+    writing the assembly name "FilmSenseStudio" so older versions of the app can still open new files).
+    The host app supplies where settings and local data live (SettingsStore.Values, AppPaths.LocalDataFolder).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>FilmSense.Core</AssemblyName>
+    <RootNamespace>FilmSenseStudio</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="FilmSense.Sdk" />
+  </ItemGroup>
+  <!-- the app (and the test harness, built under the same assembly name), the native SDK library and the CLI (both
+       "filmsense") and the internal license tool (fslicense, tools\FilmSense.LicenseTool) use internal members of the
+       engine. Never in the engine the SDK's NuGet package carries (FilmSense.Native\build-dotnet.ps1 packs with
+       FsSdkPackage=true): its only friend is FilmSense.Sdk. -->
+  <ItemGroup Condition="'$(FsSdkPackage)' != 'true'">
+    <InternalsVisibleTo Include="FilmSenseStudio" />
+    <InternalsVisibleTo Include="filmsense" />
+    <InternalsVisibleTo Include="fslicense" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(FsSdkPackage)' == 'true'">
+    <Compile Remove="Analysis\TrainingSetGenerator.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.29.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <!-- the AI training-set generator (the app's right-click Generate) and its Parquet writer stay out of the engine the
+         SDK package carries -->
+    <PackageReference Include="Parquet.Net" Version="6.1.0" Condition="'$(FsSdkPackage)' != 'true'" />
+  </ItemGroup>
+</Project>

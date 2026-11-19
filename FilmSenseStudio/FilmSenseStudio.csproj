@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.26100.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>FilmSenseStudio</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -106,6 +106,11 @@
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 
+  <!-- The UI-free engine: models, fitting, data files, analysis session, AI inference, instrument link. -->
+  <ItemGroup>
+    <ProjectReference Include="..\FilmSense.Core\FilmSense.Core.csproj" />
+  </ItemGroup>
+
   <!--
     Defining the "Msix" ProjectCapability here allows the Single-project MSIX Packaging
     Tools extension to be activated for this project even if the Windows App SDK Nuget
@@ -183,4 +188,28 @@
     <AppxBundlePlatforms>x64|arm64</AppxBundlePlatforms>
     <AppInstallerUri>c:\</AppInstallerUri>
   </PropertyGroup>
+
+  <!--
+    The build switch FilmSenseLicensingEnforced (licensing spec §8.12): false in Debug and in every release before launch
+    step L7, so FS Studio opens without a license and offers the License page. At L7 the Release value becomes true:
+      <FilmSenseLicensingEnforced Condition="'$(FilmSenseLicensingEnforced)' == '' and '$(Configuration)' == 'Release'">true</FilmSenseLicensingEnforced>
+    and the gate below then requires the production keys fs-2026-1 and fs-2027-1. The code sees it only as the compile-time
+    constant FS_LICENSING_ENFORCED (..\Directory.Build.targets), never through settings or the environment. A test build
+    turns it on with -p:FilmSenseLicensingEnforced=true. FilmSenseLicensingEnforceAfter is gone (there is no grace date).
+  -->
+  <PropertyGroup>
+    <FilmSenseLicensingEnforced Condition="'$(FilmSenseLicensingEnforced)' == ''">false</FilmSenseLicensingEnforced>
+  </PropertyGroup>
+
+  <!--
+    Release gate for MSIX packages (licensing spec §8.2, build step 6): with GenerateAppxPackageOnBuild=true the build
+    stops before anything is restored or compiled when it trusts the development key, or when FilmSenseLicensingEnforced
+    is true and it isn't the production marker trusting fs-2026-1 and fs-2027-1; once those pass, fslicense trust and
+    fslicense selfcheck run. The rules are FilmSenseLicenseReleaseGate in ..\Directory.Build.targets.
+  -->
+  <PropertyGroup>
+    <FilmSenseLicenseGateWhat>an MSIX package of FS Studio (GenerateAppxPackageOnBuild=true)</FilmSenseLicenseGateWhat>
+  </PropertyGroup>
+  <Target Name="FilmSenseMsixLicenseGate" BeforeTargets="Restore;PrepareForBuild"
+          Condition="'$(GenerateAppxPackageOnBuild)' == 'true'" DependsOnTargets="FilmSenseLicenseReleaseGate" />
 </Project>

@@ -13,7 +13,7 @@ namespace FilmSenseStudio.ViewModels;
 /// <summary>
 /// Factory Setup ▸ Production History: every calibration value reported for each system (the spectrometer
 /// lineshapes, the Wavelength Calibration procedure's steps, System Calibrations), with the production check
-/// and the alarm settings (σ tolerances and the procedure's fixed Fit Diff limits — session edits until Save).
+/// and the alarm settings (σ tolerances and the procedure's fixed RMSE limits — session edits until Save).
 /// The view renders the tables; this keeps the records and the settings. Attach/Detach follow the view's
 /// Loaded/Unloaded (the view and this are rebuilt on every navigation).
 /// </summary>
@@ -99,7 +99,7 @@ public sealed partial class ProductionHistoryViewModel : ObservableObject
 
     // ---- alarm settings ----
 
-    /// <summary>Production check: Fit Diffs flagged above the average + this many σ.</summary>
+    /// <summary>Production check: RMSEs flagged above the average + this many σ.</summary>
     public double FitDiffToleranceSigma
     {
         get => ProductionAlarms.FitDiffSigma;
@@ -113,7 +113,7 @@ public sealed partial class ProductionHistoryViewModel : ObservableObject
         set { if (value > 0) ProductionAlarms.ParamSigma = value; }
     }
 
-    // The procedure's fixed Fit Diff limits, shown ×1000 (the Fit Diff scale everywhere in the app).
+    // The procedure's fixed RMSE limits, shown ×1000 (the RMSE scale everywhere in the app).
     public double StraightThroughLimit { get => LimitX1000(CalStageKind.StraightThrough); set => SetLimitX1000(CalStageKind.StraightThrough, value); }
     public double SystemCalLimit { get => LimitX1000(CalStageKind.SystemCal); set => SetLimitX1000(CalStageKind.SystemCal, value); }
     public double WvlFitLimit { get => LimitX1000(CalStageKind.WvlModelFit); set => SetLimitX1000(CalStageKind.WvlModelFit, value); }

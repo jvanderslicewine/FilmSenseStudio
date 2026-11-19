@@ -26,7 +26,7 @@ internal static class ProductionTables
             FontSize = header ? 11 : 12,
             FontWeight = header ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
         };
-        if (!header) t.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas");
+        if (!header) t.FontFamily = Services.AppFonts.Mono;
         Grid.SetColumn(t, col);
         Grid.SetRow(t, row);
         return t;
@@ -40,24 +40,24 @@ internal static class ProductionTables
     public static string FieldFormat(int f) => f == ProductionCheck.FAsym ? "+0.000;-0.000"
         : f is ProductionCheck.FMixL or ProductionCheck.FMixR ? "F3" : "F2";
 
-    /// <summary>The fit error is shown as Fit Diff (×1000), like the Results tab.</summary>
+    /// <summary>The fit error is shown as RMSE (×1000), like the Results tab.</summary>
     public static double FieldScale(int f) => f == ProductionCheck.FErr ? 1000.0 : 1.0;
 
     public static string FieldText(int f, double v) => (v * FieldScale(f)).ToString(FieldFormat(f));
 
     public static string FieldHeader(int f) => f == ProductionCheck.FEn ? "P (nm)" : ProductionCheck.FieldName(f);
 
-    /// <summary>Header cell for a field (Fit Diff explains itself on hover).</summary>
+    /// <summary>Header cell for a field (RMSE explains itself on hover).</summary>
     public static TextBlock FieldHeaderCell(int f, int col)
     {
         var h = Cell(FieldHeader(f), col, 0, header: true);
         if (f == ProductionCheck.FErr)
             ToolTipService.SetToolTip(h, "Fit quality: RMS residual of the lineshape fit over its window ÷ fitted amplitude, " +
-                                         "×1000 (same scale as the analysis Fit Diff). Lower is better.");
+                                         "×1000 (same scale as the analysis RMSE). Lower is better.");
         return h;
     }
 
-    /// <summary>The Results-style table: LED | P (nm) | W | E_L | E_R | E_L2 | E_R2 | S [| Fit Diff], one row
+    /// <summary>The Results-style table: LED | P (nm) | W | E_L | E_R | E_L2 | E_R2 | S [| RMSE], one row
     /// per LED, each value marked against <paramref name="check"/>. <paramref name="fields"/> defaults to
     /// <see cref="ProductionCheck.CheckedFields"/>.</summary>
     public static Grid LedTable(int ledCount, Func<int, int, string> text, ProductionCheck.CheckResult? check, int[]? fields = null)
@@ -130,13 +130,13 @@ internal static class ProductionTables
         {
             ProductionCheck.CheckState.Within or ProductionCheck.CheckState.Outside =>
                 $"Production History ({c.N} Units)\nAverage: {F(c.Mean)}\n{c.K:0.##}σ Range: " +
-                (fitDiff ? $"≤ {F(c.Hi)}" : $"{F(c.Lo)} – {F(c.Hi)}") + (fitDiff ? "\n(Fit Diff ×1000)" : ""),
+                (fitDiff ? $"≤ {F(c.Hi)}" : $"{F(c.Lo)} – {F(c.Hi)}") + (fitDiff ? "\n(RMSE ×1000)" : ""),
             _ => $"Production History: only {c.N} unit(s) — at least 3 needed",
         };
     }
 
     /// <summary>A step's values as a two-row table (names, then values), each value marked against the
-    /// production check; a Fit Diff over the step's fixed limit is bold red with the limit on hover.</summary>
+    /// production check; an RMSE over the step's fixed limit is bold red with the limit on hover.</summary>
     public static Grid StageTable(CalStage stage, System.Collections.Generic.IReadOnlyList<ProductionCheck.ValueCheck>? checks)
     {
         var grid = new Grid { ColumnSpacing = 10, RowSpacing = 1 };
@@ -153,7 +153,7 @@ internal static class ProductionTables
         return grid;
     }
 
-    /// <summary>One step value, marked against the production check and (for the limited Fit Diff) the
+    /// <summary>One step value, marked against the production check and (for the limited RMSE) the
     /// step's fixed limit; hover explains both.</summary>
     public static TextBlock StageValueCell(CalStage stage, string name, System.Collections.Generic.IReadOnlyList<ProductionCheck.ValueCheck>? checks,
         int col, int row)
@@ -175,7 +175,7 @@ internal static class ProductionTables
         return v;
     }
 
-    /// <summary>The value a step's fixed limit applies to: the Fit Diff (the lineshape fit's for the
+    /// <summary>The value a step's fixed limit applies to: the RMSE (the lineshape fit's for the
     /// wavelength-cal fit), or null.</summary>
     public static string? LimitedValue(CalStage stage) =>
         stage.Kind == CalStageKind.WvlModelFit ? CalStageKind.LineshapeFitDiff : CalStageKind.FitDiff;

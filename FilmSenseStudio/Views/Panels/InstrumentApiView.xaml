@@ -126,7 +126,7 @@
                         <TextBlock
                             Grid.Row="2"
                             Grid.Column="1"
-                            FontFamily="Consolas"
+                            FontFamily="{StaticResource FsMonoFontFamily}"
                             Style="{StaticResource ValueStyle}"
                             Text="{Binding CalValuesText}"
                             TextWrapping="Wrap" />

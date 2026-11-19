@@ -106,21 +106,21 @@ public sealed partial class ResultsViewModel : ObservableObject
     private void RenderFit(FitOutcome outcome)
     {
         Results.Clear();
-        Results.Add(new ResultRow("Fit Diff", UnitConverter.FormatResultValue(outcome.Mse), string.Empty, false, "Fit Diff (combined)"));
+        Results.Add(new ResultRow("RMSE", UnitConverter.FormatResultValue(outcome.Mse), string.Empty, false, "RMSE (combined)"));
 
-        // Per-sample Fit Diff (MSA): shows which samples carry the combined misfit — a well-fitting
-        // sample keeps small error bars even when the pool's Fit Diff is large.
+        // Per-sample RMSE (MSA): shows which samples carry the combined misfit — a well-fitting
+        // sample keeps small error bars even when the pool's RMSE is large.
         if (outcome.PerSampleMse != null)
         {
             foreach (var kv in outcome.PerSampleMse)
             {
-                string name = _analysis.CompactParameterName($"Fit Diff [{kv.Key}]");
-                Results.Add(new ResultRow(name, UnitConverter.FormatResultValue(kv.Value), string.Empty, false, $"Fit Diff — {kv.Key}"));
+                string name = _analysis.CompactParameterName($"RMSE [{kv.Key}]");
+                Results.Add(new ResultRow(name, UnitConverter.FormatResultValue(kv.Value), string.Empty, false, $"RMSE — {kv.Key}"));
             }
         }
         foreach (var (name, value) in outcome.Parameters)
         {
-            // ±90% confidence limit from the fit covariance (1.65-sigma with the FS-1 Fit Diff
+            // ±90% confidence limit from the fit covariance (1.65-sigma with the FS-1 RMSE
             // floor — see Optimize.LastFitErrors); the whole row flags red when the uncertainty
             // exceeds one tenth of the parameter's value (a poorly determined parameter).
             double sigma = double.NaN;

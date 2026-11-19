@@ -295,7 +295,7 @@
                                                                 Text="{x:Bind NameLabel}" />
                                                             <TextBlock
                                                                 VerticalAlignment="Center"
-                                                                FontFamily="Consolas"
+                                                                FontFamily="{StaticResource FsMonoFontFamily}"
                                                                 FontSize="13"
                                                                 FontWeight="{x:Bind local:LayerLook.Weight(Fit), Mode=OneWay}"
                                                                 Foreground="{x:Bind local:LayerLook.Value(Fit), Mode=OneWay}"

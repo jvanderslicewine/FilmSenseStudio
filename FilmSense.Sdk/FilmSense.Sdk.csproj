@@ -1,0 +1,102 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    FilmSense.Sdk: the public, versioned API for building your own user interface or automation on the Film Sense
+    engine (FilmSense.Core). Plain types in the FilmSense.Sdk namespace: open a measurement, load or edit a model, fit,
+    run the AI fit. Runs on Windows and macOS. The command-line tool (FilmSense.Cli) is its first client.
+
+    Packed as ONE NuGet package (dotnet pack): FilmSense.Sdk.dll + the engine (FilmSense.Core.dll), the bundled
+    material library and AI models (copied next to any program that uses the package), and the AI-tool guide.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>FilmSense.Sdk</AssemblyName>
+    <RootNamespace>FilmSense.Sdk</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <Version>0.2.0</Version>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1573;NU5100;NU5128</NoWarn>
+
+    <!-- NuGet package -->
+    <PackageId>FilmSense.Sdk</PackageId>
+    <Authors>Film Sense</Authors>
+    <Company>Film Sense</Company>
+    <Product>FilmSense SDK</Product>
+    <Description>The Film Sense ellipsometry engine for your own software: open measurements, build and fit optical models, run the AI fit. Requires a Film Sense SDK license. Programs with a user interface show the "Powered by Film Sense" badge.</Description>
+    <PackageTags>ellipsometry;thin film;optics;film sense</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <IncludeBuildOutput>true</IncludeBuildOutput>
+    <!-- the engine ships inside this package (not as its own package) -->
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);IncludeEngineInPackage</TargetsForTfmSpecificBuildOutput>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\FilmSense.Core\FilmSense.Core.csproj" PrivateAssets="all" />
+    <!-- the engine's own dependencies become the package's dependencies -->
+    <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.29.0" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <PackageReference Include="Parquet.Net" Version="6.1.0" Condition="'$(FsSdkPackage)' != 'true'" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <Target Name="IncludeEngineInPackage" DependsOnTargets="ResolveReferences">
+    <ItemGroup>
+      <BuildOutputInPackage Include="@(ReferenceCopyLocalPaths->WithMetadataValue('ReferenceSourceTarget', 'ProjectReference'))" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The compile-time API is FilmSense.Sdk alone (ref/: its reference assembly and docs). The engine is in lib/ to run,
+       never a compile reference: a program builds against the SDK's API, not the engine's public types. -->
+  <PropertyGroup>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);AddReferenceAssemblyToPackage</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+  <Target Name="AddReferenceAssemblyToPackage">
+    <Error Condition="'$(ProduceReferenceAssembly)' != 'true'" Text="The package needs the reference assembly (ProduceReferenceAssembly)." />
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(IntermediateRefAssembly->'%(FullPath)')" PackagePath="ref/$(TargetFramework)" />
+      <TfmSpecificPackageFile Include="@(DocFileItem->'%(FullPath)')" PackagePath="ref/$(TargetFramework)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- resources, laid out as the desktop app ships them: <program folder>\layers and \Assets\ML -->
+  <ItemGroup>
+    <Content Include="..\layers\**\*.*" Link="layers\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"
+             Pack="true" PackagePath="contentFiles\any\any\layers\%(RecursiveDir)%(Filename)%(Extension)" PackageCopyToOutput="true" />
+    <None Include="README.md;AGENTS.md;CLAUDE.md;THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <!-- The AI networks ship ENCRYPTED with the SDK's own key (Licensing/ManagedAssetKey.cs), as Assets\ML\name.fse in the
+       build output and the package; the plain files never leave the repository. Encrypted at build time by the internal
+       protect tool, only when a network file changes. -->
+  <PropertyGroup>
+    <AiSource>$(MSBuildThisFileDirectory)..\FilmSenseStudio\Assets\ML\</AiSource>
+    <AiProtected>$(MSBuildThisFileDirectory)obj\ai-protected\</AiProtected>
+    <AiProtectTool>$(MSBuildThisFileDirectory)..\FilmSense.Native\tools\protect\protect.csproj</AiProtectTool>
+  </PropertyGroup>
+  <ItemGroup>
+    <AiPlain Include="$(AiSource)fs8v2_*;$(AiSource)fs8_training_recipes.json" />
+  </ItemGroup>
+  <Target Name="ProtectAiNetworks" BeforeTargets="AssignTargetPaths" Inputs="@(AiPlain)"
+          Outputs="@(AiPlain->'$(AiProtected)%(Filename)%(Extension).fse')">
+    <Exec Command="dotnet run --project &quot;$(AiProtectTool)&quot; -c Release -- --managed --out &quot;$(AiProtected).&quot; @(AiPlain->'&quot;%(FullPath)&quot;', ' ')" />
+  </Target>
+  <Target Name="AddProtectedAiNetworks" BeforeTargets="AssignTargetPaths" DependsOnTargets="ProtectAiNetworks">
+    <ItemGroup>
+      <_AiSealed Include="$(AiProtected)*.fse" />
+      <Content Include="@(_AiSealed)" Link="Assets\ML\%(_AiSealed.Filename)%(_AiSealed.Extension)" CopyToOutputDirectory="PreserveNewest"
+               Pack="true" PackagePath="contentFiles\any\any\Assets\ML\%(_AiSealed.Filename)%(_AiSealed.Extension)" PackageCopyToOutput="true" />
+    </ItemGroup>
+  </Target>
+
+  <!-- FS Studio's diagram fonts (OFL), drawn as outlines in the SDK's SVG pictures -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\FilmSenseStudio\Assets\Fonts\FilmSense-LightStandard.ttf" LogicalName="FilmSense.Sdk.Fonts.FilmSense-LightStandard.ttf" />
+    <EmbeddedResource Include="..\FilmSenseStudio\Assets\Fonts\GoogleSansFlex_24pt-Regular.ttf" LogicalName="FilmSense.Sdk.Fonts.GoogleSansFlex_24pt-Regular.ttf" />
+  </ItemGroup>
+  <!-- the shipped XML documentation keeps to the public API -->
+  <Import Project="..\FilmSense.Native\tools\xmldoc\xmldoc.targets" />
+</Project>

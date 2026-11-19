@@ -162,7 +162,7 @@
                         x:Name="PointsBox"
                         Height="160"
                         AcceptsReturn="True"
-                        FontFamily="Consolas"
+                        FontFamily="{StaticResource FsMonoFontFamily}"
                         Header="Points (x, y in mm, one per line)"
                         PlaceholderText="0, 0&#x0a;50, 0&#x0a;0, -50"
                         ScrollViewer.VerticalScrollBarVisibility="Auto"

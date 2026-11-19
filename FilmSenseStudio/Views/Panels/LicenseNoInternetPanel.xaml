@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="FilmSenseStudio.Views.Panels.LicenseNoInternetPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:tkcontrols="using:CommunityToolkit.WinUI.Controls"
+    xmlns:views="using:FilmSenseStudio.Views"
+    mc:Ignorable="d">
+
+    <!--  No internet on this computer? (licensing spec §8.12): closed at first; it opens by itself after a network failure
+          of an activation. Save request file and Load license file work in every state, with no network call. The header
+          is a clickable card with a chevron, and the steps are cards like the Options page's, shown below it when open.  -->
+    <StackPanel x:Name="Root" Spacing="6">
+        <views:ExpandCardHeader x:Name="StepsHeader" Header="No internet on this computer?">
+            <views:ExpandCardHeader.HeaderIcon>
+                <FontIcon Glyph="&#xEB5E;" />
+            </views:ExpandCardHeader.HeaderIcon>
+        </views:ExpandCardHeader>
+
+        <StackPanel
+            x:Name="Steps"
+            Spacing="6"
+            Visibility="Collapsed">
+            <tkcontrols:SettingsCard Header="1. Save a request file and take it to a computer with internet.">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE74E;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <tkcontrols:SettingsCard.Description>
+                    <TextBlock
+                        x:Name="RequestResult"
+                        IsTextSelectionEnabled="True"
+                        TextWrapping="Wrap"
+                        Visibility="Collapsed" />
+                </tkcontrols:SettingsCard.Description>
+                <Button
+                    x:Name="SaveRequestButton"
+                    Click="SaveRequest_Click"
+                    Content="Save request file" />
+            </tkcontrols:SettingsCard>
+            <tkcontrols:SettingsCard Header="2. In the customer portal, open Licenses, then Computers without internet on your license, and upload it.">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE898;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <Button Click="CopyPortal_Click" Content="Copy portal address" />
+            </tkcontrols:SettingsCard>
+            <tkcontrols:SettingsCard Header="3. Load the license file you downloaded.">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE896;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <tkcontrols:SettingsCard.Description>
+                    <StackPanel Spacing="4">
+                        <CheckBox x:Name="ForAllUsersBox" Content="For all users of this computer (needs administrator)" />
+                        <TextBlock
+                            x:Name="LoadResult"
+                            IsTextSelectionEnabled="True"
+                            TextWrapping="Wrap"
+                            Visibility="Collapsed" />
+                    </StackPanel>
+                </tkcontrols:SettingsCard.Description>
+                <Button
+                    x:Name="LoadLicenseButton"
+                    Click="LoadLicense_Click"
+                    Content="Load license file" />
+            </tkcontrols:SettingsCard>
+        </StackPanel>
+    </StackPanel>
+</UserControl>

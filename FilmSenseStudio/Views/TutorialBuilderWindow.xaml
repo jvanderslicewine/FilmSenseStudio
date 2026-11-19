@@ -210,7 +210,7 @@
                     <CheckBox x:Name="ConceptualCheck" Content="Conceptual (narration leads; never compressed)" />
                     <CheckBox x:Name="ShowNextCheck" Content="Show Next button" />
                     <CheckBox x:Name="AllowSkipCheck" Content="Allow skip" />
-                    <CheckBox x:Name="FitDiffCheck" Content="Show Fit Diff before/after" />
+                    <CheckBox x:Name="FitDiffCheck" Content="Show RMSE before/after" />
                 </StackPanel>
 
                 <StackPanel Orientation="Horizontal" Spacing="8">

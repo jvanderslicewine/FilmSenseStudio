@@ -11,6 +11,9 @@
                 <ResourceDictionary Source="ms-appx:///Themes/Colors.xaml" />
                 <ResourceDictionary Source="ms-appx:///Themes/Styles.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <!-- Monospace text (tables, logs, codes). The macOS build replaces it with Cascadia Mono (Consolas is
+                 Windows-only); see App.xaml.cs. -->
+            <FontFamily x:Key="FsMonoFontFamily">Consolas</FontFamily>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

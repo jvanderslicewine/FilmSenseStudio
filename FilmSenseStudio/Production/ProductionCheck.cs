@@ -8,7 +8,7 @@ namespace FilmSenseStudio.Production;
 /// <summary>
 /// The PRODUCTION CHECK: a system's calibration values compared with the OTHER systems in the production
 /// history. Limits are plain mean ± k·σ (σ = the standard deviation of the reference systems, at least 3
-/// needed), with the tolerances in <see cref="ProductionAlarms"/>: Fit Diffs one-sided (only a worse fit is
+/// needed), with the tolerances in <see cref="ProductionAlarms"/>: RMSEs one-sided (only a worse fit is
 /// flagged), everything else two-sided. A flagged value turns red.
 ///
 /// • LED lineshapes (<see cref="Check"/>): against the other systems' latest included FIXED-MIXING
@@ -93,7 +93,7 @@ public static class ProductionCheck
 
     public static string FieldName(int f) => f switch
     {
-        FEn => "P", FBr => "W", FExpL => "E_L", FExpR => "E_R", FAsym => "S", FErr => "Fit Diff",
+        FEn => "P", FBr => "W", FExpL => "E_L", FExpR => "E_R", FAsym => "S", FErr => "RMSE",
         FMixL => "E_L2", FMixR => "E_R2", FAmp => "Amp", _ => "?",
     };
 
@@ -229,7 +229,7 @@ public static class ProductionCheck
     }
 
     /// <summary>mean ± k·σ of <paramref name="refs"/> (sample SD) and where <paramref name="x"/> falls;
-    /// one-sided (upper only) for a Fit Diff. Fewer than 3 references: NotEnoughData.</summary>
+    /// one-sided (upper only) for an RMSE. Fewer than 3 references: NotEnoughData.</summary>
     private static (double Mean, double Sd, double K, double Lo, double Hi, int N, CheckState State) Limits(
         double x, double[] refs, bool upperOnly, double k)
     {
@@ -251,7 +251,7 @@ public static class ProductionCheck
 
     // ---- step values ---------------------------------------------------------------------------------
 
-    /// <summary>One checked step value (Lo is NaN for a one-sided Fit Diff).</summary>
+    /// <summary>One checked step value (Lo is NaN for a one-sided RMSE).</summary>
     public sealed record ValueCheck(string Name, double Value, double Mean, double Sd, double K, double Lo, double Hi, int N, CheckState State);
 
     /// <summary>
@@ -286,7 +286,7 @@ public static class ProductionCheck
         return checks;
     }
 
-    /// <summary>"Straight-through Fit Diff" style list of the values outside the production limits.</summary>
+    /// <summary>"Straight-through RMSE" style list of the values outside the production limits.</summary>
     public static string OutsideList(IEnumerable<ValueCheck> checks) =>
         string.Join(", ", checks.Where(c => c.State == CheckState.Outside).Select(c => c.Name));
 }

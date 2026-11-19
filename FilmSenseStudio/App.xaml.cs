@@ -15,8 +15,25 @@ public partial class App : Application
 
     public App()
     {
+        Services.WindowsHost.Initialize();   // first: the engine's settings and data folder
         Services.ThemeService.ApplyToApplication(this);
         InitializeComponent();
+#if HAS_UNO
+        // macOS: the Windows default accent palette (the Mac's own accent would turn accent buttons a different color).
+        foreach (var (key, rgb) in new[]
+        {
+            ("SystemAccentColorLight3", 0x99EBFF), ("SystemAccentColorLight2", 0x4CC2FF), ("SystemAccentColorLight1", 0x0091F8),
+            ("SystemAccentColor", 0x0078D4), ("SystemAccentColorDark1", 0x0067C0), ("SystemAccentColorDark2", 0x003E92),
+            ("SystemAccentColorDark3", 0x001A68),
+        })
+            Resources[key] = Windows.UI.Color.FromArgb(0xFF, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+
+        // macOS fonts: Segoe UI and Consolas are Windows-only; Microsoft's open-source Selawik (Segoe UI metrics) and
+        // Cascadia Mono stand in (FilmSenseStudio.Uno\Assets\Fonts).
+        var selawik = new Microsoft.UI.Xaml.Media.FontFamily("ms-appx:///Assets/Fonts/Selawik/Selawik.ttf");
+        Resources["ContentControlThemeFontFamily"] = selawik;
+        Resources["FsMonoFontFamily"] = new Microsoft.UI.Xaml.Media.FontFamily("ms-appx:///Assets/Fonts/CascadiaMono/CascadiaMono.ttf");
+#endif
 
         // Determine whether we are the primary instance before any view model auto-connects.
         Services.SingleInstance.Initialize();
@@ -52,10 +69,20 @@ public partial class App : Application
 
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
+        // Licensing first (licensing spec §8.12): synchronous and local, no network call, before the first window. It
+        // decides between the shell and (only while the build switch FilmSenseLicensingEnforced is on) the activation
+        // screen, and never throws.
+        var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        Services.LicensingService.InitializeForApp(AppVersion(), action => dispatcher.TryEnqueue(() => action()));
+
         MainWindow = new MainWindow();
         MainWindow.Activate();
 
-        TryOpenActivationFile();
+        // a file opened by double-click waits behind the activation screen and opens with the shell (§8.12a; the
+        // licensing service runs it right after the window swaps the shell in, which `fslicense selftest-studio` checks)
+        var licensing = Services.LicensingService.Current;
+        if (MainWindow.IsShellShown || licensing is null) TryOpenActivationFile();
+        else licensing.WhenShellShown(TryOpenActivationFile);
 
         // the AI fit's models (~1.2 s to load all six) load in the background, off the first click
         System.Threading.Tasks.Task.Run(() =>
@@ -63,6 +90,23 @@ public partial class App : Application
             try { Services.Fs8V2InferenceService.Preload(); }
             catch (Exception ex) { AppLog.Info($"AI model preload failed (loads on first use): {ex.Message}"); }
         });
+    }
+
+    /// <summary>The program's version: the package's on Windows, else the assembly's.</summary>
+    private static string AppVersion()
+    {
+#if !HAS_UNO
+        try
+        {
+            var v = Windows.ApplicationModel.Package.Current.Id.Version;
+            return $"{v.Major}.{v.Minor}.{v.Build}";
+        }
+        catch
+        {
+            // unpackaged: the assembly's version
+        }
+#endif
+        return typeof(App).Assembly.GetName().Version?.ToString(3) ?? "0";
     }
 
     /// <summary>
@@ -73,6 +117,9 @@ public partial class App : Application
     /// </summary>
     private static void TryOpenActivationFile()
     {
+#if HAS_UNO
+        return;   // macOS: files opened from Finder arrive differently (not wired yet); Windows-only activation API
+#endif
         try
         {
             var activation = Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().GetActivatedEventArgs();

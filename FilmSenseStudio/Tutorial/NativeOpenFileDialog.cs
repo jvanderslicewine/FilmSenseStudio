@@ -56,6 +56,10 @@ internal static class NativeOpenFileDialog
     public static string? PickSaveFile(IntPtr ownerHwnd, string initialDirectory, string title,
         string suggestedFileName, params (string Label, string Ext)[] types)
     {
+#if HAS_UNO
+        // macOS: the native save panel (FilmSenseStudio.Uno, Platforms/Desktop/MacFileDialogs.cs)
+        return MacFileDialogs.PickSaveFile(initialDirectory, title, suggestedFileName, types.Select(t => t.Ext).ToList());
+#else
         string filter = BuildTypedFilter(types);
         const int bufChars = 4096;
         var fileBuffer = Marshal.AllocHGlobal(bufChars * 2);
@@ -111,6 +115,7 @@ internal static class NativeOpenFileDialog
         {
             Marshal.FreeHGlobal(fileBuffer);
         }
+#endif
     }
 
     private static string BuildTypedFilter((string Label, string Ext)[] types)
@@ -132,6 +137,10 @@ internal static class NativeOpenFileDialog
     /// <summary>Shows a multi-select open dialog starting in <paramref name="initialDirectory"/>.</summary>
     public static string[] PickFiles(IntPtr ownerHwnd, string initialDirectory, string title, params string[] extensions)
     {
+#if HAS_UNO
+        // macOS: the native open panel (FilmSenseStudio.Uno, Platforms/Desktop/MacFileDialogs.cs)
+        return MacFileDialogs.PickFiles(initialDirectory, title, extensions);
+#else
         var filter = BuildFilter(extensions);
         const int bufChars = 64 * 1024;
         var fileBuffer = Marshal.AllocHGlobal(bufChars * 2);
@@ -163,7 +172,65 @@ internal static class NativeOpenFileDialog
         {
             Marshal.FreeHGlobal(fileBuffer);
         }
+#endif
     }
+
+    /// <summary>
+    /// Single-select open dialog starting in <paramref name="initialDirectory"/>, listing <paramref name="type"/> first
+    /// (then all files). Returns the chosen path, or null when cancelled.
+    /// </summary>
+    public static string? PickFile(IntPtr ownerHwnd, string initialDirectory, string title, (string Label, string Ext) type)
+    {
+#if HAS_UNO
+        // macOS: the native open panel (FilmSenseStudio.Uno, Platforms/Desktop/MacFileDialogs.cs)
+        return MacFileDialogs.PickFiles(initialDirectory, title, new[] { type.Ext }).FirstOrDefault();
+#else
+        string ext = type.Ext.StartsWith('.') ? type.Ext : "." + type.Ext;
+        string filter = $"{type.Label} (*{ext})\0*{ext}\0All files (*.*)\0*.*\0\0";
+        const int bufChars = 4096;
+        var fileBuffer = Marshal.AllocHGlobal(bufChars * 2);
+        try
+        {
+            for (int i = 0; i < bufChars * 2; i++)
+                Marshal.WriteByte(fileBuffer, i, 0);
+
+            var ofn = new OpenFileName
+            {
+                lStructSize = Marshal.SizeOf<OpenFileName>(),
+                hwndOwner = ownerHwnd,
+                lpstrFilter = filter,
+                nFilterIndex = 1,
+                lpstrFile = fileBuffer,
+                nMaxFile = bufChars,
+                lpstrInitialDir = initialDirectory,
+                lpstrTitle = title,
+                Flags = OfnExplorer | OfnFileMustExist | OfnPathMustExist | OfnHidereadonly,
+            };
+
+            if (!GetOpenFileName(ref ofn))
+                return null;
+
+            string path = Marshal.PtrToStringUni(fileBuffer) ?? string.Empty;
+            return path.Length == 0 ? null : path;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(fileBuffer);
+        }
+#endif
+    }
+
+    /// <summary>The documents folder: the start folder when no working folder is known yet.</summary>
+    public static string DefaultFolder => Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+
+    /// <summary>Where this dialog should start: the last folder; with none yet, null on Windows (callers then use the
+    /// WinRT picker's Documents location) and the documents folder on macOS (where this dialog is the only one).</summary>
+    public static string? StartFolder(string? lastFolder) =>
+#if HAS_UNO
+        lastFolder ?? DefaultFolder;
+#else
+        lastFolder;
+#endif
 
     private static string BuildFilter(string[] extensions)
     {

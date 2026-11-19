@@ -13,10 +13,18 @@ public sealed partial class OptionsPage : Page
     {
         InitializeComponent();
         DataContext = new OptionsViewModel();
+#if HAS_UNO
+        // Factory Setup (production tools) is Windows-only.
+        FactorySetupHeader.Visibility = FactorySetupModeCard.Visibility = FactorySetupStartupCard.Visibility = Visibility.Collapsed;
+#endif
+        // a build that trusts no license key (every release before launch step L1) has no License page to open
+        if (!Services.LicensingService.HasLicensing) LicensingHeader.Visibility = LicenseCard.Visibility = Visibility.Collapsed;
 
         Loaded += (_, _) =>
         {
             RefreshTutorials();
+            // the License card says how this computer stands (a notice first); the License page has the rest
+            if (Services.LicensingService.HasLicensing && Services.LicensingService.Current?.View is { } license) LicenseCard.Description = license.Notice?.Text ?? license.Status.Text;
             // PasswordBox has no two-way binding; seed from the credential locker once.
             AnthropicKeyBox.Password = AiSettings.Current.AnthropicApiKey;
             OpenAiKeyBox.Password = AiSettings.Current.OpenAiApiKey;
@@ -249,6 +257,8 @@ public sealed partial class OptionsPage : Page
 
     private void RunSetupWizard_Click(object sender, RoutedEventArgs e)
         => SetupNavigator.RequestWizard();
+
+    private void OpenLicensePage_Click(object sender, RoutedEventArgs e) => LicenseUi.OpenLicensePage();
 
     private void ResetSetupCompletion_Click(object sender, RoutedEventArgs e)
     {
