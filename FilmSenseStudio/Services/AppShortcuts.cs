@@ -14,10 +14,6 @@ public static class AppShortcuts
     /// <summary>Runs the main Fit (registered by the analysis panel's view-model; no-ops while busy).</summary>
     public static Action? FitRequested;
 
-    /// <summary>Opens the Model report dialog and starts the assessment immediately
-    /// (registered by the results panel; invoked by the AI-fit flow after its fit).</summary>
-    public static Action? ModelReportRequested;
-
     /// <summary>Ctrl+P: show Psi alone; pressed again flips to Delta (registered by the graphs view-model).</summary>
     public static Action? TogglePsiOnly;
 

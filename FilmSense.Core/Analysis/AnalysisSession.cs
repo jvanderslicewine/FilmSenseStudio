@@ -2001,8 +2001,6 @@ public sealed partial class AnalysisSession
 
     public void NotifyModelChanged() => ModelChanged?.Invoke(this, EventArgs.Empty);
 
-    /// <summary>Removes every layer from the current model (keeps the loaded data). The next added layer
-    /// starts a fresh substrate, exactly like an empty model.</summary>
     /// <summary>
     /// Installs an AI-predicted model as the live model (history snapshot first, so the whole
     /// step is one revert away). Keeps MSA sample models in sync the same way ClearModel does.

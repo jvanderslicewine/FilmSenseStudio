@@ -2887,14 +2887,6 @@ public sealed partial class AnalysisPanel : UserControl
         await dialog.ShowAsync();
     }
 
-    /// <summary>
-    /// AI fit: route the measured FS-8 data to a model class (bundled ONNX network), build that
-    /// model with the predicted parameters, run a standard fit from there, then open the Model
-    /// report (which includes the roughness/grading/complexity probes) auto-running. The report's
-    /// findings stay recommendations — nothing is auto-applied.
-    /// </summary>
-    /// <summary>Right-click substrate choice: run the AI fit with that substrate's brain, this once (left-click
-    /// detects the substrate).</summary>
     /// <summary>The layer structure the user chose for this AI fit (right-click ▸ AI fit with layer structure), or null:
     /// the AI's path of that class is taken instead of its own pick (it fits every class anyway).</summary>
     private string _forcedStructure;

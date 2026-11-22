@@ -16,8 +16,6 @@ public sealed partial class ResultsPanel : UserControl
     public ResultsPanel()
     {
         InitializeComponent();
-        FilmSenseStudio.Services.AppShortcuts.ModelReportRequested = () =>
-            DispatcherQueue.TryEnqueue(async () => await ShowModelReportDialogAsync(autoRun: true));
     }
 
     private static Microsoft.UI.Xaml.Media.Brush _poorBrush;
@@ -203,8 +201,7 @@ public sealed partial class ResultsPanel : UserControl
     private async void ModelReport_Click(object sender, RoutedEventArgs e)
         => await ShowModelReportDialogAsync(autoRun: true);
 
-    /// <summary>The Model report dialog. autoRun starts the assessment as soon as the dialog
-    /// opens (used by the AI-fit flow via <see cref="Services.AppShortcuts.ModelReportRequested"/>).</summary>
+    /// <summary>The Model report dialog. autoRun starts the assessment as soon as the dialog opens.</summary>
     internal async Task ShowModelReportDialogAsync(bool autoRun)
     {
         var session = FilmSenseStudio.Services.AppServices.Analysis;
