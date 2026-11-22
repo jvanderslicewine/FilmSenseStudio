@@ -299,7 +299,144 @@ public sealed partial class RealFsApiService
     public async Task<int?> ZoneAverageAsync(int? set = null, CancellationToken ct = default)
     {
         var (status, payload) = await V2Async(133, set is int m ? new[] { (byte)m } : null, ct);
-        return status == FsApiStatus.Ok && payload.Length >= 1 ? payload[0] : null;
+        if (status != FsApiStatus.Ok || payload.Length < 1) return null;
+        _zoneAverage = payload[0];   // for the measurement timeouts
+        return payload[0];
+    }
+
+    // ---- Control claim (firmware 9.10): 103 ClaimControl, 104 ReleaseControl, 105 GetControl ----
+
+    /// <summary>"ClaimControl" (cmd 103) with this program's key; claimed or resumed, this program holds control. Null when
+    /// the request failed (a wire failure has dropped the connection) or the answer is unusable.</summary>
+    private async Task<FsClaimResult?> ClaimAsync(CancellationToken ct)
+    {
+        byte[] name = Encoding.ASCII.GetBytes(ClientName ?? "");
+        int n = Math.Min(name.Length, 63);   // the instrument keeps 63 printable characters
+        var body = new byte[20 + n];         // u8 flags (0), u16 lease, key[16], str name
+        BitConverter.GetBytes((ushort)LeaseSeconds).CopyTo(body, 1);
+        Key.CopyTo(body, 3);
+        body[19] = (byte)n;
+        Array.Copy(name, 0, body, 20, n);
+        // A fresh claim can take ~5 s on the instrument: up to 3 s stopping a web-started Align loop, then up to 2 s for
+        // a blocked 4001 send to give up its lock. A timeout here would drop the connection.
+        var (status, payload) = await V2Async(103, body, ct, ClaimTimeoutMs);
+        if (status != FsApiStatus.Ok) return null;
+
+        FsClaimResult claim;
+        try
+        {
+            var r = new V2Reader(payload);
+            claim = new FsClaimResult((FsClaimOutcome)r.U8(), r.U16(), r.U32(), r.U32(), r.U32(), r.Str(), r.Str(), r.U32());
+        }
+        catch (EndOfStreamException ex)
+        {
+            AppLog.Error("FS-API v2: ClaimControl response too short.", ex);
+            return null;
+        }
+        if (claim.Result == FsClaimOutcome.Refused)
+        {
+            // Another key holds it, so nothing of this key's is left there to resume.
+            EndClaimIdentity();
+            AppLog.Warn($"FS-API: control refused: {claim.HolderName} ({claim.HolderAddress}) holds it, free in {claim.MsUntilFree} ms.");
+            return claim;
+        }
+        if (claim.Result is not (FsClaimOutcome.Claimed or FsClaimOutcome.Resumed))
+        {
+            AppLog.Warn($"FS-API: ClaimControl answered {(int)claim.Result}; treated as no claim.");
+            return null;
+        }
+        _bootId = claim.BootId;
+        _leaseSeconds = claim.LeaseSeconds > 0 ? claim.LeaseSeconds : LeaseSeconds;
+        _holdsControl = true;
+        AddHolder();           // no other connect in this process renews the key meanwhile
+        CloseResumeWindow();   // claimed or resumed: nothing left to resume
+        AppLog.Info($"FS-API: control {(claim.Result == FsClaimOutcome.Resumed ? "resumed" : "claimed")} " +
+                    $"(lease {claim.LeaseSeconds} s, epoch {claim.Epoch}, instrument software up {claim.UptimeSeconds} s).");
+        return claim;
+    }
+
+    public Task<FsControlState?> GetControlStateAsync(CancellationToken ct = default) => ReadControlAsync(DefaultTimeoutMs, ct);
+
+    /// <summary>"GetControl" (cmd 105); while this program holds control, also the heartbeat's checks.</summary>
+    private async Task<FsControlState?> ReadControlAsync(int timeoutMs, CancellationToken ct)
+    {
+        var (status, payload) = await V2Async(105, null, ct, timeoutMs);
+        if (status != FsApiStatus.Ok) return null;
+        FsControlState s;
+        try
+        {
+            var r = new V2Reader(payload);
+            s = new FsControlState((FsClaimState)r.U8(), r.U8() != 0, r.U16(), r.U32(), r.U32(), r.Str(), r.Str(),
+                r.U32(), r.U32(), r.U16(), r.Str());
+        }
+        catch (EndOfStreamException ex)
+        {
+            AppLog.Error("FS-API v2: GetControl response too short.", ex);
+            return null;
+        }
+        _controlState = s;
+        if (_holdsControl) await CheckControlAsync(s, ct);
+        return s;
+    }
+
+    private async Task CheckControlAsync(FsControlState s, CancellationToken ct)
+    {
+        if (_bootId is uint boot && s.BootId != boot)
+        {
+            LoseControl("the instrument software restarted");   // a reconnect claims it again
+            RaiseRestarted(s);
+            return;
+        }
+        if (s.YouAreOwner) return;
+        // The claim lapsed (this program was silent past the lease): claim it again, once.
+        var claim = await ClaimAsync(ct);
+        if (claim is not { Result: FsClaimOutcome.Claimed or FsClaimOutcome.Resumed })
+            LoseControl(claim is null ? "the claim wasn't answered" : $"{claim.HolderName} ({claim.HolderAddress}) holds it");
+    }
+
+    private void LoseControl(string why)
+    {
+        if (!_holdsControl) return;
+        _holdsControl = false;
+        RemoveHolder();
+        EndClaimIdentity();
+        AppLog.Warn($"FS-API: control lost ({why}).");
+        ControlStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RaiseRestarted(FsControlState? s)
+    {
+        string text = "The instrument software restarted" + (s is { StartsSinceBoot: > 1 } ? $" (start {s.StartsSinceBoot} since power-up)" : "")
+                      + "." + (string.IsNullOrEmpty(s?.LastCrash) ? "" : $" Previous run crashed: {s.LastCrash}");
+        AppLog.Warn("FS-API: " + text);
+        InstrumentRestarted?.Invoke(this, text);
+    }
+
+    public Task ReleaseControlAsync() => ReleaseAsync(closing: false);
+
+    /// <summary>"ReleaseControl" (cmd 104), best-effort, 1 s for the answer, while this connection holds control: the key is
+    /// then renewed even when the release can't be sent. Without control (after a drop) nothing is released and the key is
+    /// kept, so this program's next connect within the lease resumes the orphaned claim.</summary>
+    /// <param name="closing">The connection closes next: wait at most 1 s for a command in flight (then skip the release;
+    /// the instrument waits out the lease), and a failure isn't a drop. Otherwise the release waits its turn like any
+    /// command (skipping it would leave the claim held, renewed by every later command) and ControlState is read again.</param>
+    private async Task ReleaseAsync(bool closing)
+    {
+        byte[] key = Key;
+        bool held = _holdsControl;
+        _holdsControl = false;   // first: a failure below mustn't open a resume window
+        RemoveHolder();
+        // Without control there is nothing to release. The key stays: after a drop it resumes the orphaned claim, and it may
+        // be another connection's in this process (an SDK program that reconnected, then disposed the lost Instrument).
+        if (!held) return;
+        EndClaimIdentity();
+        var (status, payload) = await V2Async(104, key, CancellationToken.None, ReleaseTimeoutMs, dropOnFailure: !closing,
+            lockWaitMs: closing ? ReleaseTimeoutMs : Timeout.Infinite);
+        AppLog.Info(status == FsApiStatus.Ok && payload.Length >= 1 && payload[0] == 1
+            ? "FS-API: control released."
+            : $"FS-API: control release not confirmed ({status}).");
+        if (!closing && _state == FsConnectionState.Connected) await ReadControlAsync(DefaultTimeoutMs, CancellationToken.None);
+        ControlStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task<FsApiStatus> UploadToInstrumentAsync(IReadOnlyList<(string Name, byte[] Data)> files, FsUploadMode mode,
@@ -425,7 +562,7 @@ public sealed partial class RealFsApiService
     /// back as CommFailure (the shared I/O path has already dropped the connection).
     /// </summary>
     private async Task<(FsApiStatus Status, byte[] Payload)> V2Async(byte cmd, byte[]? payload, CancellationToken ct,
-        int timeoutMs = DefaultTimeoutMs, bool requireListed = true)
+        int timeoutMs = DefaultTimeoutMs, bool requireListed = true, bool dropOnFailure = true, int lockWaitMs = Timeout.Infinite)
     {
         if (requireListed && _api2Info?.Supports(cmd) != true)
             return (FsApiStatus.NotAvailable, Array.Empty<byte>());
@@ -448,7 +585,7 @@ public sealed partial class RealFsApiService
             var status = (FsApiStatus)header[0];
             if (status != FsApiStatus.Ok) AppLog.Warn($"FS-API v2 cmd {cmd} returned {status}.");
             return (status, response);
-        }, timeoutMs, ct, (FsApiStatus.CommFailure, Array.Empty<byte>()), $"v2 cmd {cmd}");
+        }, timeoutMs, ct, (FsApiStatus.CommFailure, Array.Empty<byte>()), $"v2 cmd {cmd}", dropOnFailure, lockWaitMs);
     }
 
     /// <summary>Little-endian reader for v2 payloads; throws EndOfStreamException when a payload is short.</summary>

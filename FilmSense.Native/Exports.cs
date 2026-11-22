@@ -483,6 +483,7 @@ public static unsafe class Exports
             w.WriteStartObject();
             w.WriteString("substrate", r.Substrate); w.WriteString("structure", r.Structure); w.WriteString("thickness", r.Thickness);
             Num(w, "rmse", r.Rmse); w.WriteBoolean("metalSubstrateSuspected", r.MetalSubstrateSuspected);
+            w.WriteBoolean("underlayerSuspected", r.UnderlayerSuspected); Num(w, "indexChangeTopToBottom", r.IndexChangeTopToBottom);
             if (r.OtherPossibleSubstrate is { } other) w.WriteString("otherPossibleSubstrate", other); else w.WriteNull("otherPossibleSubstrate");
             w.WriteEndObject();
         }), buf, len);

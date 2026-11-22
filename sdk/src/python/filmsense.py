@@ -543,7 +543,8 @@ class Instrument(_Handle):
 
     @staticmethod
     def connect(host: str) -> "Instrument":
-        """Connects to the instrument at host (IP address or name)."""
+        """Connects to the instrument at host (IP address or name). With firmware 9.10 and later this program then
+        controls it (its web page is locked, other programs are refused) until the instrument is released."""
         return Instrument(_lib.fs_instrument_connect(_b(host)))
 
     @staticmethod

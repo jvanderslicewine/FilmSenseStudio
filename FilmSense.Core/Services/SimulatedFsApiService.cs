@@ -61,12 +61,15 @@ public sealed class SimulatedFsApiService : IFsApiService
 
     public string? LastConnectError => null;   // the simulator always connects
 
+    public string Host { get; private set; } = "";
+
     public event EventHandler<FsConnectionState>? ConnectionStateChanged;
     public event EventHandler<IReadOnlyList<FsParameter>>? ParametersReceived;
     public event EventHandler<FsDynamicPoint>? DynamicPointReceived;
 
     public async Task<bool> ConnectAsync(string host, int port = 4000, CancellationToken cancellationToken = default)
     {
+        Host = host;
         SetState(FsConnectionState.Connecting);
         await Task.Delay(250, cancellationToken);
         SetState(FsConnectionState.Connected);
@@ -75,6 +78,8 @@ public sealed class SimulatedFsApiService : IFsApiService
 
     public async Task DisconnectAsync()
     {
+        UserDisconnects++;
+        CarryRun = false;
         StopDynamicTimer();
         await Task.Delay(30);
         SetState(FsConnectionState.Disconnected);
@@ -183,10 +188,11 @@ public sealed class SimulatedFsApiService : IFsApiService
         return Task.FromResult(true);
     }
 
-    public Task<bool> StopDynamicAsync(CancellationToken ct = default)
+    public Task<FsStopResult> StopDynamicAsync(CancellationToken ct = default)
     {
+        bool running = _dynamicRunning;
         StopDynamicTimer();
-        return Task.FromResult(true);
+        return Task.FromResult(running ? FsStopResult.Stopped : FsStopResult.NoRun);
     }
 
     public Task<bool> PauseDynamicAsync(CancellationToken ct = default) { _dynamicPaused = true; return Task.FromResult(true); }
@@ -283,18 +289,38 @@ public sealed class SimulatedFsApiService : IFsApiService
 
     // The simulator streams dynamic points via its internal timer, so there is no separate data
     // socket to open/close.
-    public void StartDataStream() { }
     public Task<bool> StartDataStreamAsync() => Task.FromResult(true);
-    public void StopDataStream() { }
     public Task StopDataStreamAsync() => Task.CompletedTask;
 
     // ---- FS-API v2: a simulated instrument with a polarizer motor, an R-theta mapping stage and a Y-only angle detector ----
 
     private static readonly FsApiInfo SimApiInfo =
-        new(1, "4.00 (sim)", "260507", Capabilities: 1 | 2 | 4 | 8, MaxPayload: 99995, Gen2: 4, LedCount: 8,
+        new(1, "4.00 (sim)", "260507", Capabilities: 1 | 2 | 4 | 8 | 16, MaxPayload: 99995, Gen2: 4, LedCount: 8,
             CalPolarizerPositions: 8,
-            Commands: new[] { 100, 101, 102, 130, 131, 132, 133, 135, 136, 137, 138, 139, 140, 141, 142, 143, 150, 151, 155, 156, 157,
-                160, 161, 162, 163, 164 });
+            Commands: new[] { 100, 101, 102, 103, 104, 105, 130, 131, 132, 133, 135, 136, 137, 138, 139, 140, 141, 142, 143, 150, 151,
+                155, 156, 157, 160, 161, 162, 163, 164 });
+
+    // ---- Control claim: supported, and this program always holds it while connected ----
+
+    private readonly DateTime _simStart = DateTime.UtcNow;
+
+    public FsControlState? ControlState => _state == FsConnectionState.Connected
+        ? new FsControlState(FsClaimState.Held, true, 30, 0, 1, "FS Studio (simulation)", "127.0.0.1", 1,
+            (uint)(DateTime.UtcNow - _simStart).TotalSeconds, 1, "")
+        : null;
+    public bool HoldsControl => _state == FsConnectionState.Connected;
+    public bool ControlSupported => true;
+    public bool ControlSettled => _state == FsConnectionState.Connected;
+    public DateTime? ControlResumableUntil => null;
+    public DateTime? ClaimRefusedUntil => null;
+    public int UserDisconnects { get; private set; }
+    public bool CarryRun { get; set; }
+    public DateTime? DataStreamEndedUtc => null;
+    public event EventHandler? ControlStateChanged { add { } remove { } }
+    public event EventHandler<string>? InstrumentRestarted { add { } remove { } }
+    public event EventHandler? DataStreamEnded { add { } remove { } }
+    public Task<FsControlState?> GetControlStateAsync(CancellationToken ct = default) => Task.FromResult(ControlState);
+    public Task ReleaseControlAsync() => Task.CompletedTask;
 
     // Simulated R-theta stage (FS-RT300-like): 155 mm reach, load point (0, 155), Z nominal 0.7 mm. Moves take time
     // in proportion to the distance; the auto-align lands Z near a gently tilted "sample surface".

@@ -38,8 +38,14 @@ public sealed partial class MeasurementViewModel : ObservableObject
     private readonly System.Diagnostics.Stopwatch _alignStartWatch = new();
     private readonly SemaphoreSlim _alignGate = new(1, 1);
     private Task? _connectTask;
+    private bool _modelsLoaded;           // the instrument's model list was read on this connection
     private bool _autoReconnecting;       // an auto-reconnect loop is in flight
-    private bool _wasConnected;           // we had a live link, so an unexpected drop should auto-reconnect
+    private bool _wasConnected;           // a connect handshake settled, so an unexpected drop should auto-reconnect
+    private string? _connectedHost;       // the host of the connection that last settled (the automatic reconnect's)
+    private int _disconnectsAtConnect;    // the service's UserDisconnects when the last connect settled
+    private int _disconnectsSeen;         // the service's UserDisconnects at the last connection-state change
+    private int _refusalRetry;            // the pending retry after a refused claim (a newer refusal replaces it)
+    private bool _retryingAfterRefusal;   // that retry's connect is running (its own refusal schedules no further retry)
     private const int MaxAutoReconnects = 3;
 
     [ObservableProperty]
@@ -136,7 +142,6 @@ public sealed partial class MeasurementViewModel : ObservableObject
     private int _liveSignalWanted;
     private bool _liveSignalStarted;   // live alignment was started for them (not by the user's Live Align)
     private DispatcherQueueTimer? _liveSignalTimer;
-    private DateTime _connectedAt;
 
     /// <summary>A view showing the live signal opened (<paramref name="on"/>) or closed.</summary>
     public void WantLiveSignal(bool on)
@@ -168,8 +173,9 @@ public sealed partial class MeasurementViewModel : ObservableObject
     private void ResumeLiveSignal()
     {
         if (_liveSignalWanted == 0 || IsAligning || !IsConnected || IsBusy || Map.StageBusy || Map.IsRunning || Dynamic.IsRunning) return;
-        // The firmware's command list (which picks the FS-API alignment) arrives a moment after the connection opens.
-        if (_api.Api2Info is null && DateTime.UtcNow - _connectedAt < TimeSpan.FromSeconds(5))
+        // Not before the connect handshake is through: it reads the firmware's command list (which picks the FS-API
+        // alignment), and its cleanup would stop the alignment (141) or answer it busy.
+        if (!_api.ControlSettled)
         {
             ResumeLiveSignalSoon();
             return;
@@ -249,8 +255,16 @@ public sealed partial class MeasurementViewModel : ObservableObject
 
     partial void OnHighAccuracyChanged(bool value) => InstrumentSettings.Current.HighAccuracy = value;
 
-    /// <summary>The option shows only where the instrument can do it (firmware 9.02 and a polarizer motor).</summary>
-    public bool ShowHighAccuracy => IsConnected && (!IsMapMode || IsMapSinglePoint) && HighAccuracyScope.IsAvailable(_api);
+    /// <summary>The instrument can measure high accuracy (firmware 9.02 and a polarizer motor), or isn't connected (not
+    /// known yet): the options stay in place when the connection drops (a drop clears the firmware's command list) and
+    /// hide only on a connected unit that can't do it.</summary>
+    private bool HighAccuracyPossible => !IsConnected || HighAccuracyScope.IsAvailable(_api);
+
+    /// <summary>Single Point's checkbox under the type/time row (Map recipes carry their own; Real Time has its own switch).</summary>
+    public bool ShowHighAccuracy => IsMapSinglePoint && HighAccuracyPossible;
+
+    /// <summary>Real Time's High accuracy switch, in its block above Fast Mode.</summary>
+    public bool ShowRealTimeHighAccuracy => HighAccuracyPossible;
 
     /// <summary>The instrument has a mapping stage FS Studio can drive: measurements start with its Z auto-align.</summary>
     public bool HasStage => Map.HasStage;
@@ -278,6 +292,9 @@ public sealed partial class MeasurementViewModel : ObservableObject
     {
         get
         {
+            // A step under way says what it is doing (stopping a run, reconnecting after a drop, fetching the run),
+            // ahead of the connection error a drop leaves behind and of "running".
+            if (IsBusy && !string.IsNullOrEmpty(_busyText)) return _busyText;
             if (!string.IsNullOrEmpty(AlignError)) return AlignError;
             switch (ConnectionState)
             {
@@ -307,7 +324,7 @@ public sealed partial class MeasurementViewModel : ObservableObject
 
     /// <summary>What the instrument is doing while busy, when it isn't measuring yet (the stage's Z align); null = "Measuring…".</summary>
     private string? _busyText;
-    private string? BusyText
+    internal string? BusyText
     {
         get => _busyText;
         set { _busyText = value; NotifyHardwareStatus(); }
@@ -375,8 +392,8 @@ public sealed partial class MeasurementViewModel : ObservableObject
     public bool IsMapMode => SelectedPanelMode == MeasurementPanelMode.Map;
 
     /// <summary>Camera Setup / Calibration sits by System Calibration, on the Measure page, for an instrument with a mapping
-    /// stage (or a camera already set up).</summary>
-    public bool ShowCameraCalibration => IsMapMode && IsConnected && (Map.HasStage || Map.HasCamera);
+    /// stage (the camera belongs to the stage: an instrument without one has none).</summary>
+    public bool ShowCameraCalibration => IsMapMode && IsConnected && Map.HasStage;
 
     /// <summary>Map's Single Point recipe: one measurement where the stage is, set up as the Single page's (the same
     /// measurement type, time and high accuracy).</summary>
@@ -401,20 +418,54 @@ public sealed partial class MeasurementViewModel : ObservableObject
     }
 
     /// <summary>Tooltip on the header address: connection state plus firmware/serial when known.</summary>
-    public string HostToolTip => string.IsNullOrEmpty(VersionText)
-        ? $"{Host} — {ConnectionStatusText}"
-        : $"{Host} — {ConnectionStatusText}\n{VersionText}";
+    public string HostToolTip => $"{Host} — {ConnectionStatusText}"
+        + (InControl ? "\n" + ProtectedToolTip : "")
+        + (string.IsNullOrEmpty(VersionText) ? "" : "\n" + VersionText);
 
-    /// <summary>Small detail line under the instrument name: address plus firmware/serial.</summary>
-    public string DetailText => string.IsNullOrEmpty(VersionText) ? Host : $"{Host}  •  {VersionText}";
+    /// <summary>Small detail line under the instrument name: address plus firmware/serial (and control, when connected).</summary>
+    public string DetailText => string.Join("  •  ",
+        new[] { Host, VersionText, ControlText }.Where(s => !string.IsNullOrEmpty(s)));
 
     public string ConnectionStatusText => ConnectionState switch
     {
-        FsConnectionState.Connected => IsSimulation ? "Simulation" : "Connected",
+        FsConnectionState.Connected when IsSimulation => "Simulation",
+        FsConnectionState.Connected => string.IsNullOrEmpty(ControlText) ? "Connected" : $"Connected · {ControlText}",
         FsConnectionState.Connecting => "Connecting...",
-        FsConnectionState.Error => "Connection error",
+        FsConnectionState.Error => string.IsNullOrEmpty(_api.LastConnectError) ? "Connection error" : _api.LastConnectError!,
         _ => "Disconnected",
     };
+
+    /// <summary>FS Studio controls the real instrument (firmware 9.10): its web page is locked, other programs blocked.</summary>
+    private bool InControl => IsConnected && !IsSimulation && _api.ControlSettled && _api.HoldsControl;
+
+    public const string ProtectedToolTip =
+        "Protected: the instrument's web page is locked and other programs are blocked while FS Studio is connected.";
+
+    /// <summary>"In control", or why the connection isn't protected; empty when neither applies, and until the connect
+    /// handshake has settled (before that, a 9.10 unit would read "Not protected").</summary>
+    private string ControlText => !IsConnected || IsSimulation || !_api.ControlSettled ? ""
+        : _api.HoldsControl ? "In control"
+        : !_api.ControlSupported ? "Not protected (needs firmware 9.10 or later)"
+        : "";
+
+    private void OnControlStateChanged(object? sender, EventArgs e) => _dispatcher.TryEnqueue(() =>
+    {
+        // Raised as each connect handshake settles: only now is the link a working one (a refused claim never gets here),
+        // so only now should a later drop reconnect.
+        if (_api.ConnectionState == FsConnectionState.Connected && _api.ControlSettled)
+        {
+            _wasConnected = true;
+            _connectedHost = _api.Host;
+            _disconnectsAtConnect = _api.UserDisconnects;
+        }
+        OnPropertyChanged(nameof(ConnectionStatusText));
+        OnPropertyChanged(nameof(HostToolTip));
+        OnPropertyChanged(nameof(DetailText));
+    });
+
+    /// <summary>The user pressed Disconnect (or closed the app) since the connection last came up: nothing may reconnect
+    /// on its own.</summary>
+    internal bool DisconnectedByUser => _api.UserDisconnects != _disconnectsAtConnect;
 
     public string ConnectButtonText => "Connect";
 
@@ -616,6 +667,7 @@ public sealed partial class MeasurementViewModel : ObservableObject
         _measTimeValue = Math.Round(_acquisitionTimeSeconds / TimeUnitFactors[_measTimeUnitIndex], timeDecimals);
 
         _api.ConnectionStateChanged += OnConnectionStateChanged;
+        _api.ControlStateChanged += OnControlStateChanged;
         CalibrationRequired.Changed += () => _dispatcher.TryEnqueue(() =>
         {
             NotifyHardwareStatus();
@@ -671,16 +723,26 @@ public sealed partial class MeasurementViewModel : ObservableObject
 
     partial void OnConnectionStateChanged(FsConnectionState value)
     {
+        // A Disconnect since the last change: nothing reconnects on its own until a connect settles again.
+        if (_api.UserDisconnects != _disconnectsSeen)
+        {
+            _disconnectsSeen = _api.UserDisconnects;
+            _wasConnected = false;
+        }
+        // A connect to another instrument leaves the connected one: a later failed connect to it is no drop either.
+        if (value == FsConnectionState.Connecting && !string.Equals(_api.Host, _connectedHost, StringComparison.OrdinalIgnoreCase))
+            _wasConnected = false;
         if (value != FsConnectionState.Connected)
         {
             _hasAngleDetector = null;   // ask the next unit again
+            _modelsLoaded = false;
             LedLineshapes = null;
             LedIntensities = null;
         }
         else
         {
-            _connectedAt = DateTime.UtcNow;
             ResumeLiveSignalSoon();
+            _ = FinishOutsideConnectAsync();
         }
         RaiseLiveNumbers();
         OnPropertyChanged(nameof(ShowAngleDetector));
@@ -688,6 +750,7 @@ public sealed partial class MeasurementViewModel : ObservableObject
         OnPropertyChanged(nameof(IsConnected));
         OnPropertyChanged(nameof(ShowCameraCalibration));
         OnPropertyChanged(nameof(ShowHighAccuracy));
+        OnPropertyChanged(nameof(ShowRealTimeHighAccuracy));
         OnPropertyChanged(nameof(IsSimulation));
         OnPropertyChanged(nameof(ConnectionStatusText));
         OnPropertyChanged(nameof(HostToolTip));
@@ -705,9 +768,9 @@ public sealed partial class MeasurementViewModel : ObservableObject
 
         if (ConnectionState == FsConnectionState.Connected)
         {
-            _wasConnected = true;   // a working link; a later unexpected drop should auto-reconnect
             // A working connection (instrument or simulator) supersedes a stale connect error such as
-            // "Could not reach the instrument at …" left over from an earlier failed attempt.
+            // "Could not reach the instrument at …" left over from an earlier failed attempt. (It counts as working, for
+            // the automatic reconnect, once its handshake has settled: OnControlStateChanged.)
             AlignError = string.Empty;
         }
         else if (ConnectionState == FsConnectionState.Error)
@@ -717,50 +780,127 @@ public sealed partial class MeasurementViewModel : ObservableObject
             AlignError = !string.IsNullOrEmpty(_api.LastConnectError)
                 ? _api.LastConnectError!
                 : "Connection error — see the diagnostic log (Options ▸ Diagnostics).";
-            if (_wasConnected) _ = TryAutoReconnectAsync();   // only after a real drop, not an initial connect failure
+            // Another program's orphaned claim refused it: one more try at that instrument once that claim expires, not
+            // three right away. Only one: the retry's own refusal (raised inside it) schedules no further try.
+            if (_api.ClaimRefusedUntil is { } freeAt) { if (!_retryingAfterRefusal) _ = RetryAfterRefusalAsync(freeAt, _api.Host); }
+            // Only after a real drop of the connection that settled: not after an initial connect failure, nor after a
+            // failed connect to another instrument.
+            else if (_wasConnected && string.Equals(_api.Host, _connectedHost, StringComparison.OrdinalIgnoreCase))
+                _ = TryAutoReconnectAsync();
         }
 
         if (!IsConnected)
+        {
             IsAligning = false;
+            // A run can't go on without the instrument: Real Time keeps it through a reconnect within the lease (control
+            // held), or ends it. Stop skips the instrument's commands while disconnected, reconnects after a drop (not
+            // after a Disconnect), loads what arrived and clears IsBusy.
+            if (Dynamic is { IsRunning: true } d) _ = d.OnConnectionLostAsync();
+        }
+    }
+
+    /// <summary>
+    /// A connect made outside this panel (the status bar, Factory Setup) never read the instrument's model list, and
+    /// Connected is raised before the handshake reads the firmware's API info, which decides the high accuracy options.
+    /// Once the handshake is through, read the list (it re-raises those options), unless this panel's connect or the
+    /// automatic reconnect is doing it.
+    /// </summary>
+    private async Task FinishOutsideConnectAsync()
+    {
+        while (IsConnected && !_api.ControlSettled) await Task.Delay(100);
+        if (!IsConnected || _modelsLoaded || _connectTask is { IsCompleted: false } || _autoReconnecting) return;
+        await LoadModelsAsync();
+    }
+
+    /// <summary>
+    /// Reconnects after the instrument closed the session during a Real Time run or at its Stop, whatever the "Connect on
+    /// startup" option says, so the run can go on (a resumed claim) or its data can still be fetched; waits for an
+    /// automatic reconnect already trying. Never after the user pressed Disconnect.
+    /// </summary>
+    internal async Task<bool> ReconnectAfterDropAsync()
+    {
+        while (_autoReconnecting) await Task.Delay(200);
+        if (DisconnectedByUser) return false;
+        if (_api.ConnectionState != FsConnectionState.Connected) await TryAutoReconnectAsync(force: true);
+        return _api.ConnectionState == FsConnectionState.Connected;
     }
 
     /// <summary>
     /// Best-effort auto-reconnect after an UNEXPECTED drop (the FS-API spec recommends a reconnect
     /// loop). Bounded, real-instrument-only (never silently falls back to the simulator), and skipped
-    /// for a stray secondary window so it can't grab the single instrument session.
+    /// for a stray secondary window so it can't grab the single instrument session. Only with "Connect on
+    /// startup" on, unless <paramref name="force"/> (a Real Time run's data is waiting) or the drop came while
+    /// FS Studio held control: the instrument then keeps the claim, and a run, for its lease, and this program's
+    /// key resumes them, so it tries every 2 s until then. A user Disconnect (or app exit) stops it at once. It dials the
+    /// instrument whose connection dropped, and gives way once another instrument has been dialed (that connect decides).
     /// </summary>
-    private async Task TryAutoReconnectAsync()
+    private async Task TryAutoReconnectAsync(bool force = false)
     {
         if (_autoReconnecting) return;
-        if (InstrumentSettings.Current.UseSimulation || !InstrumentSettings.Current.AutoConnect || !SingleInstance.IsPrimary)
+        int disconnects = _api.UserDisconnects;
+        string host = _connectedHost ?? Host;
+        bool resuming = _api.ControlResumableUntil is not null;
+        if (InstrumentSettings.Current.UseSimulation || (!force && !resuming && !InstrumentSettings.Current.AutoConnect)
+            || !SingleInstance.IsPrimary)
             return;
 
         _autoReconnecting = true;
         try
         {
-            for (int attempt = 1; attempt <= MaxAutoReconnects; attempt++)
+            for (int attempt = 1; resuming || attempt <= MaxAutoReconnects; attempt++)
             {
                 if (IsConnected) return;
-                int delayMs = 1000 * attempt;   // 1s, 2s, 3s backoff
-                AppLog.Info($"Auto-reconnect attempt {attempt}/{MaxAutoReconnects} in {delayMs} ms.");
+                int delayMs = resuming ? 2000 : 1000 * attempt;   // every 2 s to resume; else 1s, 2s, 3s backoff
+                AppLog.Info(resuming
+                    ? $"Auto-reconnect attempt {attempt} in {delayMs} ms (resuming control until {_api.ControlResumableUntil?.ToLocalTime():HH:mm:ss})."
+                    : $"Auto-reconnect attempt {attempt}/{MaxAutoReconnects} in {delayMs} ms.");
                 await Task.Delay(delayMs);
-                if (IsConnected || InstrumentSettings.Current.UseSimulation) return;
+                if (IsConnected || InstrumentSettings.Current.UseSimulation || _api.UserDisconnects != disconnects
+                    || !string.Equals(_api.Host, host, StringComparison.OrdinalIgnoreCase))   // another instrument dialed since
+                    return;
+                // Re-read each time: the window ends when the lease would run out, or sooner (a release, a refused claim).
+                if (resuming && _api.ControlResumableUntil is null) break;
 
-                if (await _api.ConnectAsync(Host))   // real instrument only — no simulator fallback
+                if (await _api.ConnectAsync(host))   // real instrument only — no simulator fallback
                 {
                     AlignError = string.Empty;
                     await LoadModelsAsync();
                     return;
                 }
+                if (_api.UserDisconnects != disconnects || !string.Equals(_api.Host, host, StringComparison.OrdinalIgnoreCase)) return;
+                if (_api.ClaimRefusedUntil is not null) break;   // refused: one retry once it frees (OnConnectionStateChanged)
             }
 
             _wasConnected = false;   // give up until the next successful connect, so we don't loop forever
-            AlignError = $"Lost the connection and couldn't reconnect after {MaxAutoReconnects} tries — press Connect to retry.";
+            if (_api.ClaimRefusedUntil is null)   // a refusal keeps its "In use" text
+                AlignError = resuming
+                    ? "Lost the connection and couldn't reconnect — press Connect to retry."
+                    : $"Lost the connection and couldn't reconnect after {MaxAutoReconnects} tries — press Connect to retry.";
         }
         finally
         {
             _autoReconnecting = false;
         }
+    }
+
+    /// <summary>A connect to <paramref name="host"/> was refused: another program's claim holds that instrument until
+    /// <paramref name="freeAtUtc"/> (it lost its connection; the instrument waits out its lease). Connect to it once more
+    /// just after that. A user Disconnect, a newer refusal, any connection meanwhile or another instrument picked or dialed
+    /// cancels it.</summary>
+    private async Task RetryAfterRefusalAsync(DateTime freeAtUtc, string host)
+    {
+        int id = ++_refusalRetry, disconnects = _api.UserDisconnects;
+        var wait = freeAtUtc.AddSeconds(2) - DateTime.UtcNow;
+        AppLog.Info($"Another program's claim refused the connection; trying again in {Math.Max(0, wait.TotalSeconds):0} s.");
+        if (wait > TimeSpan.Zero) await Task.Delay(wait);
+        if (id != _refusalRetry || _api.UserDisconnects != disconnects || ConnectionState is FsConnectionState.Connected or FsConnectionState.Connecting
+            || _autoReconnecting || InstrumentSettings.Current.UseSimulation || !SingleInstance.IsPrimary
+            || !string.Equals(Host, host, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(_api.Host, host, StringComparison.OrdinalIgnoreCase))
+            return;
+        _retryingAfterRefusal = true;
+        try { await ConnectAutoAsync(); }   // dials Host, the refused instrument
+        finally { _retryingAfterRefusal = false; }
     }
 
     partial void OnAcquisitionTimeSecondsChanged(double value)
@@ -836,8 +976,8 @@ public sealed partial class MeasurementViewModel : ObservableObject
     /// <list type="number">
     /// <item>release any stale 4001 listener (the Dynamic page stops its stream fire-and-forget);</item>
     /// <item>"Set Fast Mode" (cmd 67) over ALL LED wavelengths — 0.4 ms, no dark, unity gain;</item>
-    /// <item>open + await the 4001 data socket BEFORE Start Dynamic (the proven order — the fast
-    /// stream then has a consumer and the session is not torn down);</item>
+    /// <item>open + await the 4001 data socket BEFORE Start Dynamic (the fast stream then has a
+    /// consumer);</item>
     /// <item>"Start Dynamic" (cmd 17), then the 200 ms timer polls "Get Parms" (cmd 14), which
     /// reads the running fast acquisition's AlignX/AlignY/Intensity WITHOUT driving the polarizer.</item>
     /// </list>
@@ -930,7 +1070,8 @@ public sealed partial class MeasurementViewModel : ObservableObject
             // 4) 4001 open and CONNECTED before Start Dynamic.
             if (!await _api.StartDataStreamAsync())
             {
-                await _api.StopDynamicAsync();   // clear the armed fast mode
+                // No wavelengths = Fast Mode off (the instrument answers 1); Stop Dynamic only stops a running acquisition.
+                await _api.SetFastModeAsync(false, 0, 0, Array.Empty<int>());
                 AlignError = "Live align didn't start (data socket 4001 wouldn't open). See log.";
                 return;
             }
@@ -949,6 +1090,7 @@ public sealed partial class MeasurementViewModel : ObservableObject
             }
             else
             {
+                await _api.SetFastModeAsync(false, 0, 0, Array.Empty<int>());   // disarm (see above)
                 await _api.StopDataStreamAsync();
                 AlignError = IsConnected ? "Live align didn't start (Start Dynamic rejected). See log." : "Connection lost starting live align.";
             }
@@ -976,7 +1118,12 @@ public sealed partial class MeasurementViewModel : ObservableObject
             {
                 _alignViaApi2 = false;
                 OnPropertyChanged(nameof(ShowAngleDetector));
-                await _api.StopAlignAsync();   // waits for the instrument's current alignment measurement
+                await _api.StopAlignAsync();   // answers after at most ~3 s, even while the loop is still homing
+                // The loop's thread sets the shared Cancelled flag as it exits (ending a run started meanwhile with no
+                // points), and Start Dynamic would join it: wait until the instrument says the loop has really stopped.
+                for (int i = 0; i < 100 && _api.ConnectionState == FsConnectionState.Connected
+                                && (await _api.GetAlignAsync())?.Aligning == true; i++)
+                    await Task.Delay(100);
                 AppLog.Info("Live align (FS-API): stopped.");
                 return;
             }
@@ -1273,6 +1420,7 @@ public sealed partial class MeasurementViewModel : ObservableObject
 
     private async Task LoadModelsAsync()
     {
+        _modelsLoaded = true;
         var models = await _api.GetModelsAsync();
         Models.Clear();
         foreach (var model in models)
@@ -1286,5 +1434,6 @@ public sealed partial class MeasurementViewModel : ObservableObject
 
         // The firmware's command list arrives during the connect, after the state turns Connected.
         OnPropertyChanged(nameof(ShowHighAccuracy));
+        OnPropertyChanged(nameof(ShowRealTimeHighAccuracy));
     }
 }

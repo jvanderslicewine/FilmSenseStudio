@@ -56,11 +56,20 @@ public sealed partial class MapRecipeDialog : ContentDialog
         _stagePosition = stagePosition;
 
         foreach (MapPatternType t in Enum.GetValues<MapPatternType>()) PatternCombo.Items.Add(MapRecipe.PatternLabel(t));
-        ShiftWheel.Attach(SizeXBox, SizeYBox, HoleBox, ExclBox, AcrossBox, SpacingBox, Spacing2Box, FlatWidthBox, OffsetXBox, OffsetYBox, AcqBox);
+        ShiftWheel.Attach(SizeXBox, SizeYBox, HoleBox, ExclBox, TotalBox, SpacingBox, Spacing2Box, FlatWidthBox, OffsetXBox, OffsetYBox, AcqBox);
+        // A click selects the whole value, so typing replaces it (not the point list: a click there edits one line).
+        SelectAllOnFocus.Attach(NameBox, SizeXBox, SizeYBox, HoleBox, ExclBox, TotalBox, SpacingBox, Spacing2Box, FlatWidthBox, OffsetXBox, OffsetYBox, AcqBox);
         AddStageButton.Visibility = stagePosition is null ? Visibility.Collapsed : Visibility.Visible;
         if (saved) SecondaryButtonText = "Save as new";
         Show(DeleteButton, saved);
         LoadControls();
+        // A new recipe opens with its name selected, so typing replaces it.
+        if (!saved)
+            Opened += (_, _) => DispatcherQueue.TryEnqueue(() =>
+            {
+                NameBox.Focus(FocusState.Programmatic);
+                NameBox.SelectAll();
+            });
     }
 
     /// <summary>Sets every control from the recipe.</summary>
@@ -78,11 +87,15 @@ public sealed partial class MapRecipeDialog : ContentDialog
         PatternCombo.SelectedIndex = (int)_p.Pattern;
         SpacingBox.Value = _p.Spacing;
         Spacing2Box.Value = _p.Spacing2;
-        GridByCombo.SelectedIndex = _p.GridPointsAcross is null ? 0 : 1;
-        // Offered when switching to points across: what the current spacing gives.
-        double usable = _p.SizeX - 2 * _p.EdgeExclusion;
-        AcrossBox.Value = _p.GridPointsAcross
-            ?? (_p.Spacing > 0 && usable > 0 ? 2 * Math.Floor(0.5 * usable / _p.Spacing + 1e-9) + 1 : 9);
+        // A square grid saved by points across (before the point count) opens as its point count.
+        if (_p.GridPointsAcross is not null)
+        {
+            if (ScanPatternGenerator.ByPointsAcross(_p, out _)) _p.TotalPoints = Math.Max(1, ScanPatternGenerator.Generate(_p).Count);
+            _p.GridPointsAcross = null;
+        }
+        ByCountCheck.IsChecked = _p.TotalPoints is not null;
+        // Offered when switching to a point count: what the current spacing gives.
+        TotalBox.Value = _p.TotalPoints ?? Math.Max(1, ScanPatternGenerator.Generate(_p).Count);
         FlatCheck.IsChecked = _p.HasFlat;
         FlatWidthBox.Value = _p.FlatWidth;
         PointsBox.Text = FormatPoints(_p.Points);
@@ -123,6 +136,8 @@ public sealed partial class MapRecipeDialog : ContentDialog
             _p.Spacing = f.Spacing;
             _p.Spacing2 = f.Spacing2;
             _p.GridPointsAcross = null;   // the file gives a spacing
+            _p.TotalPoints = null;
+            ByCountCheck.IsChecked = false;
             _p.HasFlat = f.HasFlat;
             _p.FlatWidth = f.FlatWidth;
             _p.Offset = f.Offset;
@@ -171,6 +186,13 @@ public sealed partial class MapRecipeDialog : ContentDialog
 
     private void NameBox_TextChanged(object sender, TextChangedEventArgs e) => Refresh();
     private void Combo_SelectionChanged(object sender, SelectionChangedEventArgs e) => Refresh();
+
+    private void ByCountCheck_Click(object sender, RoutedEventArgs e)
+    {
+        // Switching to a point count starts from the points the spacing gives now.
+        if (ByCountCheck.IsChecked == true && _p.TotalPoints is null) TotalBox.Value = Math.Max(1, _points.Count);
+        Refresh();
+    }
     private void Number_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs e) => Refresh();
     private void Check_Click(object sender, RoutedEventArgs e) => Refresh();
     private void PointsBox_TextChanged(object sender, TextChangedEventArgs e) => Refresh();
@@ -273,7 +295,10 @@ public sealed partial class MapRecipeDialog : ContentDialog
         Outcome = outcome;
         NumberBoxCommit.CommitAll(this);
         Refresh();
-        string? error = string.IsNullOrWhiteSpace(_p.Name) ? "Enter a name."
+        // Still the name a new recipe starts with ("New recipe", "New recipe 2"): the name was forgotten.
+        bool unnamed = string.IsNullOrWhiteSpace(_p.Name)
+            || System.Text.RegularExpressions.Regex.IsMatch(_p.Name, @"^New recipe( \d+)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        string? error = unnamed ? "Give the recipe a name."
             : !(_p.AcquisitionTime > 0) ? "Enter the acquisition time."
             : ScanPatternGenerator.Validate(_p);
         if (error is null && _p.Pattern == MapPatternType.DiscretePoints && _badLines > 0)
@@ -282,6 +307,11 @@ public sealed partial class MapRecipeDialog : ContentDialog
         ErrorText.Text = error;
         ErrorText.Visibility = Visibility.Visible;
         args.Cancel = true;
+        if (unnamed)
+        {
+            NameBox.Focus(FocusState.Programmatic);
+            NameBox.SelectAll();
+        }
     }
 
     // ---------------- Read controls, update fields and preview ----------------
@@ -307,18 +337,18 @@ public sealed partial class MapRecipeDialog : ContentDialog
         _p.HoleDiameter = Num(HoleBox, _p.HoleDiameter);
         _p.EdgeExclusion = Num(ExclBox, _p.EdgeExclusion);
         _p.Spacing = Num(SpacingBox, _p.Spacing);
-        if (_p.Pattern == MapPatternType.SquareGrid)
+        if (_p.Pattern is MapPatternType.SquareGrid or MapPatternType.RectangularGrid or MapPatternType.PolarGrid)
         {
-            if (GridByCombo.SelectedIndex == 1)
+            if (ByCountCheck.IsChecked == true)
             {
-                double a = AcrossBox.Value;
-                int whole = double.IsFinite(a) ? (int)Math.Clamp(Math.Round(a), 0, 10000) : 0;
-                if (double.IsFinite(a) && whole != a) AcrossBox.Value = whole;   // whole points only
-                _p.GridPointsAcross = whole;
+                double a = TotalBox.Value;
+                int whole = double.IsFinite(a) ? (int)Math.Clamp(Math.Round(a), 0, ScanPatternGenerator.MaxPoints) : 0;
+                if (double.IsFinite(a) && whole != a) TotalBox.Value = whole;   // whole points only
+                _p.TotalPoints = whole;
             }
             else
             {
-                _p.GridPointsAcross = null;
+                _p.TotalPoints = null;
             }
         }
         _p.Spacing2 = Num(Spacing2Box, _p.Spacing2);
@@ -348,18 +378,19 @@ public sealed partial class MapRecipeDialog : ContentDialog
 
         SizeXBox.Header = circle ? "Diameter (mm)" : "Width (mm)";
         Show(SizeYBox, !circle);
-        Show(HoleBox, circle && t == MapPatternType.PolarGrid);
-        bool byAcross = ScanPatternGenerator.ByPointsAcross(_p, out _);
-        Show(GridByRow, t == MapPatternType.SquareGrid);
-        Show(AcrossBox, byAcross);
-        Show(SpacingBox, t < MapPatternType.Points25 && !byAcross);
+        Show(HoleRow, circle && t == MapPatternType.PolarGrid);
+        bool grid = t is MapPatternType.SquareGrid or MapPatternType.RectangularGrid or MapPatternType.PolarGrid;
+        bool byCount = grid && ByCountCheck.IsChecked == true;
+        Show(GridByRow, grid);
+        Show(TotalBox, byCount);
+        Show(SpacingBox, t < MapPatternType.Points25 && !byCount);
         SpacingBox.Header = t switch
         {
             MapPatternType.RectangularGrid => "X spacing (mm)",
             MapPatternType.PolarGrid => "R spacing (mm)",
             _ => "Point spacing (mm)",
         };
-        Show(Spacing2Box, t is MapPatternType.RectangularGrid or MapPatternType.PolarGrid);
+        Show(Spacing2Box, t is MapPatternType.RectangularGrid or MapPatternType.PolarGrid && !byCount);
         Spacing2Box.Header = t == MapPatternType.PolarGrid ? "θ increment (°)" : "Y spacing (mm)";
         Show(FlatRow, circle && !discrete);
         FlatWidthBox.IsEnabled = _p.HasFlat;
@@ -371,30 +402,8 @@ public sealed partial class MapRecipeDialog : ContentDialog
 
     private void UpdateSummaries()
     {
-        PositionSummary.Text = _p.Offset switch
-        {
-            MapPatternOffset.CenterAtCurrentPosition => "Centered on the stage position at the start",
-            MapPatternOffset.FirstPointAtCurrentPosition => "First point at the stage position at the start",
-            MapPatternOffset.Custom => $"Origin at ({Mm(_p.OffsetX)}, {Mm(_p.OffsetY)}) mm",
-            _ => "Centered on the sample",
-        };
-
-        var run = new List<string>
-        {
-            _p.ZAlign switch
-            {
-                MapZAlign.EveryPoint => "Z align at every point",
-                MapZAlign.OnceAtCenter => "Z align once",
-                _ => "No Z align",
-            },
-        };
-        if (_p.SaveImages) run.Add("camera image");
-        if (_p.ReturnToLoad) run.Add("return to load");
-        RunSummary.Text = string.Join(" · ", run);
         // Without a model of its own the recipe fits with the one in Analysis.
-        ModelText.Text = _p.ModelName is { Length: > 0 } name ? name
-            : _p.ModelJson is { Length: > 0 } || (Services.AppServices.Analysis.Model?.Layers.Count ?? 0) > 0 ? "Current"
-            : "None";
+        ModelText.Text = _p.ModelName is { Length: > 0 } name ? name : "Current";   // user: the default reads Current
 
         if (_p.Pattern == MapPatternType.DiscretePoints)
             PointsStatus.Text = _badLines > 0 ? $"{_badLines} line{(_badLines == 1 ? "" : "s")} not read" : string.Empty;
@@ -409,8 +418,11 @@ public sealed partial class MapRecipeDialog : ContentDialog
         {
             int n = _points.Count;
             sb.Append(n == 1 ? "1 point" : $"{n:N0} points");
-            if (ScanPatternGenerator.ByPointsAcross(_p, out int across) && across > 1)
-                sb.Append($" · spacing {ScanPatternGenerator.GridSpacing(_p).ToString("0.###", CultureInfo.CurrentCulture)} mm");
+            if (ScanPatternGenerator.ByTotal(_p, out int total) && total > 1)
+            {
+                string step = ScanPatternGenerator.SolveTotal(_p).Spacing.ToString("0.###", CultureInfo.CurrentCulture);
+                sb.Append(_p.Pattern == MapPatternType.PolarGrid ? $" · rings {step} mm apart" : $" · spacing {step} mm in X and Y");
+            }
             if (_secondsPerPoint is double spp && n > 0)
                 sb.Append($" · about {Duration(n * spp)} (at {spp:0} s per point, from the last map)");
             if (n >= ScanPatternGenerator.MaxPoints)

@@ -17,6 +17,9 @@ public enum FsApiStatus
     UnknownCommand = 4,
     HardwareFault = 5,
 
+    /// <summary>Another program controls the instrument (firmware 9.10); the instrument then closes the connection.</summary>
+    NotOwner = 6,
+
     /// <summary>Client side: the connected firmware has no FS-API v2, or lacks this command (nothing was sent).</summary>
     NotAvailable = 100,
 
@@ -50,7 +53,59 @@ public sealed record FsApiInfo(
 
     /// <summary>The mapping-stage commands (firmware 9.02+): move, Z move, position, home, Z auto-align, signals.</summary>
     public bool SupportsStage => HasMappingStage && new[] { 135, 136, 137, 138, 139, 143 }.All(Supports);
+
+    /// <summary>The control claim (firmware 9.10: ClaimControl, ReleaseControl, GetControl): while a program holds it, the
+    /// instrument's web page is locked and other programs are refused.</summary>
+    public bool HasControlClaim => (Capabilities & 16) != 0 && Supports(103) && Supports(104) && Supports(105);
 }
+
+/// <summary>"ClaimControl" (cmd 103) answer.</summary>
+public enum FsClaimOutcome
+{
+    Claimed = 0,
+    /// <summary>This program's key already held it (a reconnect within the lease): nothing on the instrument changed.</summary>
+    Resumed = 1,
+    /// <summary>Another program's claim is waiting out its lease; the instrument closes the connection.</summary>
+    Refused = 2,
+}
+
+/// <summary>"ClaimControl" (cmd 103, firmware 9.10). <see cref="Epoch"/> counts fresh claims; <see cref="BootId"/> is random
+/// per start of the instrument software. <see cref="MsUntilFree"/>: when refused, how long the other claim still lasts.</summary>
+public sealed record FsClaimResult(
+    FsClaimOutcome Result,
+    int LeaseSeconds,
+    uint Epoch,
+    uint BootId,
+    uint UptimeSeconds,
+    string HolderName,
+    string HolderAddress,
+    uint MsUntilFree);
+
+/// <summary>Who has the control claim.</summary>
+public enum FsClaimState
+{
+    Free = 0,
+    /// <summary>Held, with the holder connected.</summary>
+    Held = 1,
+    /// <summary>The holder's connection closed: the claim waits for it to reconnect until the lease runs out.</summary>
+    Orphaned = 2,
+}
+
+/// <summary>"GetControl" (cmd 105, firmware 9.10), in wire order. <see cref="StartsSinceBoot"/> counts starts of the
+/// instrument software since power-up (1 = no restart); <see cref="LastCrash"/> is the previous run's crash record, or
+/// empty.</summary>
+public sealed record FsControlState(
+    FsClaimState State,
+    bool YouAreOwner,
+    int LeaseSeconds,
+    uint MsUntilFree,
+    uint Epoch,
+    string HolderName,
+    string HolderAddress,
+    uint BootId,
+    uint UptimeSeconds,
+    int StartsSinceBoot,
+    string LastCrash);
 
 public enum FsStageType
 {

@@ -411,6 +411,10 @@ public sealed partial class AnalysisSession
         var map = FsMapDataParser.IsMapFile(filePath)
             ? FsMapDataParser.Open(filePath)
             : PsiMapDataParser.Open(filePath);
+        // A saved map's camera pictures sit beside it: "Wafer 3.txt" has "Wafer 3_images".
+        string images = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(filePath) ?? ".",
+            System.IO.Path.GetFileNameWithoutExtension(filePath) + "_images");
+        if (map != null && System.IO.Directory.Exists(images)) map.ImagesFolder = images;
         LoadMap(map, System.IO.Path.GetFileName(filePath));
     }
 
@@ -657,6 +661,33 @@ public sealed partial class AnalysisSession
             DynamicResultsChanged?.Invoke(this, EventArgs.Empty);
         }
         DynamicSelectionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Raised by <see cref="ClearForNewMeasurement"/> before the data goes, so what is kept outside the session
+    /// (the Results panel's last fit, the fit status, the last Real Time run's points) goes with it.</summary>
+    public event EventHandler ClearedForNewMeasurement;
+
+    /// <summary>
+    /// A new measurement is starting (Single Point, a map or Real Time): the last data leaves every view now, not when
+    /// the new data arrives. That is the map and its selected points, a dynamic series and its fit results, System
+    /// Model data, the spectra and every model curve, appended samples (leaving multi-sample mode, as any new data
+    /// does), n/k comparisons and the last fit's results. The model and its fit settings, the model history, the
+    /// multi-sample record and the fit range stay. The old data is still in the measurement history.
+    /// </summary>
+    public void ClearForNewMeasurement()
+    {
+        _lastOutcome = null;
+        ClearedForNewMeasurement?.Invoke(this, EventArgs.Empty);   // first: leaving multi-sample mode below posts its own note
+        MeasuredData = null;
+        ClearGeneratedCurves();
+        ClearStoreForSingle();      // before ClearMap: the dynamic views see single-sample mode when the series goes
+        ClearNkComparisonsSilently();
+        LastDeltaRewrapped = false;
+        LastFileName = string.Empty;
+        ClearMap();                 // the map and its selection (MapChanged), the dynamic series and its fit results, System Model mode
+        MeasuredChanged?.Invoke(this, EventArgs.Empty);
+        SamplesChanged?.Invoke(this, EventArgs.Empty);
+        GeneratedChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -1688,14 +1719,17 @@ public sealed partial class AnalysisSession
     }
 
     /// <summary>Parses Film Sense data-file bytes (from "Save External") and loads them as measured data.</summary>
-    public void LoadMeasuredBytes(byte[] bytes, string label)
+    /// <param name="imagesFolder">A map's camera pictures (from the measurement history), or null.</param>
+    public void LoadMeasuredBytes(byte[] bytes, string label, string imagesFolder = null)
     {
         if (bytes == null || bytes.Length == 0) return;
 
         // A map from Map mode (the measurement history keeps them with the single points).
         if (FsMapDataParser.IsMapBytes(bytes))
         {
-            LoadMap(FsMapDataParser.OpenText(System.Text.Encoding.UTF8.GetString(bytes), label), label);
+            var map = FsMapDataParser.OpenText(System.Text.Encoding.UTF8.GetString(bytes), label);
+            if (map != null) map.ImagesFolder = imagesFolder;
+            LoadMap(map, label);
             return;
         }
 
@@ -1867,6 +1901,7 @@ public sealed partial class AnalysisSession
     public void LoadModel(ModelObject model)
     {
         model.AnchorRoughnessToLayerBelow();   // heal a stale roughness coupling saved by an older build
+        MsaFixedKeys = null;                   // a loaded model is a new model: the last multi-sample fit's keys aren't its own
         SetModel(model);
         SyncSharedParametersToAllSamples();
     }
@@ -1894,6 +1929,34 @@ public sealed partial class AnalysisSession
         => CurrentDynamic is { } dyn && dyn.DynamicTimes is { Length: > 1 } && dyn.Wavelengths.Length > 0
             ? System.Text.Encoding.UTF8.GetBytes(DataWriter.WriteDynamic(dyn))
             : null;   // null for a scalars-only series (no spectrum) — the .txt format needs wavelengths
+
+    /// <summary><see cref="BuildDynamicSaveBytes"/>, written off the calling thread (a long run is tens of MB of text).</summary>
+    public System.Threading.Tasks.Task<byte[]> BuildDynamicSaveBytesAsync()
+    {
+        if (CurrentDynamic is not { } dyn || dyn.DynamicTimes is not { Length: > 1 } || dyn.Wavelengths.Length == 0)
+            return System.Threading.Tasks.Task.FromResult<byte[]>(null);
+        // Written from a copy taken here: deleting a point meanwhile edits the series' lists in place. It never edits an
+        // array in place (it swaps in new ones), so copying the containers is enough.
+        var snap = new EllipsometryData
+        {
+            Wavelengths = dyn.Wavelengths,
+            AnglesOfIncidence = new List<double>(dyn.AnglesOfIncidence),
+            LedLineshapes = dyn.LedLineshapes?.ToList(),
+            DynamicTimes = dyn.DynamicTimes,
+            Psi = new List<double[]>(dyn.Psi),
+            Delta = new List<double[]>(dyn.Delta),
+            N = new List<double[]>(dyn.N),
+            C = new List<double[]>(dyn.C),
+            S = new List<double[]>(dyn.S),
+            Depolarization = new List<double[]>(dyn.Depolarization),
+            Intensity = dyn.Intensity is { } i ? new List<double[]>(i) : null,
+            DynamicScalars = dyn.DynamicScalars is { } sc ? new Dictionary<string, double[]>(sc, sc.Comparer) : null,
+            DynamicModelParams = dyn.DynamicModelParams is { } mp ? new Dictionary<string, double[]>(mp, mp.Comparer) : null,
+            HasDelta = dyn.HasDelta,
+            CollectedDate = dyn.CollectedDate,
+        };
+        return System.Threading.Tasks.Task.Run(() => System.Text.Encoding.UTF8.GetBytes(DataWriter.WriteDynamic(snap)));
+    }
 
     /// <summary>
     /// Saves the active dataset as a Film Sense data file (single-angle ellipsometry, with its LED lineshapes and

@@ -523,6 +523,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             ProgressStep("System Calibration…");
             var progress = new Progress<SystemCalProgress>(p => Progress(p.Value, p.Maximum, p.Text));
             var o = await SystemCalRunner.RunAsync(_fs, progress, ct);
+            if (o.Started) AppServices.Measurement.ForgetInstrumentGrid();   // Real Time measures its grid again
             ShowProgress = false;
             if (!o.Started) { alignNote = o.StartFailure; continue; }
             if (o.State == FsSystemCalState.Cancelled) throw new OperationCanceledException();
@@ -648,6 +649,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
                     throw new ProcedureError("The final LED lineshapes could not be written to the instrument.");
                 ProgressStep("Writing the final LED lineshapes to the instrument…");
             }
+            AppServices.Measurement.ForgetInstrumentGrid();   // new LED peaks: Real Time measures its grid again
         }
         ShowProgress = false;
         WriteFinalWvlCal(final);

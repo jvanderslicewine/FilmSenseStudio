@@ -44,9 +44,13 @@ public sealed partial class DynamicPreviewPanel : UserControl
         // New data / results rebuild the parameter list; a time-point (cursor) change only re-plots.
         _session.MeasuredChanged += (_, _) => RunOnUi(RebuildAndRefresh);
         _session.DynamicResultsChanged += (_, _) => RunOnUi(RebuildAndRefresh);
-        _session.DynamicSelectionChanged += (_, _) => RunOnUi(Refresh);
-        AppServices.Measurement.Dynamic.Updated += (_, _) => RunOnUi(RebuildAndRefresh);
-        AppServices.Measurement.LiveFitUpdated += (_, _) => RunOnUi(Refresh);
+        // The list too, not just the plot: a Real Time start or stop changes which list applies (live or loaded).
+        _session.DynamicSelectionChanged += (_, _) => RunOnUi(RebuildAndRefresh);
+        // A live stream redraws a few times a second, not per point (a fast run queued redraws past Stop).
+        var streamRedraw = new Controls.UiThrottle(_dispatcher, RebuildAndRefresh);
+        AppServices.Measurement.Dynamic.Updated += (_, _) => streamRedraw.Request();
+        AppServices.Measurement.LiveFitUpdated += (_, _) => streamRedraw.Request();   // the live fit's names join the list too
+        AppServices.Measurement.FastModeProgressChanged += (_, _) => RunOnUi(Refresh);   // a Fast Mode run streams nothing
 
         Loaded += (_, _) => RebuildAndRefresh();
     }
@@ -85,15 +89,24 @@ public sealed partial class DynamicPreviewPanel : UserControl
     /// fit-result params — mirroring the main Dynamic tab, defaulting to Psi.</summary>
     private void RebuildParamList()
     {
+        bool live = AppServices.Measurement.IsCapturing;
         var names = new List<string>();
-        if (AppServices.Measurement.IsCapturing) names.AddRange(new[] { "Psi", "Delta" });
+        if (live)
+        {
+            // What the stream carries: per-LED Psi/Delta without an instrument model; with one, its fit parameters
+            // instead. Plus the hardware values (alignment, intensity, temperature).
+            var streamed = AppServices.Measurement.Dynamic.GetNames();
+            if (streamed.Count == 0 || streamed.Any(GraphsViewModel.IsLiveLedChannel)) names.AddRange(new[] { "Psi", "Delta" });
+            foreach (var nm in streamed)
+                if (!GraphsViewModel.IsLiveLedChannel(nm) && nm is not ("n" or "Time") && !names.Contains(nm)) names.Add(nm);
+        }
         else if (_session.CurrentDynamic != null) names.AddRange(new[] { "Psi", "Delta", "N", "C", "S", "DOP" });
 
-        var dyn = _session.CurrentDynamic;
+        var dyn = live ? null : _session.CurrentDynamic;   // while a run records, a loaded series' scalars aren't its own
         if (dyn?.DynamicScalars != null)
             foreach (var k in dyn.DynamicScalars.Keys) if (!names.Contains(k)) names.Add(k);
 
-        var res = _session.DynamicFitResults;
+        var res = live ? AppServices.Measurement.LiveFitResults : _session.DynamicFitResults;
         if (res?.Names != null)
             foreach (var n in res.Names) if (!names.Contains(n)) names.Add(n);
 
@@ -107,19 +120,28 @@ public sealed partial class DynamicPreviewPanel : UserControl
 
     private void Refresh()
     {
-        bool has = HasDynamic;
+        bool live = AppServices.Measurement.IsCapturing;
+        // Stop is fetching the run and its series isn't in yet (once it is, it shows even before the flag clears).
+        bool loading = !live && AppServices.Measurement.IsLoadingRun && _session.DynamicPointCount <= 1;
+        bool has = HasDynamic && !loading;
+        Placeholder.Text = loading ? "Loading the run…"
+            : !live ? "No dynamic data"
+            : AppServices.Measurement.IsFastModeRun
+                ? (AppServices.Measurement.FastModeProgress is { } p ? $"Fast Mode: {p}\nThe points come in when the run stops."
+                    : "Fast Mode: the points come in when the run stops.")
+            : "Waiting for the first point…";
         Placeholder.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
         Plot.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
         if (!has) return;
 
-        bool live = AppServices.Measurement.IsCapturing;
         // Progressive reveal only while replaying loaded/simulated data.
         int? upto = (_session.IsDynamicPlaying && !live) ? _session.SelectedDynamicIndex : (int?)null;
         // The compact preview shows a SINGLE representative wavelength (the middle of the grid), not the
         // full all-λ overlay — per-wavelength params get one curve; wavelength-free params ignore it.
         var grid = _gvm.DynamicWavelengthGrid();
         var one = grid.Count > 0 ? new[] { grid[grid.Count / 2] } : null;
-        var (series, xTitle, dataTitle) = _gvm.BuildDynamicSeriesFor(_param, one, _session.DynamicFitResults, upto);
+        var results = live ? AppServices.Measurement.LiveFitResults : _session.DynamicFitResults;   // the run's own live fits
+        var (series, xTitle, dataTitle) = _gvm.BuildDynamicSeriesFor(_param, one, results, upto);
 
         // Cursor line at the selected time point (loaded/simulated series only; live streams to the right edge).
         Plot.XReferenceLines.Clear();

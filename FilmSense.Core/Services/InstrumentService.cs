@@ -36,9 +36,28 @@ public sealed class InstrumentService : IFsApiService
 
     public string? LastConnectError => _active.LastConnectError;
 
+    public string Host => _active.Host;
+
     public event EventHandler<FsConnectionState>? ConnectionStateChanged;
     public event EventHandler<IReadOnlyList<FsParameter>>? ParametersReceived;
     public event EventHandler<FsDynamicPoint>? DynamicPointReceived;
+    public event EventHandler? ControlStateChanged;
+    public event EventHandler<string>? InstrumentRestarted;
+    public event EventHandler? DataStreamEnded;
+
+    /// <summary>The real instrument's connect handshake claims control (firmware 9.10). Set before connecting.</summary>
+    public bool ClaimControl
+    {
+        get => _real.ClaimControl;
+        set => _real.ClaimControl = value;
+    }
+
+    /// <summary>The name the instrument shows for this program while it holds control. Set before connecting.</summary>
+    public string ClientName
+    {
+        get => _real.ClientName;
+        set => _real.ClientName = value;
+    }
 
     /// <summary>Switches the active backend, disconnecting the previous one. Safe to await.</summary>
     public async Task SetUseSimulationAsync(bool useSimulation)
@@ -59,6 +78,9 @@ public sealed class InstrumentService : IFsApiService
         backend.ConnectionStateChanged += OnConnectionStateChanged;
         backend.ParametersReceived += OnParametersReceived;
         backend.DynamicPointReceived += OnDynamicPointReceived;
+        backend.ControlStateChanged += OnControlStateChanged;
+        backend.InstrumentRestarted += OnInstrumentRestarted;
+        backend.DataStreamEnded += OnDataStreamEnded;
     }
 
     private void Unsubscribe(IFsApiService backend)
@@ -66,6 +88,9 @@ public sealed class InstrumentService : IFsApiService
         backend.ConnectionStateChanged -= OnConnectionStateChanged;
         backend.ParametersReceived -= OnParametersReceived;
         backend.DynamicPointReceived -= OnDynamicPointReceived;
+        backend.ControlStateChanged -= OnControlStateChanged;
+        backend.InstrumentRestarted -= OnInstrumentRestarted;
+        backend.DataStreamEnded -= OnDataStreamEnded;
     }
 
     private void OnConnectionStateChanged(object? sender, FsConnectionState state)
@@ -77,6 +102,9 @@ public sealed class InstrumentService : IFsApiService
     }
     private void OnParametersReceived(object? sender, IReadOnlyList<FsParameter> p) => ParametersReceived?.Invoke(this, p);
     private void OnDynamicPointReceived(object? sender, FsDynamicPoint p) => DynamicPointReceived?.Invoke(this, p);
+    private void OnControlStateChanged(object? sender, EventArgs e) => ControlStateChanged?.Invoke(this, e);
+    private void OnInstrumentRestarted(object? sender, string detail) => InstrumentRestarted?.Invoke(this, detail);
+    private void OnDataStreamEnded(object? sender, EventArgs e) => DataStreamEnded?.Invoke(this, e);
 
     public Task<bool> ConnectAsync(string host, int port = 4000, CancellationToken ct = default) => _active.ConnectAsync(host, port, ct);
     public Task DisconnectAsync() => _active.DisconnectAsync();
@@ -102,7 +130,7 @@ public sealed class InstrumentService : IFsApiService
     public Task<bool> StartContinuousAsync(CancellationToken ct = default) => _active.StartContinuousAsync(ct);
     public Task<bool> StopContinuousAsync(CancellationToken ct = default) => _active.StopContinuousAsync(ct);
     public Task<bool> StartDynamicAsync(CancellationToken ct = default) => _active.StartDynamicAsync(ct);
-    public Task<bool> StopDynamicAsync(CancellationToken ct = default) => _active.StopDynamicAsync(ct);
+    public Task<FsStopResult> StopDynamicAsync(CancellationToken ct = default) => _active.StopDynamicAsync(ct);
     public Task<bool> PauseDynamicAsync(CancellationToken ct = default) => _active.PauseDynamicAsync(ct);
     public Task<bool> ResumeDynamicAsync(CancellationToken ct = default) => _active.ResumeDynamicAsync(ct);
     public Task<bool> TriggerDynamicAsync(CancellationToken ct = default) => _active.TriggerDynamicAsync(ct);
@@ -121,10 +149,7 @@ public sealed class InstrumentService : IFsApiService
 
     public Task<FsCalibrationResults?> GetCalibrationResultsAsync(CancellationToken ct = default) => _active.GetCalibrationResultsAsync(ct);
 
-    public void StartDataStream() => _active.StartDataStream();
-
     public Task<bool> StartDataStreamAsync() => _active.StartDataStreamAsync();
-    public void StopDataStream() => _active.StopDataStream();
     public Task StopDataStreamAsync() => _active.StopDataStreamAsync();
 
     // FS-API v2 (firmware 9.x and later)
@@ -154,6 +179,23 @@ public sealed class InstrumentService : IFsApiService
     public Task<int?> ZoneAverageAsync(int? set = null, CancellationToken ct = default) => _active.ZoneAverageAsync(set, ct);
     public Task<bool> JogStageAsync(float dx, float dy, CancellationToken ct = default) => _active.JogStageAsync(dx, dy, ct);
     public Task<bool> SetScanPatternAsync(int index, CancellationToken ct = default) => _active.SetScanPatternAsync(index, ct);
+
+    // Control claim (firmware 9.10)
+    public FsControlState? ControlState => _active.ControlState;
+    public bool HoldsControl => _active.HoldsControl;
+    public bool ControlSupported => _active.ControlSupported;
+    public bool ControlSettled => _active.ControlSettled;
+    public DateTime? ControlResumableUntil => _active.ControlResumableUntil;
+    public DateTime? ClaimRefusedUntil => _active.ClaimRefusedUntil;
+    public int UserDisconnects => _active.UserDisconnects;
+    public bool CarryRun
+    {
+        get => _active.CarryRun;
+        set => _active.CarryRun = value;
+    }
+    public DateTime? DataStreamEndedUtc => _active.DataStreamEndedUtc;
+    public Task<FsControlState?> GetControlStateAsync(CancellationToken ct = default) => _active.GetControlStateAsync(ct);
+    public Task ReleaseControlAsync() => _active.ReleaseControlAsync();
 
     /// <summary>Simulation-only: configure the next measurement for a QC pad.</summary>
     public void ConfigureSimulatedPad(string padName, Setup.QcPadSpec? spec)

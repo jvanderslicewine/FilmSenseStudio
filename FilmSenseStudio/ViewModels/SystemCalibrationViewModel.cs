@@ -130,6 +130,7 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
                 Busy = false;   // started: Cancel now aborts it
             });
             var outcome = await SystemCalRunner.RunAsync(_fs, progress, _calCts.Token);
+            if (outcome.Started) AppServices.Measurement.ForgetInstrumentGrid();   // Real Time measures its grid again
             if (!outcome.Started)
             {
                 // Not started: back to alignment with the reason.

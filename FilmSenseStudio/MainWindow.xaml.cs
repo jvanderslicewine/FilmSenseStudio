@@ -83,8 +83,8 @@ public sealed partial class MainWindow : Window
             return true;
         });
 
-        // On close, stop any running dynamic/live-align acquisition so the instrument is never left
-        // in "Auto-Aligning Source" (a stuck dynamic session that then blocks the next connection).
+        // On close, stop a running acquisition (never leave the instrument in "Auto-Aligning Source", a stuck dynamic
+        // session), hand control back and stop any automatic reconnect.
         Closed += OnClosed;
     }
 
@@ -170,8 +170,21 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            if (AppServices.FsApi.ConnectionState == FsConnectionState.Connected)
-                AppServices.FsApi.StopDynamicAsync().Wait(TimeSpan.FromSeconds(2));
+            // All of it on a worker thread, with one bounded wait: the client's awaits would otherwise wait for this
+            // blocked UI thread. A run is stopped first (2 s at most, a command in flight included); then Disconnect hands
+            // control back (1 s at most for a command in flight, 1 s for the answer), closes and ends any reconnecting.
+            var api = AppServices.FsApi;
+            System.Threading.Tasks.Task.Run(async () =>
+            {
+                // A Real Time run, or live alignment on firmware without FS-API v2 (a dynamic acquisition too).
+                if (api.ConnectionState == FsConnectionState.Connected && (api.CarryRun || api.Api2Info is null))
+                {
+                    using var limit = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    try { await api.StopDynamicAsync(limit.Token); }
+                    catch { /* out of time: the Disconnect still goes */ }
+                }
+                await api.DisconnectAsync();
+            }).Wait(TimeSpan.FromSeconds(4));
         }
         catch
         {

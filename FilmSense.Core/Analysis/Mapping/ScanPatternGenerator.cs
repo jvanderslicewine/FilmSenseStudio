@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace FilmSenseStudio.Analysis.Mapping;
 
@@ -25,6 +26,14 @@ public static class ScanPatternGenerator
         if (p.Substrate == MapSubstrate.Rectangle && !(p.SizeY > 0)) return "Enter the height.";
         if (!(p.EdgeExclusion >= 0) || !double.IsFinite(p.SizeX + p.SizeY + p.EdgeExclusion + p.Spacing + p.Spacing2 + p.FlatWidth))
             return "Enter a number in every field.";
+        if (ByTotal(p, out int total))
+        {
+            if (total < 1) return "Enter at least 1 point.";
+            if (total > MaxPoints) return $"The instrument stops at {MaxPoints:N0} points.";
+            if (total > 1 && !(UsableRadius(p) > 0)) return "The edge exclusion leaves no room for the grid.";
+            if (total > 1 && HoleRadius(p) is double r0 && !(UsableRadius(p) >= r0)) return "The center left out leaves no room for the grid.";
+            return null;
+        }
         if (ByPointsAcross(p, out int across))
         {
             if (across < 1) return "Enter at least 1 point across.";
@@ -42,6 +51,7 @@ public static class ScanPatternGenerator
     {
         if (p.Pattern == MapPatternType.DiscretePoints) return new List<MapPatternPoint>(p.Points);
         if (Validate(p) is not null) return new List<MapPatternPoint>();
+        if (ByTotal(p, out _)) return SolveTotal(p).Points;
 
         int subType = (int)p.Substrate, patType = (int)p.Pattern;
         double subX = p.SizeX, subY = SubY(p), excl = p.EdgeExclusion;
@@ -172,6 +182,161 @@ public static class ScanPatternGenerator
             pts.RemoveAll(q => q.Y < -flatExcl);
         }
         return pts;
+    }
+
+    // ---------------- Grids set by the number of points (FS Studio's own) ----------------
+
+    /// <summary>A grid set by its number of points: the points, and the spacing that gives them (mm).</summary>
+    public sealed record TotalGrid(List<MapPatternPoint> Points, double Spacing);
+
+    /// <summary>True for a square, rectangular or polar grid set by its number of points (<see cref="MapRecipe.TotalPoints"/>).</summary>
+    public static bool ByTotal(MapRecipe p, out int total)
+    {
+        total = p.TotalPoints ?? 0;
+        return p.TotalPoints is not null && p.Pattern is MapPatternType.SquareGrid or MapPatternType.RectangularGrid or MapPatternType.PolarGrid;
+    }
+
+    /// <summary>
+    /// The layout that comes closest to the number of points:
+    /// <list type="bullet">
+    /// <item>Square and rectangular grids: one spacing in X and Y, the lattice centered on a point or half a step off.</item>
+    /// <item>Polar grid: evenly spaced rings, the outer one on the edge exclusion; each ring's points about one ring
+    /// spacing apart (scaled a little, the same on every ring, to land on the number), so the density is even.</item>
+    /// </list>
+    /// </summary>
+    public static TotalGrid SolveTotal(MapRecipe p)
+    {
+        ByTotal(p, out int n);
+        if (n <= 1) return new TotalGrid(new List<MapPatternPoint> { new(0, 0) }, 0);
+        return p.Pattern == MapPatternType.PolarGrid ? SolvePolar(p, n) : SolveCartesian(p, n);
+    }
+
+    /// <summary>The usable half-size (mm): a circle's radius inside the edge exclusion, or a rectangle's shorter half side.</summary>
+    private static double UsableRadius(MapRecipe p) =>
+        (p.Substrate == MapSubstrate.Rectangle ? .5 * Math.Min(p.SizeX, p.SizeY) : .5 * p.SizeX) - p.EdgeExclusion;
+
+    /// <summary>A polar grid's innermost ring radius when its center is left out (mm), else null.</summary>
+    private static double? HoleRadius(MapRecipe p) =>
+        p.Pattern == MapPatternType.PolarGrid && p.Substrate == MapSubstrate.Circle && p.HoleDiameter > 0 && p.HoleDiameter < p.SizeX
+            ? .5 * p.HoleDiameter + p.EdgeExclusion
+            : null;
+
+    private static bool AboveFlat(MapRecipe p, double y) =>
+        !(p.Substrate == MapSubstrate.Circle && p.HasFlat) || y >= -(.5 * p.SizeX - p.EdgeExclusion - p.FlatWidth);
+
+    private static TotalGrid SolveCartesian(MapRecipe p, int n)
+    {
+        bool circle = p.Substrate == MapSubstrate.Circle;
+        double r = .5 * p.SizeX - p.EdgeExclusion, hw = .5 * p.SizeX - p.EdgeExclusion, hh = .5 * p.SizeY - p.EdgeExclusion;
+        double area = circle ? Math.PI * r * r : 4 * hw * Math.Max(hh, 0);
+        double s0 = Math.Sqrt(Math.Max(area, 1e-9) / n);
+
+        bool Inside(double x, double y) =>
+            (circle ? Math.Sqrt(x * x + y * y) <= r + .0001 : Math.Abs(x) <= hw + .0001 && Math.Abs(y) <= hh + .0001) && AboveFlat(p, y);
+
+        // Serpentine rows from the top, as the instrument's grids run.
+        List<MapPatternPoint> Points(double s, double half, int cap)
+        {
+            var pts = new List<MapPatternPoint>();
+            int m = (int)(Math.Max(r, Math.Max(hw, hh)) / s) + 1, dir = 1;
+            for (int j = m; j >= -m - 1 && pts.Count <= cap; j--)
+            {
+                for (int k = -m - 1; k <= m; k++)
+                {
+                    double x = (k + half) * dir * s, y = (j + half) * s;
+                    if (Inside(x, y)) pts.Add(new MapPatternPoint(x, y));
+                }
+                dir = -dir;
+            }
+            return pts;
+        }
+
+        // The count only falls as the spacing grows, a step at a time: scan the spacings around the even-area guess.
+        double bestS = s0, bestHalf = 0;
+        int bestErr = int.MaxValue;
+        double bestLog = double.MaxValue;
+        for (int i = 0; i <= 1200; i++)
+        {
+            double s = s0 * Math.Exp(Math.Log(0.3) + i * Math.Log(10.0) / 1200);   // 0.3 s0 to 3 s0
+            foreach (double half in new[] { 0.0, 0.5 })
+            {
+                int count = Points(s, half, 2 * n + 10).Count;
+                int err = Math.Abs(count - n);
+                double lg = Math.Abs(Math.Log(s / s0)) + half * 1e-6;   // ties: nearest the even-area guess, a center point first
+                if (err < bestErr || err == bestErr && lg < bestLog) { bestErr = err; bestLog = lg; bestS = s; bestHalf = half; }
+            }
+        }
+        return new TotalGrid(Points(bestS, bestHalf, MaxPoints), bestS);
+    }
+
+    private static TotalGrid SolvePolar(MapRecipe p, int n)
+    {
+        double rOut = UsableRadius(p);
+        double? hole = HoleRadius(p);
+        double rIn = hole ?? 0;
+        if (hole is not null && rOut - rIn < 1e-3)
+        {
+            // No room for more than one ring: all the points on it.
+            var ring = new List<MapPatternPoint>();
+            for (int t = 0; t < n; t++)
+            {
+                double a = 2 * Math.PI * t / n, y = rIn * Math.Cos(a);
+                if (AboveFlat(p, y)) ring.Add(new MapPatternPoint(rIn * Math.Sin(a), y));
+            }
+            return new TotalGrid(ring, 0);
+        }
+
+        // Ring radii: K rings out to the edge exclusion (from the hole's edge when there is one).
+        double[] Rings(int k) => hole is null
+            ? Enumerable.Range(1, k).Select(i => rOut * i / k).ToArray()
+            : k == 1 ? new[] { rIn } : Enumerable.Range(0, k).Select(i => rIn + (rOut - rIn) * i / (k - 1)).ToArray();
+        double Step(double[] rings) => rings.Length > 1 ? rings[1] - rings[0] : hole is null ? rOut : Math.Max(rOut - rIn, 1e-9);
+        int OnRing(double ringR, double step, double c) => Math.Max(1, (int)Math.Round(2 * Math.PI * ringR * c / step));
+
+        int Count(double[] rings, double c)
+        {
+            double step = Step(rings);
+            int count = hole is null && AboveFlat(p, 0) ? 1 : 0;
+            foreach (double ringR in rings)
+            {
+                int m = OnRing(ringR, step, c);
+                if (!(p.Substrate == MapSubstrate.Circle && p.HasFlat)) { count += m; continue; }
+                for (int t = 0; t < m; t++) if (AboveFlat(p, ringR * Math.Cos(2 * Math.PI * t / m))) count++;
+            }
+            return count;
+        }
+
+        // Rings near the even-density guess, each with the point density along the rings scaled to land on n.
+        // About π·K² points for K rings; with the density scaled 0.6 to 1.6, K stays within about ±35 % of that guess.
+        int k0 = Math.Max(1, (int)Math.Round(Math.Sqrt(n / Math.PI)));
+        int bestK = k0, bestErr = int.MaxValue;
+        double bestC = 1, bestLog = double.MaxValue;
+        for (int k = Math.Max(1, (int)(0.7 * k0) - 1); k <= (int)Math.Ceiling(1.35 * k0) + 1; k++)
+        {
+            var rings = Rings(k);
+            for (int i = 0; i <= 300; i++)
+            {
+                double c = Math.Exp(Math.Log(0.6) + i * Math.Log(1.6 / 0.6) / 300);   // 0.6 to 1.6
+                int err = Math.Abs(Count(rings, c) - n);
+                double lg = Math.Abs(Math.Log(c));
+                if (err < bestErr || err == bestErr && lg < bestLog) { bestErr = err; bestLog = lg; bestK = k; bestC = c; }
+            }
+        }
+
+        var best = Rings(bestK);
+        double bestStep = Step(best);
+        var pts = new List<MapPatternPoint>();
+        if (hole is null && AboveFlat(p, 0)) pts.Add(new MapPatternPoint(0, 0));
+        foreach (double ringR in best)
+        {
+            int m = OnRing(ringR, bestStep, bestC);
+            for (int t = 0; t < m; t++)
+            {
+                double a = 2 * Math.PI * t / m, x = ringR * Math.Sin(a), y = ringR * Math.Cos(a);
+                if (AboveFlat(p, y)) pts.Add(new MapPatternPoint(x, y));
+            }
+        }
+        return new TotalGrid(pts, bestStep);
     }
 
     /// <summary>True for a square grid set by points across (<see cref="MapRecipe.GridPointsAcross"/>).</summary>

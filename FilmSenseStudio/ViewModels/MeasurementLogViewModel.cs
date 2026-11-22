@@ -124,7 +124,7 @@ public sealed partial class MeasurementLogViewModel : ObservableObject
     {
         var bytes = MeasurementLog.ReadData(item.Entry);
         if (bytes is null) return false;
-        AppServices.Analysis.LoadMeasuredBytes(bytes, $"{item.Entry.Kind} {item.Entry.Time:yyyy-MM-dd HH:mm:ss}");
+        AppServices.Analysis.LoadMeasuredBytes(bytes, $"{item.Entry.Kind} {item.Entry.Time:yyyy-MM-dd HH:mm:ss}", MeasurementLog.ImagesFolder(item.Entry));
         SetActive(item.Entry.Id);
         return true;
     }

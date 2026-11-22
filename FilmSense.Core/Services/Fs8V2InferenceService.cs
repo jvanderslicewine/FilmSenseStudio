@@ -2073,6 +2073,119 @@ internal static class Fs8V2InferenceService
         return pick;
     }
 
+    /// <summary>|n(top) - n(bottom)| at 633 nm across a picked single film's index grading at or above which the app asks
+    /// whether there is an under-layer (user rule, 2026-11-20: an index that changes that much through one film is most
+    /// likely two films -- Ta2O5 on SiO2 on an opaque Al came out as one Cauchy with a huge gradient). Any film, high index
+    /// included, unlike <see cref="LargeGradientPct"/> (a relative sign the pick itself tests on low-index films only).</summary>
+    public static double SecondLayerDeltaN = 0.5;
+
+    /// <summary>A picked single film's index change from its top to its bottom, |n(top) - n(bottom)| at 633 nm; 0 for a
+    /// two-layer stack or a film without grading.</summary>
+    public static double GradingDeltaN(Fs8V2Path p) =>
+        p?.Final == null || p.Base?.IsStack == true ? 0 : GradingDeltaN(p.Final);
+
+    /// <summary>The top film's index change from its top to its bottom, |n(top) - n(bottom)| at 633 nm; 0 without grading.</summary>
+    public static double GradingDeltaN(ModelObject m)
+    {
+        var film = m?.Layers.LastOrDefault(l => !l.IsSubstrate && l.Material is not EMAModel { IsRoughness: true });
+        if (film?.Material is not GradedModel { HasVisibleGradient: true } g) return 0;
+        var host = g.Inner.CalculateOpticalConstants(new[] { 633.0 }).N[0];
+        return Math.Abs(g.InterfaceIndex(host, top: true).Real - g.InterfaceIndex(host, top: false).Real);
+    }
+
+    /// <summary>
+    /// A picked single film refitted as two layers on the USER's under-layer (the app's prompt when the film's grading
+    /// changes its index by <see cref="SecondLayerDeltaN"/> or more). The film's grading goes (it stood in for the second
+    /// layer), <paramref name="underlayer"/> goes under the film with its optical constants FIXED and its thickness fitted,
+    /// and the film's thickness is split between the two: every split is scanned in 2-D, from the film's own optics and from
+    /// its top interface's (the part above the under-layer), the best few LM-fitted to steady state, then the complexity
+    /// ladder runs on the top film. Works on any substrate, the user's metal included (no stack experts needed).
+    /// <paramref name="substrateKey"/>: as the path was fitted ("metal" on the user's substrate, else the result's).
+    /// Returns the new path; <paramref name="path"/> is not changed.
+    /// </summary>
+    public static Fs8V2Path RefitFilmOnUnderlayer(EllipsometryData data, Fs8V2Result result, Fs8V2Path path,
+        IMaterialModel underlayer, string label, string substrateKey, int lmIterations = 25, int lmCandidates = 6,
+        Action<string> progress = null, CancellationToken ct = default)
+    {
+        if (path.Base.IsStack) throw new ArgumentException("The path is already a two-layer stack.", nameof(path));
+        var meta = Experts(result.Substrate).Meta;
+        var floor = meta["complexity_floor"]?.ToObject<Dictionary<string, double>>() ?? new();
+        double aoi = meta["aoi_deg"].Value<double>();
+        int aIdx = 0;
+        for (int i = 1; i < data.AnglesOfIncidence.Count && i < data.N.Count; i++)
+            if (Math.Abs(data.AnglesOfIncidence[i] - aoi) < Math.Abs(data.AnglesOfIncidence[aIdx] - aoi)) aIdx = i;
+        var depol = data.Depolarization != null && data.Depolarization.Count > aIdx
+                    && data.Depolarization[aIdx]?.Length == data.Wavelengths.Length ? data.Depolarization[aIdx] : null;
+
+        var source = path.Final;
+        var srcFilm = Film(source);
+        double dTot = srcFilm.Thickness.Value;
+        var inner = srcFilm.Material is GradedModel g ? g.Inner : srcFilm.Material;
+        // starting optics for the film above the under-layer: its own (ungraded), and, for a Cauchy, scaled to its top
+        // interface (the under-layer takes the other end of the gradient)
+        var optics = new List<IMaterialModel> { inner };
+        if (srcFilm.Material is GradedModel { HasVisibleGradient: true } gt && inner is CauchyModel cm)
+        {
+            double s = gt.InterfaceIndex(new System.Numerics.Complex(1, 0), top: true).Real;
+            var scaled = cm.DeepClone<CauchyModel>();
+            foreach (var prm in new[] { scaled.Params.A, scaled.Params.B, scaled.Params.C, scaled.Params.D })
+                prm.Value = Math.Clamp(prm.Value * s, Math.Min(prm.Min, prm.Max), Math.Max(prm.Min, prm.Max));
+            optics.Add(scaled);
+        }
+
+        ModelObject Build(IMaterialModel top, double dTop, double dBot)
+        {
+            var m = source.DeepClone<ModelObject>();
+            var film = Film(m);
+            film.Material = top.DeepClone<IMaterialModel>();
+            film.Thickness.Value = dTop;
+            film.Thickness.Fit = true;
+            var mat = underlayer.DeepClone<IMaterialModel>();
+            LayerFactory.DisableFits(mat);
+            var bot = LayerFactory.CreateFilm(mat, 1, label, dBot);
+            bot.Name = $"{label} (bottom, your layer)";
+            bot.Thickness.Fit = true;
+            m.Layers.Insert(m.Layers.IndexOf(film), bot);
+            LayerFactory.RecalculateLayerIndices(m);
+            return m;
+        }
+
+        progress?.Invoke($"Refitting as two layers with {label} as the under-layer...");
+        var cands = new List<Fs8V2Candidate>();
+        foreach (var top in optics)
+            foreach (double scale in new[] { 0.85, 1.0, 1.15 })
+                for (int i = 1; i <= 9; i++)
+                {
+                    double dT = Math.Max(0.5, scale * dTot * (1 - i / 10.0)), dB = Math.Max(0.5, scale * dTot * i / 10.0);
+                    var m = Build(top, dT, dB);
+                    cands.Add(new Fs8V2Candidate
+                    {
+                        Class = path.Class, Rank = path.Base.Rank, ThicknessAi = dT, ThicknessAiBot = dB, Model = m, MseAi = NcsMse(data, m),
+                        BottomNote = $"Under-layer: {label}, defined by you -- optical constants fixed, thickness fitted.",
+                    });
+                }
+        var po = new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2) };
+        Parallel.ForEach(cands, po, c => ScanStack(data, c));
+        Parallel.ForEach(cands.OrderBy(c => c.MseScan).Take(lmCandidates), po, c =>
+        {
+            var fitted = c.Model.DeepClone<ModelObject>();
+            FitSteady(data, fitted, lmIterations, ct);
+            c.MseFit = NcsMse(data, fitted);
+            if (c.MseFit < c.MseScan) c.Model = fitted;
+        });
+        var best = cands.OrderBy(c => double.IsNaN(c.MseFit) ? c.MseScan : Math.Min(c.MseScan, c.MseFit)).First();
+
+        progress?.Invoke("Checking complexities with your under-layer...");
+        var p = new Fs8V2Path { Class = path.Class, Base = best, Level = path.Level };
+        p.Trail.Add($"One {ClassName(path.Class)} {ThicknessText(source)} whose index changed by {GradingDeltaN(path):0.00} from top " +
+                    $"to bottom (RMSE {path.MseFinal:0.00}), refitted as two layers on your under-layer.");
+        p.Trail.Add(best.BottomNote);
+        (p.Final, p.MseBase, p.MseFinal) = DecideComplexities(data, best.Model, result.Predicted[path.Class], floor,
+            substrateKey, depol, lmIterations, p.Trail, p.Ladder, ct, "top");
+        p.Score = p.MseFinal;
+        return p;
+    }
+
     /// <summary>Substrate detection decides on its own when one family's RMSE + 1 is at least this many times lower
     /// than the other's. TiN on Si sets it: fused silica fitted 3.1x better (0.36, a free-optics metal on Cauchy, vs the
     /// right single metal on Si at 3.25). In simulation no fixed margin or glass penalty worked alone: a glass penalty fixed

@@ -62,6 +62,12 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
                 OnInstrumentStateChanged();
         };
         _session.ModelChanged += (_, _) => _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(ModelText)));
+        // Selecting a map point shows its camera picture (when the map has them) in the camera views.
+        _session.MapSelectionChanged += (_, _) => _dispatcher.TryEnqueue(async () => await UpdatePointImageAsync());
+        _session.MapChanged += (_, _) => _dispatcher.TryEnqueue(async () => { _liveForPath = null; await UpdatePointImageAsync(); });
+        // A new measurement elsewhere (Real Time): the last map's lines go too (this page's Start resets them itself).
+        _session.ClearedForNewMeasurement += (_, _) => { if (!IsRunning) { SkippedText = string.Empty; ProgressText = string.Empty; } };
+        StageMoveStarted += (_, _) => ShowLiveCamera();   // moving the stage: the live image matters again
         CameraService.Current.StateChanged += (_, _) => _dispatcher.TryEnqueue(() =>
         {
             OnPropertyChanged(nameof(CameraError));
@@ -69,6 +75,45 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowPanelCamera));
             CameraChanged?.Invoke(this, EventArgs.Empty);
         });
+        // Raised as each connect handshake settles: only then is it known whether the instrument has a stage.
+        _api.ControlStateChanged += (_, _) => _dispatcher.TryEnqueue(RefreshStageSystem);
+        RefreshStageSystem();
+    }
+
+    // ---------------- An instrument with or without a mapping stage ----------------
+
+    /// <summary>
+    /// The instrument has a mapping stage: the connected one once its connect handshake has said, otherwise the one last
+    /// connected (unknown = yes). Without one (no translator, Trans.txt, on the FS-1) the Measure page is Align Sample and
+    /// Measure: no recipes or scans, no camera, no stage moves (those hide on <see cref="HasStage"/>).
+    /// </summary>
+    public bool StageSystem => _shared.IsConnected && _api.ControlSettled ? HasStage : MapSettings.Current.LastHadStage ?? true;
+
+    /// <summary>The Measure button's tooltip: with a stage, the Z auto-align runs first; without, the alignment view opens.</summary>
+    public string MeasureToolTip => StageSystem
+        ? "Z align, then measure the recipe"
+        : "Align the sample (the alignment view opens), then measure it";
+
+    private bool? _stageSystemShown;
+    private bool _autoRecipe;   // the recipe is being switched for the instrument, not chosen: not remembered
+
+    private void RefreshStageSystem()
+    {
+        if (_shared.IsConnected && _api.ControlSettled && MapSettings.Current.LastHadStage != HasStage)
+            MapSettings.Current.LastHadStage = HasStage;
+        bool stage = StageSystem;
+        if (_stageSystemShown == stage) return;
+        _stageSystemShown = stage;
+        OnPropertyChanged(nameof(StageSystem));
+        OnPropertyChanged(nameof(ShowPanelCamera));
+        OnPropertyChanged(nameof(MeasureToolTip));
+        // Without a stage only Single Point can run, and the recipe list is hidden; with one, the recipe last chosen.
+        var remembered = Recipes.FirstOrDefault(r => r.Id == MapSettings.Current.RecipeId);
+        var want = !stage ? SinglePoint : remembered ?? SelectedRecipe;
+        if (want is null || want == SelectedRecipe) return;
+        _autoRecipe = true;
+        try { SelectedRecipe = want; }
+        finally { _autoRecipe = false; }
     }
 
     // ---------------- Page visibility ----------------
@@ -121,6 +166,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         OnPropertyChanged(nameof(HasStage));
         OnPropertyChanged(nameof(ShowNoStage));
         OnPropertyChanged(nameof(NoStageText));
+        RefreshStageSystem();
         UpdateStageTimer();
         NotifyCanExecuteChanged();
     }
@@ -130,6 +176,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         StartCommand.NotifyCanExecuteChanged();
         StopCommand.NotifyCanExecuteChanged();
         LoadPositionCommand.NotifyCanExecuteChanged();
+        LoadOrCenterCommand.NotifyCanExecuteChanged();
         CenterCommand.NotifyCanExecuteChanged();
         MoveToCommand.NotifyCanExecuteChanged();
         AlignZCommand.NotifyCanExecuteChanged();
@@ -152,7 +199,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
 
     partial void OnSelectedRecipeChanged(MapRecipe? value)
     {
-        if (value is not null) MapSettings.Current.RecipeId = value.Id;
+        if (value is not null && !_autoRecipe) MapSettings.Current.RecipeId = value.Id;
         RaiseRecipeText();
         // A recipe's model loads into Analysis only when its measurement starts (StartAsync), never on choosing it.
         StartCommand.NotifyCanExecuteChanged();
@@ -261,7 +308,8 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
     }
 
     /// <summary>A new recipe for "+ New Recipe": the defaults, with Single Point's acquisition time.</summary>
-    public MapRecipe NewRecipe() => new() { Name = UniqueName("New recipe"), AcquisitionTime = SinglePoint.AcquisitionTime };
+    /// <summary>A new recipe: saves a camera image at each point, shown when that point is selected on the map.</summary>
+    public MapRecipe NewRecipe() => new() { Name = UniqueName("New recipe"), AcquisitionTime = SinglePoint.AcquisitionTime, SaveImages = true };
 
     // ---------------- Single Point's model (a named recipe chooses its model in its editor) ----------------
 
@@ -311,11 +359,14 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
     // ---------------- Stage ----------------
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(StageText), nameof(HasStage), nameof(ReachWarning))]
+    [NotifyPropertyChangedFor(nameof(StageText), nameof(HasStage), nameof(ReachWarning), nameof(LoadButtonText))]
     private FsStageState? _stage;
 
+    /// <summary>The button beside Align Sample: "Move to Center" with the sample at the load position, otherwise "Load Sample".</summary>
+    public string LoadButtonText => Stage?.AtLoad == true ? "Move to Center" : "Load Sample";
+
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(LoadPositionCommand), nameof(CenterCommand), nameof(MoveToCommand),
+    [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(LoadPositionCommand), nameof(LoadOrCenterCommand), nameof(CenterCommand), nameof(MoveToCommand),
         nameof(AlignZCommand), nameof(HomeXYCommand), nameof(HomeZCommand), nameof(JogCommand),
         nameof(MoveZCommand), nameof(SamplePositionCommand), nameof(JogZCommand))]
     private bool _stageBusy;
@@ -388,6 +439,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
             OnPropertyChanged(nameof(HasStage));
             OnPropertyChanged(nameof(ShowNoStage));
             OnPropertyChanged(nameof(NoStageText));
+            RefreshStageSystem();
             NotifyCanExecuteChanged();
             await ReloadCameraAsync();
         }
@@ -493,6 +545,14 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
 
     [RelayCommand(CanExecute = nameof(CanUseStage))]
     private Task CenterAsync() => StageActionAsync("Moving to the center…", () => _api.StageMoveToAsync(0, 0));
+
+    /// <summary>Load Sample, or Move to Center when the sample is at the load position (read fresh: the stage may have been moved elsewhere).</summary>
+    [RelayCommand(CanExecute = nameof(CanUseStage))]
+    private async Task LoadOrCenterAsync()
+    {
+        if (await SafeGetStageAsync() is { } st) Stage = st;
+        await (Stage?.AtLoad == true ? CenterAsync() : LoadPositionAsync());
+    }
 
     [RelayCommand(CanExecute = nameof(CanUseStage))]
     private Task HomeXYAsync() => StageActionAsync("Homing the stage…", () => _api.StageHomeAsync(FsStageHome.HomeXY));
@@ -728,8 +788,62 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
 
     public bool HasCameraPreview => CameraService.Current.Player is not null;
 
-    /// <summary>The Map panel's own preview: hidden while the large view has the stream (one view at a time).</summary>
-    public bool ShowPanelCamera => HasCameraPreview && !CameraInGraphs;
+    /// <summary>The Map panel's own preview (live, or a map point's picture): hidden while the large view has it (one view at a
+    /// time), and on an instrument without a mapping stage (those have no camera).</summary>
+    public bool ShowPanelCamera => StageSystem && (HasCameraPreview || PointImage is not null) && !CameraInGraphs;
+
+    // ---------------- A map point's picture in the camera views ----------------
+
+    /// <summary>
+    /// The selected map point's camera picture (a map measured with images, now or reopened), shown in the camera views
+    /// in place of the live image; null = live. Clicks on it don't move the stage; Live view goes back.
+    /// </summary>
+    public CameraStill? PointImage { get; private set; }
+
+    /// <summary>"Point 7  ·  X 12.5  Y -30.0 mm", the label on <see cref="PointImage"/>.</summary>
+    public string PointImageLabel { get; private set; } = string.Empty;
+
+    public bool ShowingPointImage => PointImage is not null;
+
+    private string? _pointImagePath;
+    private string? _liveForPath;   // Live view pressed on this picture: it stays live until another point is selected
+    private int _pointImageSerial;
+
+    private async Task UpdatePointImageAsync()
+    {
+        int serial = ++_pointImageSerial;
+        var map = _session.CurrentMap;
+        var sel = _session.SelectedMapPoints;
+        // While a map runs, the views show each point's picture as it is measured instead.
+        var img = !IsRunning && map is not null && sel.Count == 1 ? MapPointImages.Find(map, sel[0]) : null;
+        if (img is not { } found) { SetPointImage(null, null, string.Empty); return; }
+        if (found.Path != _liveForPath) _liveForPath = null;
+        if (found.Path == _liveForPath) { SetPointImage(null, null, string.Empty); return; }
+        if (found.Path == _pointImagePath) return;
+        var still = await CameraService.LoadStillAsync(found.Path);
+        if (serial != _pointImageSerial) return;   // another point selected meanwhile
+        var p = map!.Points[sel[0]];
+        SetPointImage(still, still is null ? null : found.Path, $"Point {found.Number}  ·  X {p.X:0.0}  Y {p.Y:0.0} mm");
+    }
+
+    private void SetPointImage(CameraStill? still, string? path, string label)
+    {
+        if (PointImage is null && still is null) return;
+        PointImage = still;
+        _pointImagePath = path;
+        PointImageLabel = label;
+        OnPropertyChanged(nameof(ShowingPointImage));
+        OnPropertyChanged(nameof(ShowPanelCamera));
+        CameraChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Back to the live camera image from a map point's picture.</summary>
+    [RelayCommand]
+    private void ShowLiveCamera()
+    {
+        _liveForPath = _pointImagePath;
+        SetPointImage(null, null, string.Empty);
+    }
 
     /// <summary>The large camera view with the stage controls, in the graph window (closed = the normal layout).</summary>
     [ObservableProperty]
@@ -758,7 +872,8 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         Calibration = _shared.IsConnected && _api.Api2Info is not null ? CameraCalibrationStore.Load(InstrumentKey) : null;
         OnPropertyChanged(nameof(HasCamera));
         OnPropertyChanged(nameof(CameraButtonText));
-        if (_isActive && Calibration is { CameraId.Length: > 0 } c) await CameraService.Current.OpenAsync(c.CameraId);
+        // The camera belongs to the mapping stage: an instrument without one has no camera.
+        if (_isActive && HasStage && Calibration is { CameraId.Length: > 0 } c) await CameraService.Current.OpenAsync(c.CameraId);
         else if (!IsRunning) await CameraService.Current.CloseAsync();
         CameraChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -766,6 +881,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
     /// <summary>A click on the camera image: the stage brings that spot under the beam.</summary>
     public async Task MoveToImagePointAsync(double u, double v)
     {
+        if (ShowingPointImage || IsRunning) return;   // a stored picture: its spots aren't where the stage is now
         if (Calibration is { HasStage: false })
         {
             // Said in the Instrument panel's status line, only when someone tries it.
@@ -775,27 +891,102 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         if (Calibration is not { } cal || !CanUseStage()) return;
         var st = await SafeGetStageAsync();
         if (st is null) { Status = "The stage position could not be read."; return; }
+        // The click's offset from the beam, through the calibration, is the sample point to bring under the beam;
+        // an R-θ stage gets there by the R and θ move said here, with a Z align after it so the beam mark is true on
+        // a sample that isn't flat. Then the camera checks and corrects with small moves (CameraStageServo).
         var (x, y) = cal.SampleAt(st.X, st.Y, u, v);
         if (!st.Reaches(x, y)) { Status = "That spot is beyond the stage's reach."; return; }
-        await StageActionAsync($"Moving to ({x:0.00}, {y:0.00}) mm…", () => _api.StageMoveToAsync((float)x, (float)y));
+        string how = st.Type == FsStageType.RTheta ? CameraCalibration.RThetaMoveText(st.X, st.Y, x, y) : $"to ({x:0.00}, {y:0.00}) mm";
+        StageBusy = true;
+        Status = $"Moving {how}…";
+        StageMoveStarted?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            await _shared.StopAlignmentIfActiveAsync();
+            var o = await CameraStageServo.CenterAsync(new ClickMover(_api, CameraService.Current.IsOpen), cal, st.X, st.Y, u, v, CancellationToken.None);
+            Stage = await SafeGetStageAsync() ?? Stage;
+            Status = o is null ? "The stage did not move."
+                : o.Note is { } note ? note
+                : o.Corrections > 0 ? $"On the beam within {o.ErrorPx:0.0} pixels, after {o.Corrections} correction{(o.Corrections == 1 ? "" : "s")} by the camera."
+                : string.Empty;
+        }
+        catch (Exception ex)
+        {
+            Status = $"The stage did not respond: {ex.Message}";
+        }
+        finally
+        {
+            StageBusy = false;
+        }
+    }
+
+    /// <summary>
+    /// A Z align after a camera-guided move. When it fails (no signal, as on paper or a matte sample), Z goes back to
+    /// where it was: a failed align can leave the sample anywhere in its search, and with a camera that looks at an
+    /// angle a height change also shifts the image. The outcome goes to the app's log.
+    /// </summary>
+    public static async Task AlignZOrRestoreAsync(IFsApiService api, FsStageState before, string who)
+    {
+        try
+        {
+            var a = await api.StageAutoAlignAsync(fromNominal: false);
+            if (a.Ok && a.Value is { Aligned: true } ok)
+            {
+                AppLog.Info($"{who}: Z aligned at ({before.X:0.000}, {before.Y:0.000}) mm, Z {before.Z:0.000} → {ok.Stage?.Z ?? float.NaN:0.000} mm.");
+                return;
+            }
+            AppLog.Info($"{who}: Z align failed at ({before.X:0.000}, {before.Y:0.000}) mm (result {a.Value?.Result.ToString() ?? a.Status.ToString()}); Z back to {before.Z:0.000} mm.");
+            await api.StageMoveZAsync(before.Z);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"{who}: Z align", ex);
+        }
+    }
+
+    /// <summary>Click-to-move's stage and camera: the move to the clicked spot is followed by a Z align (no signal there: none).</summary>
+    private sealed class ClickMover : ICameraStageMover
+    {
+        private readonly IFsApiService _api;
+        private readonly bool _camera;
+
+        public ClickMover(IFsApiService api, bool camera) { _api = api; _camera = camera; }
+
+        public async Task<(double X, double Y)?> MoveToAsync(double x, double y, bool alignZ, CancellationToken ct)
+        {
+            var r = await _api.StageMoveToAsync((float)x, (float)y);
+            if (!r.Ok || r.Value is not { } s) return null;
+            if (alignZ) await AlignZOrRestoreAsync(_api, s, "Click-to-move");
+            return (s.X, s.Y);
+        }
+
+        public async Task<GrayFrame?> GrabAsync(CancellationToken ct)
+        {
+            if (!_camera) return null;
+            await Task.Delay(250, ct);   // let the image settle after the move
+            return await CameraService.Current.GrabGrayAsync(3, ct, average: 4);
+        }
     }
 
     // ---------------- Run ----------------
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(StopCommand), nameof(LoadPositionCommand), nameof(CenterCommand),
+    [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(StopCommand), nameof(LoadPositionCommand), nameof(LoadOrCenterCommand), nameof(CenterCommand),
         nameof(MoveToCommand), nameof(AlignZCommand), nameof(HomeXYCommand), nameof(HomeZCommand), nameof(JogCommand),
         nameof(MoveZCommand), nameof(SamplePositionCommand), nameof(JogZCommand))]
     private bool _isRunning;
 
-    // While a map runs the camera views are fixed on the picture of each point; after it they go back to the live image.
-    partial void OnIsRunningChanged(bool value) => CameraChanged?.Invoke(this, EventArgs.Empty);
+    // While a map runs the camera views show the live image, labeled with the run's step, so moving and standing still
+    // both show (user, 2026-11-22: it replaced a fixed picture of each point).
+    partial void OnIsRunningChanged(bool value)
+    {
+        if (value) SetPointImage(null, null, string.Empty);   // a selected point's picture gives way to the live image
+        CameraChanged?.Invoke(this, EventArgs.Empty);
+    }
 
-    /// <summary>While a map runs: the camera's picture of the last point reached (null until the first).</summary>
-    public CameraStill? RunImage { get; private set; }
-
-    /// <summary>"Point 7  ·  X 12.5  Y -30.0 mm", the label on <see cref="RunImage"/>.</summary>
-    public string RunImageLabel { get; private set; } = string.Empty;
+    /// <summary>While a map runs: "Point 7 of 49  ·  Moving", the label on the live camera image; empty otherwise.</summary>
+    [ObservableProperty]
+    private string _runStep = string.Empty;
 
     [ObservableProperty]
     private string _progressText = string.Empty;
@@ -831,8 +1022,19 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
                 return;
             }
             if (!await ChooseSinglePointPlaceAsync()) return;
+            // Simulation makes the measurement from a model: with none at all, stop before aligning or clearing anything.
+            if (AppServices.Instrument.UseSimulation && recipe.ModelJson is not { Length: > 0 } && (_session.Model?.Layers.Count ?? 0) == 0)
+            {
+                Status = "Simulation makes the measurement from the Analysis model: load or build one first.";
+                return;
+            }
+            // Align first: Cancel, or a stage that can't align, keeps the last measurement on screen.
+            if (!await _shared.EnsureAlignedAsync("Measure")) return;
+            // The last measurement leaves the screen now. Before the recipe's model: leaving multi-sample mode fixes the
+            // shared parameters of the model that was fit, not the recipe's.
+            _session.ClearForNewMeasurement();
             if (recipe.ModelJson is { Length: > 0 } model) LoadModelIntoAnalysis(model);
-            await _shared.Single.MeasureWithAsync(_shared.AcquisitionTimeSeconds, _shared.HighAccuracy, _shared.MeasurementLogDetail);
+            await _shared.Single.MeasureWithAsync(_shared.AcquisitionTimeSeconds, _shared.HighAccuracy, _shared.MeasurementLogDetail, aligned: true);
             Stage = await SafeGetStageAsync() ?? Stage;
             return;
         }
@@ -841,18 +1043,24 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
             Status = "Transmission intensity measurements aren't available from the instrument yet: set the recipe's measurement to Ellipsometry.";
             return;
         }
-        if (recipe.ModelJson is { Length: > 0 } json) LoadModelIntoAnalysis(json);
         bool simulate = AppServices.Instrument.UseSimulation;
+        const string needsModel = "Simulation makes each point's data from the Analysis model: load or build one first.";
+        if (simulate && recipe.ModelJson is not { Length: > 0 } && (_session.Model?.Layers.Count ?? 0) == 0)
+        {
+            Status = needsModel;   // checked before anything leaves the screen
+            return;
+        }
+        _session.ClearForNewMeasurement();   // now, and before the recipe's model (as for Single Point)
+        if (recipe.ModelJson is { Length: > 0 } json) LoadModelIntoAnalysis(json);
         if (simulate && (_session.Model?.Layers.Count ?? 0) == 0)
         {
-            Status = "Simulation makes each point's data from the Analysis model: load or build one first.";
+            Status = needsModel;   // the recipe's model didn't load
             return;
         }
         bool images = recipe.SaveImages && CameraService.Current.IsOpen;
         int? none = _shared.Models.FirstOrDefault(m => m.Name.Contains("none", StringComparison.OrdinalIgnoreCase))?.Index;
 
-        RunImage = null;
-        RunImageLabel = "Waiting for the first point";
+        RunStep = "Starting…";
         IsRunning = true;
         _shared.IsBusy = true;
         Status = recipe.SaveImages && !images ? "No camera is open: the map runs without images." : string.Empty;
@@ -869,12 +1077,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
                     ? p.Step
                     : $"Point {p.Index + 1} / {p.Count}  ({p.X:0.0}, {p.Y:0.0})  ·  {p.Step}" +
                       (p.Remaining is { } r ? $"  ·  about {MapScanRunner.Duration(r)} left" : "");
-                if (p.Image is { } image)
-                {
-                    RunImage = image;
-                    RunImageLabel = $"Point {p.Index + 1}  ·  X {p.X:0.0}  Y {p.Y:0.0} mm";
-                    CameraChanged?.Invoke(this, EventArgs.Empty);
-                }
+                RunStep = p.Index >= p.Count ? p.Step : $"Point {p.Index + 1} of {p.Count}  ·  {p.Step}";
             });
             result = await new MapScanRunner(_api, _session).RunAsync(recipe,
                 none, images, simulate, progress, _runCts.Token);
@@ -889,7 +1092,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
             _runCts.Dispose();
             _runCts = null;
             _shared.IsBusy = false;
-            RunImage = null;
+            RunStep = string.Empty;
             IsRunning = false;
             if (!_isActive) _ = CameraService.Current.CloseAsync();   // left the Map page during the run
         }
@@ -912,6 +1115,8 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         {
             string detail = $"{recipe.Name}  ·  {map.Points.Count} points  ·  {recipe.MeasurementSummary()}" + (simulate ? "  ·  Simulation" : "");
             logged = _shared.LogMeasurement(Encoding.UTF8.GetBytes(DataWriter.WriteMap(map)), "Map", detail, result.ImagesFolder);
+            // The pictures moved from staging into the history entry: the map in Analysis follows them.
+            if (result.ImagesFolder is not null) map.ImagesFolder = logged is null ? null : MeasurementLog.ImagesFolder(logged);
         }
         else if (result.ImagesFolder is { } dir)
         {

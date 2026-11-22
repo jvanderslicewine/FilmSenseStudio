@@ -122,6 +122,13 @@ public sealed class MapRecipe
     /// </summary>
     public int? GridPointsAcross { get; set; }
 
+    /// <summary>
+    /// Square, rectangular and polar grids: about how many points, instead of spacings; null = the spacings set the
+    /// grid. The spacing is then the same in X and Y, and a polar grid's points sit about one ring spacing apart
+    /// (<see cref="ScanPatternGenerator.SolveTotal"/>).
+    /// </summary>
+    public int? TotalPoints { get; set; }
+
     /// <summary>A wafer flat at the bottom (circle only): points within <see cref="FlatWidth"/> of it are left out.</summary>
     public bool HasFlat { get; set; }
 
@@ -172,6 +179,7 @@ public sealed class MapRecipe
         Spacing = Spacing,
         Spacing2 = Spacing2,
         GridPointsAcross = GridPointsAcross,
+        TotalPoints = TotalPoints,
         HasFlat = HasFlat,
         FlatWidth = FlatWidth,
         Offset = Offset,
@@ -231,7 +239,15 @@ public sealed class MapRecipe
                 + $", {F(EdgeExclusion)} mm edge exclusion",
         };
         if (Substrate == MapSubstrate.Circle && HasFlat) lines.Add($"Flat: points within {F(FlatWidth)} mm of it left out");
-        switch (Pattern)
+        if (ScanPatternGenerator.ByTotal(this, out int total))
+        {
+            double step = ScanPatternGenerator.SolveTotal(this).Spacing;
+            lines.Add(Pattern == MapPatternType.PolarGrid
+                ? $"Set by number of points ({total}): rings {F(step)} mm apart, points about as far apart along them"
+                : $"Set by number of points ({total}): spacing {F(step)} mm in X and Y");
+            if (Pattern == MapPatternType.PolarGrid && Substrate == MapSubstrate.Circle && HoleDiameter > 0) lines.Add($"Center Ø{F(HoleDiameter)} mm left out");
+        }
+        else switch (Pattern)
         {
             case MapPatternType.SquareGrid:
                 lines.Add(GridPointsAcross is int across ? $"{across} points across" : $"Spacing {F(Spacing)} mm");

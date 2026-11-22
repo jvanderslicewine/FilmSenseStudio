@@ -30,6 +30,7 @@ public sealed partial class ShellPage : Page
         _clockTimer.Tick += (_, _) => ClockText.Text = DateTime.Now.ToString("HH:mm:ss");
 
         AppServices.FsApi.ConnectionStateChanged += OnConnectionStateChanged;
+        AppServices.FsApi.ControlStateChanged += OnControlStateChanged;
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -91,14 +92,18 @@ public sealed partial class ShellPage : Page
         address = (address ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(address)) return;
         // The address is the one the app shows and reconnects to while connecting; if it doesn't connect, the previous
-        // one comes back, so the remembered (persisted) address is always the last instrument that connected.
+        // one comes back, so the remembered (persisted) address is the last instrument that connected. Not when another
+        // program's claim refused it: the app tries that instrument again once the claim expires. Nor when a newer connect
+        // replaced this one (still connecting or connected): the address is that one's.
         string previous = InstrumentSettings.Current.Address;
         InstrumentSettings.Current.Address = address;
         UpdateConnectionStatus(FsConnectionState.Connecting);
         bool connected = false;
         try { connected = await AppServices.FsApi.ConnectAsync(address); }
         catch { /* state-change event drives the UI; ConnectAsync logs the detail */ }
-        if (!connected && !string.IsNullOrWhiteSpace(previous)) InstrumentSettings.Current.Address = previous;
+        if (!connected && AppServices.FsApi.ClaimRefusedUntil is null && !string.IsNullOrWhiteSpace(previous)
+            && AppServices.FsApi.ConnectionState is FsConnectionState.Error or FsConnectionState.Disconnected)
+            InstrumentSettings.Current.Address = previous;
     }
 
     private void ConnectButton_Click(object sender, RoutedEventArgs e)
@@ -151,6 +156,7 @@ public sealed partial class ShellPage : Page
     {
         _clockTimer.Stop();
         AppServices.FsApi.ConnectionStateChanged -= OnConnectionStateChanged;
+        AppServices.FsApi.ControlStateChanged -= OnControlStateChanged;
         SetupNavigator.WizardRequested -= OnWizardRequested;
         TutorialNavigator.TutorialRequested -= OnTutorialRequested;
         TutorialBuilderBridge.Changed -= OnBuilderBridgeChanged;
@@ -329,20 +335,25 @@ public sealed partial class ShellPage : Page
         }
     }
 
+    // A new state comes before the connect handshake has settled control: control shows once it has (ControlStateChanged).
     private void OnConnectionStateChanged(object? sender, FsConnectionState state)
     {
         if (_dispatcher.HasThreadAccess)
         {
-            UpdateConnectionStatus(state);
+            UpdateConnectionStatus(state, showControl: false);
         }
         else
         {
-            _dispatcher.TryEnqueue(() => UpdateConnectionStatus(state));
+            _dispatcher.TryEnqueue(() => UpdateConnectionStatus(state, showControl: false));
         }
     }
 
-    private void UpdateConnectionStatus(FsConnectionState state)
+    private void OnControlStateChanged(object? sender, EventArgs e)
+        => _dispatcher.TryEnqueue(() => UpdateConnectionStatus(AppServices.FsApi.ConnectionState));
+
+    private void UpdateConnectionStatus(FsConnectionState state, bool showControl = true)
     {
+        var api = AppServices.FsApi;
         bool simulation = AppServices.Instrument.UseSimulation;
         var orange = Color.FromArgb(255, 230, 145, 56);
 
@@ -352,9 +363,30 @@ public sealed partial class ShellPage : Page
             FsConnectionState.Connected when simulation => ("Simulation", orange),
             FsConnectionState.Connected => (string.IsNullOrWhiteSpace(addr) ? "Connected" : $"Connected · {addr}", Color.FromArgb(255, 63, 185, 80)),
             FsConnectionState.Connecting => ("Connecting…", Color.FromArgb(255, 227, 179, 65)),
-            FsConnectionState.Error => ("Connection error", Color.FromArgb(255, 248, 81, 73)),
+            FsConnectionState.Error => (string.IsNullOrEmpty(api.LastConnectError) ? "Connection error" : api.LastConnectError!, Color.FromArgb(255, 248, 81, 73)),
             _ => ("Disconnected", Color.FromArgb(255, 139, 148, 158)),
         };
+
+        // Control (firmware 9.10): the lock and "In control", or why the connection isn't protected.
+        bool locked = false;
+        string? tip = state == FsConnectionState.Error ? text : null;
+        if (state == FsConnectionState.Connected && !simulation && showControl)
+        {
+            if (api.HoldsControl)
+            {
+                locked = true;
+                text += " · In control";
+                tip = ViewModels.MeasurementViewModel.ProtectedToolTip;
+            }
+            else if (!api.ControlSupported)
+            {
+                text += " · Not protected (needs firmware 9.10 or later)";
+                tip = text;
+            }
+        }
+        ControlLockIcon.Visibility = locked ? Visibility.Visible : Visibility.Collapsed;
+        ToolTipService.SetToolTip(StatusText, tip);
+        ToolTipService.SetToolTip(ControlLockIcon, tip);
 
         StatusText.Text = text;
         StatusDot.Fill = new SolidColorBrush(color);

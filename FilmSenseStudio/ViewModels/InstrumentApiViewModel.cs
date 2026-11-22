@@ -43,6 +43,15 @@ public sealed partial class InstrumentApiViewModel : ObservableObject
     [ObservableProperty] private string _polHomedText = "—";
     [ObservableProperty] private string _homeCheckText = "—";
 
+    // Control (firmware 9.10, GetControl): who controls the instrument, and its software's starts and last crash.
+    [ObservableProperty] private string _controlHolderText = "—";
+    [ObservableProperty] private string _controlLeaseText = "—";
+    [ObservableProperty] private string _controlEpochText = "—";
+    [ObservableProperty] private string _controlBootIdText = "—";
+    [ObservableProperty] private string _controlUptimeText = "—";
+    [ObservableProperty] private string _controlStartsText = "—";
+    [ObservableProperty] private string _controlLastCrashText = "—";
+
     [ObservableProperty] private string _statusText = "";
 
     // System Calibration (shown here, not in the calibration dialog): last run + current values.
@@ -87,6 +96,13 @@ public sealed partial class InstrumentApiViewModel : ObservableObject
             await LoadCalibrationAsync();
         }
 
+        if (info.HasControlClaim) ShowControl(await _fs.GetControlStateAsync());
+        else
+        {
+            SetControlUnavailable();
+            ControlHolderText = "Not protected (needs firmware 9.10 or later)";
+        }
+
         var state = await _fs.GetStateAsync();
         if (state is null)
         {
@@ -122,6 +138,36 @@ public sealed partial class InstrumentApiViewModel : ObservableObject
         InstrumentBusy = false;
         ModeText = ActivityText = TemperatureText = AcqTimeText = ModelText = LastErrorText = HardwareErrorText = "—";
         PolAngleText = PolPositionText = PolHomedText = HomeCheckText = "—";
+        SetControlUnavailable();
+    }
+
+    private void SetControlUnavailable() =>
+        ControlHolderText = ControlLeaseText = ControlEpochText = ControlBootIdText = ControlUptimeText = ControlStartsText =
+            ControlLastCrashText = "—";
+
+    private void ShowControl(FsControlState? c)
+    {
+        if (c is null)
+        {
+            SetControlUnavailable();
+            ControlHolderText = "No answer to GetControl (see the diagnostic log).";
+            return;
+        }
+        string holder = $"{c.HolderName} ({c.HolderAddress})";
+        ControlHolderText = c.State switch
+        {
+            FsClaimState.Free => "Free",
+            FsClaimState.Held => c.YouAreOwner ? $"{holder}: this program" : holder,
+            _ => $"{holder}: disconnected, free in {(c.MsUntilFree + 999) / 1000} s",
+        };
+        ControlLeaseText = $"{c.LeaseSeconds} s";
+        ControlEpochText = c.Epoch.ToString(CultureInfo.CurrentCulture);
+        ControlBootIdText = c.BootId.ToString("X8", CultureInfo.InvariantCulture);
+        var up = TimeSpan.FromSeconds(c.UptimeSeconds);
+        ControlUptimeText = up.TotalHours >= 1 ? $"{(int)up.TotalHours} h {up.Minutes} min"
+            : up.TotalMinutes >= 1 ? $"{up.Minutes} min {up.Seconds} s" : $"{up.Seconds} s";
+        ControlStartsText = c.StartsSinceBoot == 1 ? "1 (no restart)" : c.StartsSinceBoot.ToString(CultureInfo.CurrentCulture);
+        ControlLastCrashText = string.IsNullOrEmpty(c.LastCrash) ? "None" : c.LastCrash;
     }
 
     private void ShowState(FsInstrumentState s)

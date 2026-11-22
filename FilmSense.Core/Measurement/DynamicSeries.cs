@@ -52,7 +52,7 @@ public sealed class DynamicSeries
     private readonly Dictionary<string, DynamicParameterStats> _parameters = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _startUtc = DateTime.UtcNow;
 
-    /// <summary>Raised after a point is added. Fires on the producer thread; marshal to UI yourself.</summary>
+    /// <summary>Raised after a point is added or the series is cleared. Fires on the calling thread; marshal to UI yourself.</summary>
     public event EventHandler? Updated;
 
     public int Count
@@ -69,6 +69,7 @@ public sealed class DynamicSeries
             _names.Clear();
             _parameters.Clear();
         }
+        Updated?.Invoke(this, EventArgs.Empty);   // the views drop the old points now, not at the next point
     }
 
     public void Add(FsDynamicPoint point)

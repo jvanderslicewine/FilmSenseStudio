@@ -105,6 +105,13 @@ public sealed class MapData
 
     public string FileName { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Where the camera's picture of each point is (Map mode with "save a camera image at each point"): a folder of
+    /// "P007 (12.5, -30).jpg" files, named by the point's place; null = none. Not part of the data file: it comes
+    /// from the measurement history, or the "&lt;name&gt;_images" folder beside a saved map.
+    /// </summary>
+    public string ImagesFolder { get; set; }
+
     // ---- App-side sequential map fit results (replace the file's results when present) ----
 
     /// <summary>Fitted parameter names from the app's sequential map fit (empty until a map fit runs).</summary>

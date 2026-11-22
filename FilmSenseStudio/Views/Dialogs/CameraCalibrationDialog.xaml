@@ -48,7 +48,7 @@
                         <Button.Flyout>
                             <Flyout x:Name="ChangeCameraFlyout">
                                 <StackPanel MaxWidth="260" Spacing="10">
-                                    <TextBlock Text="The beam mark and the stage calibration belong to this camera. Changing the camera clears them." TextWrapping="Wrap" />
+                                    <TextBlock Text="This clears the calibration." TextWrapping="Wrap" />
                                     <Button Click="ChangeCameraConfirm_Click" Content="Change camera" Style="{StaticResource AccentButtonStyle}" />
                                 </StackPanel>
                             </Flyout>
@@ -61,13 +61,8 @@
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     TextWrapping="Wrap" />
 
-                <!--  2. Beam  -->
-                <TextBlock Margin="0,8,0,0" FontWeight="SemiBold" Text="2.  Mark the measurement beam" />
-                <TextBlock
-                    FontSize="12"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="Put something mildly shiny that scatters a little, such as a business card, under the beam and align Z on it. Then fit the ellipse around the beam's spot: drag the center dot to move it, the box on top to set its height, the box on the right to set its width."
-                    TextWrapping="Wrap" />
+                <!--  2. Beam: align Z on something that scatters a little (a business card), then fit the ellipse  -->
+                <TextBlock Margin="0,8,0,0" FontWeight="SemiBold" Text="2.  Beam" />
                 <Grid ColumnSpacing="6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -83,17 +78,27 @@
                         Grid.Column="1"
                         HorizontalAlignment="Stretch"
                         Click="MarkBeam_Click"
-                        Content="Mark the beam" />
+                        Content="Mark Beam" />
                 </Grid>
-                <TextBlock x:Name="BeamStatus" FontSize="12" TextWrapping="Wrap" />
-
-                <!--  3. Stage  -->
-                <TextBlock Margin="0,8,0,0" FontWeight="SemiBold" Text="3.  Calibrate the stage to the camera" />
                 <TextBlock
+                    x:Name="BeamStatus"
                     FontSize="12"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="Put a sample with a distinct feature (a mark, a scratch, a pattern edge) under the camera and align Z on it. Click the feature in the image, then Calibrate: the stage moves in small steps and FS Studio follows the feature."
                     TextWrapping="Wrap" />
+
+                <!--  3. Feature: box a distinct feature, put the crosshair on the exact spot, Calibrate  -->
+                <TextBlock Margin="0,8,0,0" FontWeight="SemiBold" Text="3.  Feature" />
+                <Button
+                    x:Name="PickAgainButton"
+                    HorizontalAlignment="Stretch"
+                    Click="PickAgain_Click"
+                    Content="Mark Feature Location"
+                    Visibility="Collapsed" />
+                <CheckBox
+                    x:Name="AlignCheck"
+                    Content="Align Z after each move"
+                    IsChecked="True"
+                    ToolTipService.ToolTip="For samples that aren't flat. Turn off on paper or other non-reflective samples." />
                 <Grid ColumnSpacing="6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -113,36 +118,35 @@
                         Content="Stop"
                         IsEnabled="False" />
                 </Grid>
-                <Button
-                    x:Name="PickAgainButton"
-                    HorizontalAlignment="Stretch"
-                    Click="PickAgain_Click"
-                    Content="Pick a new feature"
-                    Visibility="Collapsed" />
-                <TextBlock x:Name="StageStatus" FontSize="12" TextWrapping="Wrap" />
-
-                <!--  4. Check  -->
-                <TextBlock Margin="0,8,0,0" FontWeight="SemiBold" Text="4.  Check" />
                 <TextBlock
+                    x:Name="StageStatus"
                     FontSize="12"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="Once calibrated, click any spot in the image: the stage brings it under the beam."
                     TextWrapping="Wrap" />
             </StackPanel>
         </ScrollViewer>
 
         <Grid Grid.Column="1" RowSpacing="6">
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
+            <!--  The stage calibration's progress, then its result: success, a warning, or why it failed.  -->
+            <InfoBar
+                x:Name="ResultBar"
+                IsClosable="False"
+                IsOpen="False" />
             <controls:CameraView
                 x:Name="View"
+                Grid.Row="1"
                 BeamEdited="View_BeamEdited"
-                ImageClicked="View_ImageClicked" />
+                BoxDrawn="View_BoxDrawn"
+                ImageClicked="View_ImageClicked"
+                SpotMoved="View_SpotMoved" />
             <TextBlock
                 x:Name="ClickHint"
-                Grid.Row="1"
+                Grid.Row="2"
                 FontSize="12"
                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                 TextWrapping="Wrap" />

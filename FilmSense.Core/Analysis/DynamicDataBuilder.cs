@@ -295,14 +295,24 @@ public static class DynamicDataBuilder
         return ChannelKind.None;
     }
 
-    /// <summary>Parses the trailing run of digits from an LED label (e.g. "IR950" -> 950); NaN if none.</summary>
+    /// <summary>
+    /// The FS-1's colour-word LED labels (WtApp.cpp LEDcolors: "UV", "Violet", "Blue", "Green", "Yellow", "Red") at their
+    /// nominal peaks (FsLedDefaults.Fs8Table; Violet ~405 nm). Labels with digits ("IR735", "UV280") carry their own.
+    /// </summary>
+    private static readonly Dictionary<string, double> NominalLedNm = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["UV"] = 368.64, ["Violet"] = 405.0, ["Blue"] = 450.78, ["Green"] = 519.63, ["Yellow"] = 593.75, ["Red"] = 656.19,
+    };
+
+    /// <summary>Parses the trailing run of digits from an LED label (e.g. "IR950" -> 950), or a colour word's nominal
+    /// peak ("Blue" -> 450.78); NaN if neither.</summary>
     private static double ParseLabelNm(string label)
     {
         if (string.IsNullOrEmpty(label)) return double.NaN;
         int end = label.Length;
         int start = end;
         while (start > 0 && char.IsDigit(label[start - 1])) start--;
-        if (start >= end) return double.NaN;
+        if (start >= end) return NominalLedNm.TryGetValue(label.Trim(), out double nominal) ? nominal : double.NaN;
         return int.TryParse(label.Substring(start, end - start), NumberStyles.Integer, CultureInfo.InvariantCulture, out int nm)
             ? nm
             : double.NaN;

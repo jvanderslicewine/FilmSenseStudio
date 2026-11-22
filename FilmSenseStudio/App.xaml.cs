@@ -75,6 +75,9 @@ public partial class App : Application
         var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         Services.LicensingService.InitializeForApp(AppVersion(), action => dispatcher.TryEnqueue(() => action()));
 
+        // What the instrument's web page and other programs see while FS Studio controls the instrument (firmware 9.10).
+        AppServices.Instrument.ClientName = $"FS Studio {AppVersion()} on {Environment.MachineName}";
+
         MainWindow = new MainWindow();
         MainWindow.Activate();
 

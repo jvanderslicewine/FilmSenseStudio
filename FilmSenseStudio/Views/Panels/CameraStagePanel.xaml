@@ -29,6 +29,24 @@
                 Text="No camera image. Set a camera up with Camera Setup (at the bottom of the Map panel)."
                 TextAlignment="Center"
                 TextWrapping="Wrap" />
+            <!--  Showing a selected map point's picture: back to the live image  -->
+            <Button
+                x:Name="LiveButton"
+                Margin="8"
+                Padding="8,4"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                Background="#99000000"
+                BorderBrush="#66FFFFFF"
+                Click="Live_Click"
+                Foreground="White"
+                ToolTipService.ToolTip="This is the selected map point's picture. Show the live camera image."
+                Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon FontSize="12" Glyph="&#xE714;" />
+                    <TextBlock FontSize="12" Text="Live view" />
+                </StackPanel>
+            </Button>
             <Button
                 Margin="8"
                 Padding="8,4"

@@ -40,6 +40,10 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
     [ObservableProperty]
     private string _statusMessage = string.Empty;
 
+    /// <summary>A Fast Mode run's progress from the instrument (its point count, rate, when its store fills); empty otherwise.</summary>
+    [ObservableProperty]
+    private string _runProgressText = string.Empty;
+
     public DynamicSeries Series => _coordinator.Dynamic;
 
     // ---- Fast Mode (FS-API cmd 67): ultra-fast dynamic acquisition without the full analyzer sweep ----
@@ -47,6 +51,11 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
     /// is not driven through a full measurement (scans only the selected wavelengths, much faster).</summary>
     [ObservableProperty]
     private bool _fastModeEnabled;
+
+    /// <summary>High accuracy applies to the run: the firmware skips Zone Average in Fast Mode (DynMeas.cpp).</summary>
+    public bool HighAccuracyApplies => !FastModeEnabled;
+
+    partial void OnFastModeEnabledChanged(bool value) => OnPropertyChanged(nameof(HighAccuracyApplies));
 
     /// <summary>Fast-Mode acquisition time: 0=2.5ms, 1=1.3, 2=0.8, 3=0.5, 4=0.4. Default 0.8 ms.</summary>
     [ObservableProperty]
@@ -63,40 +72,45 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
     /// <summary>Selectable wavelengths (LED indices) to scan in Fast Mode; default all selected.</summary>
     public ObservableCollection<FastWavelengthItem> FastWavelengths { get; } = new();
 
-    /// <summary>(Re)builds the Fast-Mode wavelength list from the active scan grid / last measurement
-    /// (falls back to 8 LED indices), preserving the current selection. Called when the settings open.</summary>
+    /// <summary>(Re)builds the Fast-Mode wavelength list from the connected instrument's grid (falls back to "LED n" for
+    /// each LED), preserving the current selection. Called when the settings open.</summary>
     public void RefreshFastWavelengths()
     {
-        double[] wls = _coordinator.Wavelengths;
-        if (wls.Length == 0)
-            wls = AppServices.Analysis?.MeasuredData?.Wavelengths ?? Array.Empty<double>();
+        // Only the instrument's own grid: loaded data may be a file from another instrument, or a Fast Mode run's few LEDs.
+        double[] wls = _coordinator.InstrumentWavelengths;
+        int leds = _api.Api2Info?.LedCount ?? 8;
+        // cmd 67 takes hardware LED numbers, while a measured grid skips the first 1-3 LEDs when the instrument is set to
+        // skip UV (FilmCalc.cpp CopyLEDwvls: DW[i] = LED[i + NoUV]). Without the LED count (pre-9 firmware), none skipped.
+        int skip = _api.Api2Info is { } info && wls.Length > 0 ? info.LedCount - wls.Length : 0;
+        if (skip is < 0 or > 3) { wls = Array.Empty<double>(); skip = 0; }   // not this instrument's grid
 
-        bool hadAny = FastWavelengths.Count > 0;
         var prevSel = new HashSet<int>(FastWavelengths.Where(w => w.Selected).Select(w => w.Index));
 
         FastWavelengths.Clear();
-        int n = wls.Length > 0 ? wls.Length : 8;
+        int n = wls.Length > 0 ? wls.Length : leds;
+        // Keep the user's selection while it names LEDs in this list (an LED the instrument skips is never lit, and a
+        // run on it records nothing); otherwise default to a SINGLE wavelength (the 2nd) for the fastest rate.
+        bool keep = Enumerable.Range(skip, n).Any(prevSel.Contains);
         for (int i = 0; i < n; i++)
         {
+            int led = skip + i;
             double nm = i < wls.Length ? wls[i] : 0.0;
-            // Default to a SINGLE wavelength (the 2nd, index 1) for the fastest rate; once the user has
-            // made a selection, preserve it across refreshes.
-            bool sel = hadAny ? prevSel.Contains(i) : i == 1;
-            FastWavelengths.Add(new FastWavelengthItem(i, nm, sel));
+            bool sel = keep ? prevSel.Contains(led) : i == 1;
+            FastWavelengths.Add(new FastWavelengthItem(led, nm, sel));
         }
     }
 
-    /// <summary>Makes the Fast-Mode picker show real nm: if the LED wavelengths aren't known yet but the
-    /// instrument is connected, capture the grid (reuses already-loaded data; only takes one measurement
-    /// if nothing is loaded) so the list reads "365 nm" etc. instead of "LED 0". Then refreshes.</summary>
+    /// <summary>Makes the Fast-Mode picker show real nm: if the instrument's LED wavelengths aren't known yet on this
+    /// connection, capture the grid (one measurement) so the list reads "365 nm" etc. instead of "LED 0". Then refreshes.</summary>
     public async Task EnsureFastWavelengthsAsync()
     {
-        bool known = _coordinator.Wavelengths.Length > 0
-            || (AppServices.Analysis?.MeasuredData?.Wavelengths?.Length ?? 0) > 0;
-        if (!known && _shared.IsConnected && !_shared.IsBusy && !IsRunning)
+        bool known = _coordinator.InstrumentWavelengths.Length > 0;
+        if (!known && _shared.IsConnected && !_shared.IsBusy && !_shared.IsAligning && !IsRunning)
         {
+            _shared.IsBusy = true;   // a measurement: Start, Measure and live alignment wait for it
             try { await _coordinator.CaptureDynamicGridAsync(); }
             catch { /* leave the LED-index fallback */ }
+            finally { _shared.IsBusy = false; }
         }
         RefreshFastWavelengths();
     }
@@ -109,8 +123,91 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
         _coordinator = coordinator;
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         _coordinator.Dynamic.Updated += OnSeriesUpdated;
+        _api.InstrumentRestarted += (_, _) => _dispatcher.TryEnqueue(() =>
+        {
+            if (IsRunning || _stopping) _endNote = RestartNote(StreamEndedAtStart);
+        });
+        _api.DataStreamEnded += (_, _) => _dispatcher.TryEnqueue(() => _ = ReopenEndedStreamAsync());
+        _fastTimer = _dispatcher.CreateTimer();
+        _fastTimer.Interval = TimeSpan.FromSeconds(1);
+        _fastTimer.Tick += async (_, _) => await PollFastModeAsync();
         RefreshFastWavelengths();
     }
+
+    // ---- Fast Mode progress: the FS-1 streams nothing in Fast Mode, so its point count (cmd 56) is read once a second ----
+
+    /// <summary>The FS-1 keeps at most this many points per run (WtApp.h MaxDynData) and ends the run once it has them.</summary>
+    private const int MaxRunPoints = 150000;
+
+    private readonly DispatcherQueueTimer _fastTimer;
+    private readonly Queue<(DateTime At, int Points)> _fastSamples = new();
+    private bool _fastPollBusy;
+
+    private void StartFastProgress()
+    {
+        _fastSamples.Clear();
+        RunProgressText = "Acquiring…";
+        _coordinator.ReportFastModeProgress(RunProgressText);
+        _fastTimer.Start();
+    }
+
+    private void StopFastProgress()
+    {
+        _fastTimer.Stop();
+        RunProgressText = string.Empty;
+        _coordinator.ReportFastModeProgress(null);
+    }
+
+    /// <summary>Shows how a Fast Mode run is going: the points the instrument holds, how fast they come, and when its store
+    /// fills. Once the instrument has ended the run by itself (its store full), the run loads as at Stop.</summary>
+    private async Task PollFastModeAsync()
+    {
+        if (!IsRunning || _stopping || !_runFastMode) { StopFastProgress(); return; }
+        if (_fastPollBusy) return;
+        _fastPollBusy = true;
+        try
+        {
+            var st = await _api.GetDynamicStatusAsync();
+            if (st is null || !IsRunning || _stopping) return;
+            var now = DateTime.UtcNow;
+            PointCount = st.PointCount;
+            _fastSamples.Enqueue((now, st.PointCount));
+            while (_fastSamples.Count > 2 && now - _fastSamples.Peek().At > TimeSpan.FromSeconds(5)) _fastSamples.Dequeue();
+            var (at, points) = _fastSamples.Peek();
+            double secs = (now - at).TotalSeconds;
+            double rate = secs >= 0.5 ? (st.PointCount - points) / secs : 0;
+            RunProgressText = FastProgressText(st.PointCount, rate, now - _startedUtc);
+            _coordinator.ReportFastModeProgress(RunProgressText);
+            if (!st.Acquiring && StopCommand.CanExecute(null))
+            {
+                _endNote = st.PointCount >= MaxRunPoints
+                    ? $"The instrument stopped at its limit of {MaxRunPoints:N0} points per run."
+                    : "The instrument ended the run.";
+                AppLog.Info($"Real Time (Fast Mode): the instrument ended the run by itself after {st.PointCount} points.");
+                _ = StopCommand.ExecuteAsync(null);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"Fast Mode progress: {ex.Message}");
+        }
+        finally
+        {
+            _fastPollBusy = false;
+        }
+    }
+
+    private static string FastProgressText(int points, double rate, TimeSpan elapsed)
+    {
+        string text = $"{points:N0} point{(points == 1 ? "" : "s")} in {Clock(elapsed)}";
+        if (rate < 1) return text;
+        text += $" (about {rate:N0} per second)";
+        return points < MaxRunPoints
+            ? text + $". The instrument stops at {MaxRunPoints:N0}, in about {Clock(TimeSpan.FromSeconds((MaxRunPoints - points) / rate))}."
+            : text + ".";
+    }
+
+    private static string Clock(TimeSpan t) => t.TotalHours >= 1 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
 
     public void NotifyCanExecuteChanged()
     {
@@ -137,6 +234,8 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
         if (!await _shared.EnsureAlignedAsync("Start")) return;
 
         _shared.IsBusy = true;
+        // Read once: the switch stays live while Start works, and the run, its Zone Average, the views and the log must agree.
+        bool fast = FastModeEnabled;
         try
         {
             StatusMessage = string.Empty;
@@ -144,15 +243,14 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
             // Live alignment shares the dynamic engine; stop it before a real measurement.
             await _shared.StopAlignmentIfActiveAsync();
 
-            // High accuracy = the FS-1's Zone Average, for this run; its own setting comes back at Stop.
-            _zone = await HighAccuracyScope.BeginAsync(_api, _shared.HighAccuracy, dynamic: true);
+            // High accuracy = the FS-1's Zone Average, for this run; its own setting comes back at Stop. The firmware
+            // skips it in Fast Mode, so a Fast Mode run is set to (and logged as) no high accuracy.
+            _zone = await HighAccuracyScope.BeginAsync(_api, _shared.HighAccuracy && !fast, dynamic: true);
 
             if (_shared.AcquisitionTimeSeconds > 0)
                 await _api.SetAcquisitionTimeAsync((float)_shared.AcquisitionTimeSeconds);
             if (_shared.SelectedModel is { Index: >= 0 } model)
                 await _api.SetModelAsync(model.Index);
-
-            _coordinator.BeginDynamic();
 
             // In simulation mode, generate the dynamic stream from the analysis MODEL: sweep its
             // Min/Max/Increment parameters over time so the raw Psi/Delta/N/C/S plot LIVE (and the live
@@ -172,7 +270,6 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
                 {
                     // No model / no swept parameter: prompt the user instead of streaming a built-in film.
                     StatusMessage = ex.Message;
-                    _coordinator.EndDynamicCapture();
                     return;
                 }
 
@@ -181,37 +278,76 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
             }
             else
             {
-                // Capture the wavelength grid / lineshapes once so the live stream (no nm values) can be
-                // rebuilt into a dataset in memory; reuses already-loaded data or takes one measurement.
+                // The wavelength grid / lineshapes, so the live stream (no nm values) can be rebuilt into a dataset in
+                // memory: the instrument's own from this connection, or one measurement now.
                 await _coordinator.CaptureDynamicGridAsync();
             }
 
-            // Fast Mode (cmd 67): set it up just before Start Dynamic (it auto-clears when dynamic stops,
-            // so it must be re-sent each run). The FS-API recommends a few-second settle before starting
-            // to minimize drift. Scans only the selected wavelengths, with no full analyzer/polarizer sweep.
-            if (FastModeEnabled)
+            // Open the streaming (4001) socket and WAIT until it is connected: before Start Dynamic, so the first points
+            // aren't missed, and before Fast Mode, because Stop Dynamic can't disarm an armed Fast Mode when nothing is
+            // acquiring. (The sessions that ended right after Start were fs-1 crashing at Start Dynamic in a process no
+            // web page had visited, firmware 9.09 and earlier, not a late 4001 connect.) The FS-1 sends nothing on 4001
+            // until a normal run starts, and nothing at all in Fast Mode (DynMeas.cpp: if(!FastMode) SendAsyncData()).
+            if (!await _api.StartDataStreamAsync())
             {
-                var idx = FastWavelengths.Where(w => w.Selected).Select(w => w.Index).ToArray();
+                StatusMessage = _api.ConnectionState == FsConnectionState.Connected
+                    ? "The instrument's data stream (port 4001) didn't connect, so Real Time didn't start. Press Start to try again."
+                    : "The connection dropped while starting Real Time.";
+                return;
+            }
+
+            // Fast Mode (cmd 67), just before Start Dynamic: it clears when the run ends, so it is re-sent each run.
+            // The FS-API recommends a few-second settle before starting, to minimize drift. Scans only the selected
+            // wavelengths, with no full analyzer/polarizer sweep.
+            _runFastMode = fast;
+            if (fast)
+            {
+                // The list from the instrument's grid just captured: its LED numbers, without the LEDs it is set to skip.
+                // cmd 67 takes LED numbers below the instrument's LED count: a larger count makes the FS-1 skip the
+                // numbers, which it then reads as the next command's header and closes the session.
+                if (!AppServices.Instrument.UseSimulation) RefreshFastWavelengths();
+                int leds = _api.Api2Info?.LedCount ?? 8;
+                var listed = FastWavelengths.Where(w => w.Index < leds).ToList();
+                var idx = listed.Where(w => w.Selected).Select(w => w.Index).ToArray();
+                if (idx.Length == 0 && listed.Count > 0) idx = new[] { listed[Math.Min(1, listed.Count - 1)].Index };
                 if (idx.Length == 0) idx = new[] { 0 }; // must scan at least one wavelength
-                await _api.SetFastModeAsync(FastNoDarkCorrection, FastAcqTimeIndex, FastGainIndex, idx);
+                if (!await _api.SetFastModeAsync(FastNoDarkCorrection, FastAcqTimeIndex, FastGainIndex, idx))
+                {
+                    StatusMessage = "The instrument didn't accept the Fast Mode settings, so Real Time didn't start.";
+                    return;
+                }
                 await Task.Delay(2500);
             }
 
+            // Recording starts just before Start Dynamic: the last run's points go now (nothing streams before cmd 17, and
+            // a point that arrives before capturing is set would be dropped).
+            _coordinator.BeginDynamic(fastMode: fast && !AppServices.Instrument.UseSimulation);
             PointCount = 0;
-
-            // Open the streaming (4001) socket BEFORE Start Dynamic so the listener is connected and
-            // waiting when the instrument begins pushing points. The FS-1 pushes nothing until Start
-            // Dynamic, so opening early is safe. This matters for Fast Mode, which acquires at 0.4-2.5
-            // ms/point: with the old order (socket opened AFTER Start Dynamic) the first burst - or the
-            // whole short run - was pushed before the socket connected and was lost ("no data at all").
-            // (Live alignment never opens this socket; it polls Get Parms on the command socket.)
-            _api.StartDataStream();
-            await Task.Delay(300); // let the 4001 socket finish connecting before the stream starts
+            _endNote = null;
+            _runControlSupported = _api.ControlSupported;
 
             if (await _api.StartDynamicAsync())
             {
+                _startedUtc = DateTime.UtcNow;
                 IsRunning = true;
                 IsPaused = false;
+                _api.CarryRun = true;   // a reconnect that resumes the claim leaves this run going
+                // The claim this run started under (firmware 9.10): at Stop, a count risen by more than one means another
+                // program held the instrument meanwhile.
+                _runClaim = _api.ControlState is { } claim ? (claim.BootId, claim.Epoch) : null;
+                if (_runFastMode && !AppServices.Instrument.UseSimulation) StartFastProgress();
+                AppLog.Info($"Real Time: started{(_runFastMode ? " (Fast Mode)" : "")}{(_zone?.Dynamic == true ? " with high accuracy (Zone Average)" : "")}.");
+                // The last measurement leaves the screen now (map, series, spectra, fit results), once the run has really
+                // started. The FS-1 answers cmd 17 before its first point, and the recording isn't touched by the clear.
+                AppServices.Analysis.ClearForNewMeasurement();
+            }
+            else
+            {
+                StatusMessage = _api.ConnectionState == FsConnectionState.Connected
+                    ? "The instrument didn't start Real Time (it answered busy)."
+                    : "The connection dropped while starting Real Time.";
+                // No wavelengths = Fast Mode off (the FS-1 answers 1); Stop Dynamic only stops a running acquisition.
+                if (_runFastMode) await _api.SetFastModeAsync(false, 0, 0, Array.Empty<int>());
             }
         }
         catch (Exception ex)
@@ -220,11 +356,23 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
         }
         finally
         {
-            if (!IsRunning) await EndZoneAsync();   // it never started
-            _shared.IsBusy = false;
+            if (!IsRunning)   // it never started: undo what Start set up
+            {
+                bool wasCapturing = _coordinator.IsCapturing;
+                _coordinator.EndDynamicCapture();   // the views leave live mode; stray stream points are ignored
+                if (wasCapturing) AppServices.Analysis.RaiseDynamicViewsRefresh();   // and redraw what is still loaded
+                await _api.StopDataStreamAsync();
+                await EndZoneAsync();
+                _shared.IsBusy = false;
+            }
+            // While it runs, IsBusy stays set, so nothing else reaches the instrument (Measure, the stage, Align Sample,
+            // the Fast Mode list's measurement); Stop clears it once the series is loaded.
             NotifyCanExecuteChanged();
         }
     }
+
+    /// <summary>The run used Fast Mode (no 4001 stream, no Zone Average, no trigger).</summary>
+    private bool _runFastMode;
 
     /// <summary>The run's high accuracy (Zone Average) setting, until Stop puts the instrument's own back.</summary>
     private HighAccuracyScope? _zone;
@@ -240,80 +388,223 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
         await zone.EndAsync();
     }
 
-    /// <summary>If the live 4001 stream captured fewer points than the instrument actually stored (cmd 56),
-    /// re-fetch the full authoritative per-point results (cmd 59) on the command socket and rebuild the
-    /// series. This guarantees the captured data survives even when a fast burst out-ran the live socket.</summary>
-    private async Task BackfillMissedPointsAsync()
-    {
-        // ONLY recover when the live stream captured NOTHING (e.g. the 4001 socket never connected). When
-        // points DID stream, leave them completely alone: an earlier "clear + re-fetch every point via cmd
-        // 59" version wiped a good multi-thousand-point series whenever cmd 59 erred on the FS-8, which then
-        // dropped the load into the unparseable binary Save-External path ("Film_Sense_Dyn_Bin_Data").
-        if (_coordinator.Dynamic.Count > 0) return;
-        try
-        {
-            var status = await _api.GetDynamicStatusAsync();
-            int instrumentCount = Math.Min(status?.PointCount ?? 0, 10000); // cap: cmd 59 is one round-trip/point
-            for (int i = 0; i < instrumentCount; i++)
-            {
-                var pars = await _api.GetDynamicParameterResultsAsync(i);
-                if (pars is { Count: > 0 })
-                    _coordinator.Dynamic.Add(new FsDynamicPoint(i, pars));
-            }
-            PointCount = _coordinator.Dynamic.Count;
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = $"Could not back-fill points: {ex.Message}";
-        }
-    }
-
     private bool CanStart() => _shared.IsConnected && !_shared.IsBusy && !IsRunning && !_shared.CalibrationRequiredNow;
 
     [RelayCommand(CanExecute = nameof(CanStop))]
     private async Task StopAsync()
     {
-        try
-        {
-            _api.StopDataStream();
-            await _api.StopDynamicAsync();
-        }
-        catch (Exception ex)
-        {
-            StatusMessage = $"Stop failed: {ex.Message}";
-        }
-        finally
-        {
-            _coordinator.EndDynamicCapture();
-            IsRunning = false;
-            IsPaused = false;
-            NotifyCanExecuteChanged();
-        }
-        await EndZoneAsync();
-
-        // Recover any points the live socket missed (e.g. a Fast-Mode burst that out-ran the 4001 connect)
-        // from the instrument's authoritative stored results before building the series.
-        await BackfillMissedPointsAsync();
-
-        // The captured series always loads into Analysis on Stop (no manual step); view it on Graphs · Dynamic.
-        await LoadDynamicSafeAsync();
-
-        // Every captured series is kept in the measurement history (no "save data" step to forget).
+        // Once only: a connection drop raised inside the first await below auto-stops the run (MeasurementViewModel), and
+        // the command doesn't count as executing until this method first yields.
+        if (_stopping) return;
+        _stopping = true;
+        StopFastProgress();
+        _api.CarryRun = false;       // from now on a reconnect's handshake stops the run too
+        NotifyCanExecuteChanged();   // Pause and Trigger too
         MeasurementLogEntry? logged = null;
         try
         {
-            var bytes = AppServices.Analysis.BuildDynamicSaveBytes();
-            if (bytes is { Length: > 0 })
-                logged = _shared.LogMeasurement(bytes, "Real Time", $"{PointCount} points  ·  {_shared.MeasurementLogDetail(_zoneAveraged)}");
+            try
+            {
+                // The FS-1 answers Stop once the point in progress ends: with long times or high accuracy, a while.
+                _shared.BusyText = "Stopping: finishing the current point…";
+                // Stop first, then close the stream, as live alignment does: points pushed until Stop still arrive.
+                await StopRunAsync();
+                await _api.StopDataStreamAsync();
+                AppLog.Info($"Real Time: stopped after {_coordinator.Dynamic.Count} streamed point{(_coordinator.Dynamic.Count == 1 ? "" : "s")}.");
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Stop failed: {ex.Message}";
+            }
+            finally
+            {
+                _coordinator.EndDynamicCapture();
+                _coordinator.IsLoadingRun = true;   // the tile stays on this run's view until it is loaded
+                IsRunning = false;
+                IsPaused = false;
+                NotifyCanExecuteChanged();
+                AppServices.Analysis.RaiseDynamicViewsRefresh();   // the views show "Loading the run…" meanwhile
+            }
+
+            // The instrument closed the session (at Stop, or earlier in the run): reconnect to fetch the run, or wait for
+            // the automatic reconnect that "Connect on startup" (or control held) may have begun. Not after a Disconnect
+            // (at any point since the connection came up), nor once the instrument software restarted (the run went with it).
+            if (!AppServices.Instrument.UseSimulation && _endNote is null && !_shared.DisconnectedByUser
+                && (_api.ConnectionState == FsConnectionState.Error || _shared.IsReconnecting))
+            {
+                AppLog.Warn("Real Time: the instrument closed the connection during the run or at Stop; reconnecting to fetch the run.");
+                _shared.BusyText = "The instrument closed the connection. Reconnecting…";
+                if (!await _shared.ReconnectAfterDropAsync())
+                    StatusMessage = "The instrument closed the connection and didn't come back. What streamed is loaded; press Connect to reconnect.";
+                else
+                    await StopRunAsync();   // a resumed claim skips the handshake's Stop: the run may still be going
+            }
+            // The instrument's own Zone Average comes back (over the new session after a reconnect: the setting outlives it).
+            await EndZoneAsync();
+
+            // The series loads into Analysis on Stop (no manual step): the streamed points, or the whole run in one
+            // transfer (cmd 46) when the instrument holds more than streamed: nothing streams in Fast Mode, and a stream
+            // that broke off (or a session that dropped mid-run) missed the rest.
+            int streamed = _coordinator.Dynamic.Count;
+            // Another program claimed the instrument while this one was away (the claim count rose by more than this
+            // program's own reclaim, with the same instrument software running): the run it holds may be that program's.
+            bool otherClaimed = _runClaim is { } rc && _api.ControlState is { } cs && cs.BootId == rc.BootId && cs.Epoch > rc.Epoch + 1;
+            if (otherClaimed)
+            {
+                AppLog.Warn("Real Time: another program claimed the instrument while the connection was lost; only the streamed points load.");
+                _endNote ??= "Another program used the instrument while the connection was lost, so only the points that streamed here are loaded.";
+            }
+            int? onInstrument = _api.ConnectionState == FsConnectionState.Connected && !otherClaimed
+                ? (await _api.GetDynamicStatusAsync())?.PointCount
+                : null;
+            // Also when the grid was only inferred from the LED labels: the instrument's copy has the measured peaks and
+            // lineshapes.
+            bool fromInstrument = !otherClaimed && (streamed == 0 || onInstrument > streamed || (!_coordinator.HasExactGrid && onInstrument > 0));
+            if ((onInstrument == 0 || otherClaimed) && streamed == 0)
+            {
+                if (!otherClaimed) StatusMessage = "No points were measured.";   // stopped before the first point
+            }
+            else
+            {
+                _shared.BusyText = fromInstrument && onInstrument > 0
+                    ? $"Transferring {onInstrument:N0} point{(onInstrument == 1 ? "" : "s")} from the instrument…"
+                    : "Loading the run…";
+                await LoadDynamicSafeAsync(preferInstrument: fromInstrument && streamed > 0, allowInstrument: !otherClaimed);
+                if (fromInstrument) PointCount = Math.Max(AppServices.Analysis.DynamicPointCount, streamed);
+            }
+            _coordinator.IsLoadingRun = false;
+            AppServices.Analysis.RaiseDynamicViewsRefresh();   // the views redraw from the loaded run (or say there is none)
+
+            // Every captured series is kept in the measurement history (no "save data" step to forget).
+            try
+            {
+                _shared.BusyText = "Saving the run to the history…";
+                var bytes = await AppServices.Analysis.BuildDynamicSaveBytesAsync();
+                if (bytes is { Length: > 0 })
+                    logged = _shared.LogMeasurement(bytes, "Real Time", $"{PointCount} points  ·  {_shared.MeasurementLogDetail(_zoneAveraged)}");
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"Could not log the series: {ex.Message}";
+            }
+            if (_endNote is { } note) StatusMessage = note;   // why the run ended comes before what followed from it
         }
-        catch (Exception ex)
+        finally
         {
-            StatusMessage = $"Could not log the series: {ex.Message}";
+            if (_coordinator.IsLoadingRun)
+            {
+                _coordinator.IsLoadingRun = false;
+                AppServices.Analysis.RaiseDynamicViewsRefresh();
+            }
+            _shared.BusyText = null;
+            _shared.IsBusy = false;   // set by Start for the whole run: nothing else reaches the instrument until now
+            _stopping = false;
+            NotifyCanExecuteChanged();
         }
         await _shared.PromptNameAsync(logged);   // "Name file at measurement time"
     }
 
-    private bool CanStop() => IsRunning;
+    /// <summary>Stop is under way (it ends the run, then loads it): nothing else may stop, pause or trigger meanwhile.</summary>
+    private bool _stopping;
+
+    private bool CanStop() => IsRunning && !_stopping;
+
+    /// <summary>Stop Dynamic (cmd 21); firmware 9.10 answers 5 when the run didn't stop within its limit.</summary>
+    private async Task StopRunAsync()
+    {
+        if (await _api.StopDynamicAsync() == FsStopResult.NotStoppedInTime)
+            StatusMessage = "The instrument didn't stop in time (it may still be acquiring).";
+    }
+
+    /// <summary>Start Dynamic answered OK (UTC).</summary>
+    private DateTime _startedUtc;
+
+    /// <summary>The firmware had the control claim when the run started (a drop clears what the connection knew).</summary>
+    private bool _runControlSupported;
+
+    /// <summary>Why the run ended (the instrument software restarted); Stop shows it last.</summary>
+    private string? _endNote;
+
+    /// <summary>The instrument software start and the claim count the run began under (null without the control claim).</summary>
+    private (uint BootId, uint Epoch)? _runClaim;
+
+    /// <summary>A drop during the run is being handled (waiting to resume it, or stopping it).</summary>
+    private bool _resuming;
+
+    /// <summary>
+    /// The connection dropped during the run (MeasurementViewModel). With control held, the instrument keeps the run and
+    /// the claim for the lease: wait for the reconnect, and if the run is still going, reopen the stream and carry on (Stop
+    /// fetches the points missed meanwhile: cmd 56 vs streamed, then cmd 46). Otherwise Stop, which loads what arrived.
+    /// </summary>
+    internal async Task OnConnectionLostAsync()
+    {
+        if (_resuming || _stopping || !IsRunning) return;
+        _resuming = true;
+        try
+        {
+            // Firmware 9.09 and earlier crash at Start Dynamic when no web page has opened since power-up: the stream ends
+            // at once and the command socket dies with it.
+            if (!_runControlSupported && _api.ConnectionState == FsConnectionState.Error && StreamEndedAtStart)
+                _endNote = RestartNote(atStart: true);
+
+            if (_endNote is null && _api.ControlResumableUntil is not null && !_shared.DisconnectedByUser)
+            {
+                _shared.BusyText = "The connection dropped. Reconnecting…";
+                bool goesOn = false;
+                try
+                {
+                    goesOn = await _shared.ReconnectAfterDropAsync() && IsRunning && !_stopping && _api.HoldsControl
+                             && (await _api.GetStateAsync())?.Flags.HasFlag(FsStateFlags.DynamicAcquiring) == true
+                             && !_stopping && await ReopenStreamAsync();
+                }
+                catch (Exception ex) { AppLog.Error("Real Time: carrying the run on after the reconnect failed", ex); }
+                if (!_stopping) _shared.BusyText = null;
+                if (goesOn)
+                {
+                    AppLog.Info("Real Time: reconnected, and the run is still going: it goes on.");
+                    return;
+                }
+            }
+            if (IsRunning && StopCommand.CanExecute(null)) StopCommand.Execute(null);
+        }
+        finally
+        {
+            _resuming = false;
+        }
+    }
+
+    private async Task<bool> ReopenStreamAsync()
+    {
+        try { return await _api.StartDataStreamAsync(); }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"Real Time: the data stream didn't reopen: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>The instrument cut the data stream while the connection is fine (a stalled send, say): reopen it so the
+    /// live points go on. Stop fetches the points missed meanwhile (cmd 56 vs streamed, then cmd 46).</summary>
+    private async Task ReopenEndedStreamAsync()
+    {
+        if (!IsRunning || _stopping || _resuming || _shared.IsReconnecting) return;
+        AppLog.Warn("Real Time: the data stream ended while the connection is up; reopening it.");
+        if (await ReopenStreamAsync()) AppLog.Info("Real Time: the data stream is open again.");
+    }
+
+    /// <summary>The data stream ended within 1 s of Start Dynamic's OK.</summary>
+    private bool StreamEndedAtStart => _api.DataStreamEndedUtc is { } ended && ended <= _startedUtc.AddSeconds(1);
+
+    private string RestartNote(bool atStart)
+    {
+        string note = atStart
+            ? "The instrument software restarted when Real Time started."
+            : "The instrument software restarted during the run.";
+        if (!_runControlSupported)
+            note += " Firmware 9.09 and earlier start the Real Time engine only after the instrument's web page has been opened " +
+                    $"since power-up. Open http://{_shared.Host}/ in a browser once and press Start again, or install firmware 9.10.";
+        return note;
+    }
 
     [RelayCommand(CanExecute = nameof(CanStop))]
     private async Task PauseResumeAsync()
@@ -322,13 +613,11 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
         {
             if (IsPaused)
             {
-                await _api.ResumeDynamicAsync();
-                IsPaused = false;
+                if (await _api.ResumeDynamicAsync()) IsPaused = false;
             }
             else
             {
-                await _api.PauseDynamicAsync();
-                IsPaused = true;
+                if (await _api.PauseDynamicAsync()) IsPaused = true;
             }
         }
         catch (Exception ex)
@@ -337,7 +626,10 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
         }
     }
 
-    [RelayCommand(CanExecute = nameof(CanStop))]
+    // The FS-1 takes a trigger only while paused (cmd 24 answers 1 otherwise); a Fast Mode run ignores it.
+    private bool CanTrigger() => IsRunning && IsPaused && !_runFastMode && !_stopping;
+
+    [RelayCommand(CanExecute = nameof(CanTrigger))]
     private async Task TriggerAsync()
     {
         try
@@ -350,11 +642,13 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
         }
     }
 
-    private async Task LoadDynamicSafeAsync()
+    /// <param name="preferInstrument">The instrument's copy of the run first (the session dropped mid-run, so the stream
+    /// may have stopped before the run did).</param>
+    private async Task LoadDynamicSafeAsync(bool preferInstrument = false, bool allowInstrument = true)
     {
         try
         {
-            bool ok = await _coordinator.LoadDynamicIntoAnalysisAsync();
+            bool ok = await _coordinator.LoadDynamicIntoAnalysisAsync(preferInstrument, allowInstrument);
             if (!ok)
             {
                 // Points may have been captured yet still not assembled (e.g. an empty parameter stream);
@@ -382,6 +676,7 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
     partial void OnIsPausedChanged(bool value)
     {
         OnPropertyChanged(nameof(PauseResumeText));
+        TriggerCommand.NotifyCanExecuteChanged();
         _shared.NotifyHardwareStatus();
     }
 

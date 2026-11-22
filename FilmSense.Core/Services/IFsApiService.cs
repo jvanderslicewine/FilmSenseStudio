@@ -61,6 +61,19 @@ public sealed record FsCalibrationResults(
 /// <summary>Status of dynamic acquisition (cmd 56).</summary>
 public sealed record FsDynamicStatus(bool Acquiring, int PointCount);
 
+/// <summary>"Stop Dynamic" (cmd 21) outcome.</summary>
+public enum FsStopResult
+{
+    /// <summary>No answer (not connected, or the connection was lost) or an unknown reply.</summary>
+    Failed,
+    Stopped,
+    /// <summary>No run was going.</summary>
+    NoRun,
+    /// <summary>Firmware 9.10: still acquiring when the instrument stopped waiting (2 × acquisition time, twice that with
+    /// Zone Average, + 30 s). The connection stays up.</summary>
+    NotStoppedInTime,
+}
+
 /// <summary>One dynamic measurement point (from the async data socket or polling).</summary>
 public sealed record FsDynamicPoint(int Index, IReadOnlyList<FsParameter> Parameters);
 
@@ -76,10 +89,15 @@ public interface IFsApiService
     /// <summary>
     /// Human-readable reason the most recent <see cref="ConnectAsync"/> failed AFTER the TCP socket
     /// opened — e.g. the instrument is reachable on the network but did not answer (held by another
-    /// FS-API client, since only one is allowed, or wedged from a prior session). Null when the last
-    /// connect succeeded or failed at the TCP level. Surfaced to the user instead of a silent drop.
+    /// FS-API client, since only one is allowed, or wedged from a prior session), or another program's
+    /// control claim refused this one (firmware 9.10). Null when the last connect succeeded or failed at
+    /// the TCP level. Surfaced to the user instead of a silent drop.
     /// </summary>
     string? LastConnectError { get; }
+
+    /// <summary>The address the last <see cref="ConnectAsync"/> dialed: the connection's while connected, the failed one's
+    /// after an error.</summary>
+    string Host { get; }
 
     event EventHandler<FsConnectionState>? ConnectionStateChanged;
 
@@ -173,7 +191,7 @@ public interface IFsApiService
 
     /// <summary>"Start/Stop/Pause/Resume/Trigger Dynamic Measurements" (cmds 17/21/22/23/24).</summary>
     Task<bool> StartDynamicAsync(CancellationToken cancellationToken = default);
-    Task<bool> StopDynamicAsync(CancellationToken cancellationToken = default);
+    Task<FsStopResult> StopDynamicAsync(CancellationToken cancellationToken = default);
     Task<bool> PauseDynamicAsync(CancellationToken cancellationToken = default);
     Task<bool> ResumeDynamicAsync(CancellationToken cancellationToken = default);
     Task<bool> TriggerDynamicAsync(CancellationToken cancellationToken = default);
@@ -209,31 +227,19 @@ public interface IFsApiService
     Task<FsCalibrationResults?> GetCalibrationResultsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Opens the async data-stream socket (port 4001) to receive streamed dynamic points,
-    /// fire-and-forget. Hardware-verified order (see DynamicMeasurementViewModel.StartAsync): open
-    /// 4001 BEFORE "Start Dynamic" — the instrument pushes nothing until dynamic starts, so an
-    /// early open is safe, while a late open loses the first fast-mode burst and can tear down
-    /// the whole FS-API session on some firmware. Prefer the awaited
-    /// <see cref="StartDataStreamAsync"/> so the connection is known-established before starting.
-    /// </summary>
-    void StartDataStream();
-
-    /// <summary>
-    /// Opens the async data socket (port 4001) and awaits the connection (then starts the read loop).
-    /// Callers that follow with "Start Dynamic" MUST await this first: some FS firmware tears down the
-    /// session if a 4001 client connects AFTER dynamic mode starts. Returns true once 4001 is connected.
+    /// Opens the async data socket (port 4001) and awaits the connection (then starts the read loop). Callers open it
+    /// before "Start Dynamic" (see DynamicMeasurementViewModel.StartAsync): the instrument pushes nothing until dynamic
+    /// starts, so an early open is safe, while a late open loses the first points. Returns true once 4001 is connected.
+    /// While this program controls the instrument (firmware 9.10) the socket must first bind with this program's key;
+    /// throws <see cref="InvalidOperationException"/> when the instrument refuses that.
     /// </summary>
     Task<bool> StartDataStreamAsync();
 
-    /// <summary>Closes the async data-stream socket (port 4001), fire-and-forget.</summary>
-    void StopDataStream();
-
     /// <summary>
     /// Closes the async data-stream socket (port 4001) and awaits full teardown of the listener task
-    /// and socket. Use this when the caller must not begin the next dynamic/alignment cycle until 4001
-    /// is fully released: the fire-and-forget <see cref="StopDataStream"/> races across rapid live-align
-    /// on/off toggles, leaking the listener and eventually wedging the instrument so the next "Get Parms"
-    /// (cmd 14) closes the command socket (EndOfStreamException).
+    /// and socket. Callers must not begin the next dynamic/alignment cycle until 4001 is fully released:
+    /// a fire-and-forget close raced across rapid live-align on/off toggles, leaking the listener and
+    /// eventually wedging the instrument so the next "Get Parms" (cmd 14) closed the command socket.
     /// </summary>
     Task StopDataStreamAsync();
 
@@ -334,4 +340,62 @@ public interface IFsApiService
     /// <summary>"Set Scan Pattern Number" (cmd 69): 0 = none. With a pattern selected, a single measurement runs the
     /// instrument's own map scan instead.</summary>
     Task<bool> SetScanPatternAsync(int index, CancellationToken cancellationToken = default);
+
+    // ---- Control claim (firmware 9.10, FsApiInfo.HasControlClaim). The connect handshake claims control: the instrument's
+    // web page is then locked and other programs are refused until this program disconnects. ----
+
+    /// <summary>The last "GetControl" (v2 cmd 105) answer on this connection (read at connect and by the keep-alive); null
+    /// when not connected or unavailable.</summary>
+    FsControlState? ControlState { get; }
+
+    /// <summary>This program controls the instrument.</summary>
+    bool HoldsControl { get; }
+
+    /// <summary>The connected firmware has the control claim (known once the connect handshake has read its API info).</summary>
+    bool ControlSupported { get; }
+
+    /// <summary>The connect handshake has finished (claim and cleanup included): until then commands from elsewhere would
+    /// interleave with it, and the control state isn't known yet.</summary>
+    bool ControlSettled { get; }
+
+    /// <summary>After the connection dropped while this program held control: until when (UTC) the instrument keeps the
+    /// claim, and a run, for a reconnect (its lease plus a 15 s margin for the instrument noticing the loss, counted from
+    /// the latest it may still be running the command in flight; extended once, by up to a lease plus 15 s, when a reconnect
+    /// was taken but not served); null otherwise, and after a Disconnect that handed control back. A Disconnect after the
+    /// drop keeps it.</summary>
+    DateTime? ControlResumableUntil { get; }
+
+    /// <summary>The last connect was refused by another program's claim, which expires at this time (UTC), or the instrument
+    /// closed it at once (another computer's claim waits for its program to reconnect; then the latest it can end, one lease
+    /// from now); null otherwise, also when this program's own claim is the one waiting (its address changed: the resume
+    /// attempts go on).</summary>
+    DateTime? ClaimRefusedUntil { get; }
+
+    /// <summary>Counts <see cref="DisconnectAsync"/> calls: automatic reconnects stop when it changes.</summary>
+    int UserDisconnects { get; }
+
+    /// <summary>A Real Time run is going that a resumed claim carries on: the reconnect handshake then leaves the run (and
+    /// Continuous) alone. Set by whoever runs it, from Start Dynamic's OK until Stop begins; a Disconnect clears it.</summary>
+    bool CarryRun { get; set; }
+
+    /// <summary>When (UTC) the data stream (port 4001) ended without being closed by this program; null while it runs.</summary>
+    DateTime? DataStreamEndedUtc { get; }
+
+    /// <summary>Raised when <see cref="HoldsControl"/> changes, and once each connect handshake has settled control.</summary>
+    event EventHandler? ControlStateChanged;
+
+    /// <summary>Raised when the instrument software was found to have restarted (its boot ID changed); the text says so and
+    /// gives the previous run's crash record when there is one.</summary>
+    event EventHandler<string>? InstrumentRestarted;
+
+    /// <summary>Raised when the data stream (port 4001) ended by itself while the command connection still answers (the
+    /// instrument cut the stream): it can be reopened with <see cref="StartDataStreamAsync"/>.</summary>
+    event EventHandler? DataStreamEnded;
+
+    /// <summary>"GetControl" (v2 cmd 105): who controls the instrument, and the instrument software's starts and last crash.
+    /// From the controlling program it also renews the lease.</summary>
+    Task<FsControlState?> GetControlStateAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"ReleaseControl" (v2 cmd 104): hands control back; the connection stays up.</summary>
+    Task ReleaseControlAsync();
 }

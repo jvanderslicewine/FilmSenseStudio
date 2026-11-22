@@ -58,6 +58,7 @@ public sealed partial class StatisticsPanel : UserControl
     {
         InitializeComponent();
         _dispatcher = DispatcherQueue.GetForCurrentThread();
+        _rebuildThrottle = new Controls.UiThrottle(_dispatcher, Rebuild);
 
         foreach (var s in StatNames) StatisticBox.Items.Add(s);
         StatisticBox.SelectedIndex = 0; // Last
@@ -143,8 +144,11 @@ public sealed partial class StatisticsPanel : UserControl
         AppServices.Measurement.LiveFitUpdated -= OnSeriesUpdated;
     }
 
-    // Fires on the producer/instrument thread - marshal to UI.
-    private void OnSeriesUpdated(object sender, EventArgs e) => RunOnUi(Rebuild);
+    // Fires on the producer/instrument thread, per point: rebuild a few times a second (each rebuild reads the whole series;
+    // one per point queued up past Stop on a fast run, even with this panel hidden).
+    private void OnSeriesUpdated(object sender, EventArgs e) => _rebuildThrottle.Request();
+
+    private readonly Controls.UiThrottle _rebuildThrottle;
 
     /// <summary>Rebuilds the snapshot-derived lookups, the parameter + wavelength dropdowns, and the values.</summary>
     private void Rebuild()

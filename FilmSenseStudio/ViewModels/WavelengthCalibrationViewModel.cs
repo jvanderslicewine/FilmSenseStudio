@@ -1969,6 +1969,9 @@ public sealed partial class WavelengthCalibrationViewModel : ObservableObject
         {
             AppLog.Error("Wavelength calibration: send lineshapes failed", ex);
         }
+        // New LED peaks, even after a failed send (the FS-1 applies each LED before acknowledging it): Real Time measures
+        // its grid again.
+        AppServices.Measurement.ForgetInstrumentGrid();
 
         StatusText = ok
             ? $"Sent {fits.Count} LED lineshapes to the instrument."

@@ -50,7 +50,9 @@ model.Save("fitted.mod");                              // the desktop app opens 
   (`AiFitting.Run(data).Model`) for anything but a thin film of known index; it detects the substrate (Si, glass, fused
   silica) and the structure, and returns the model fitted (Levenberg-Marquardt). `ai.OtherPossibleSubstrate` names a
   substrate the data can't rule out (ask the user in one short question, without fit numbers; to fit on it, run
-  `AiFitting.Run(data, thatSubstrate)`); `ai.MetalSubstrateSuspected` warns of a film on a metal substrate.
+  `AiFitting.Run(data, thatSubstrate)`); `ai.MetalSubstrateSuspected` warns of a film on a metal substrate;
+  `ai.UnderlayerSuspected` warns that the one film it found changes index by 0.5 or more from top to bottom
+  (`ai.IndexChangeTopToBottom`), most likely a second film under it: ask the user whether there is an under-layer.
 - Show the AI fit's final result only (substrate, structure, thickness, RMSE, the fitted model). The SDK exposes
   nothing the AI computes on the way, and programs built on it should not try to.
 
@@ -76,6 +78,19 @@ alignment while they adjust the stage (`ShowAlignment`; it goes on once aligned)
 (`ShowProgress`). Implement `ICalibrationGuide` in your UI (a dialog, the alignment display, a progress bar). Cancel with
 the token; a running calibration is stopped on the instrument. Develop without hardware with
 `ConnectSimulatedAsync(sample)`: FS Studio's software instrument measures your model with instrument-like noise.
+
+With firmware 9.10 and later, connecting takes control of the instrument: its web page is locked and other programs
+(FS Studio included) are refused until you disconnect or dispose the `Instrument`, which hands control back. A program
+that loses its connection keeps control for 30 s from when the instrument notices the loss (about 10 s later, or once
+the command in flight then finishes, e.g. a long measurement): a new `Instrument.ConnectAsync` to the same address from
+the same program within that time takes it back. Other programs on the same computer are refused with the reason ("In
+use: … It becomes free in about N s"); the instrument closes connections from other computers at once ("The instrument
+closed the connection at once …"). That includes your own program if this computer's network address changed during the
+drop (Wi-Fi to Ethernet, say): connecting after the lease has run out takes control afresh. Disconnecting or disposing the lost
+`Instrument` first (as `await using` does) keeps that control: the next connect still takes it back. `ControlState`
+says who controls it (read on connecting and every few seconds while idle, with or without control);
+`ReleaseControlAsync()` hands control back without disconnecting. To connect without taking control, set
+`Instrument.ClaimControl = false` first; `Instrument.ClientName` is the name the instrument shows for your program.
 
 ## Building a model layer by layer
 

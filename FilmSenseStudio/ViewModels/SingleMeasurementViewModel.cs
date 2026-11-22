@@ -48,7 +48,8 @@ public sealed partial class SingleMeasurementViewModel : ObservableObject
     /// and high accuracy, load it into Analysis and keep it in the history. Map mode's Single Point recipe measures here too.
     /// </summary>
     /// <param name="detail">The history entry's description, given whether the measurement was high accuracy.</param>
-    internal async Task MeasureWithAsync(double seconds, bool highAccuracy, Func<bool, string> detail)
+    /// <param name="aligned">The caller has aligned already (it clears the screen only once the measurement goes ahead).</param>
+    internal async Task MeasureWithAsync(double seconds, bool highAccuracy, Func<bool, string> detail, bool aligned = false)
     {
         // Simulation: the measurement is generated from the Analysis model at 65° (so it fits); no model = no measurement.
         string? simText = null;
@@ -66,7 +67,7 @@ public sealed partial class SingleMeasurementViewModel : ObservableObject
         }
 
         // Align first: the stage's Z auto-align, or the pop-up, which enables Measure only once the sample is aligned.
-        if (!await _shared.EnsureAlignedAsync("Measure")) return;
+        if (!aligned && !await _shared.EnsureAlignedAsync("Measure")) return;
 
         if (simText is not null)
             AppServices.Instrument.ConfigureSimulatedSingle(simText);

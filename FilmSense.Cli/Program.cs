@@ -83,6 +83,8 @@ try
                 layers = r.Model.Layers.Select(l => new { l.Number, l.Name, l.Kind, l.MaterialKind, thickness = l.IsSubstrate ? (double?)null : l.Thickness, l.FitThickness }),
                 parameters = r.Model.Parameters.Where(p => p.Fit),
                 r.MetalSubstrateSuspected,
+                r.UnderlayerSuspected,
+                indexChangeTopToBottom = Math.Round(r.IndexChangeTopToBottom, 3),
                 r.OtherPossibleSubstrate,
             });
             return 0;

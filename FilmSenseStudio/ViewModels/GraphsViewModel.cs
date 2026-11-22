@@ -487,12 +487,23 @@ public sealed partial class GraphsViewModel : ObservableObject
     private static readonly HashSet<string> LiveScalarAllow =
         new(StringComparer.OrdinalIgnoreCase) { "AlignX", "AlignY", "AveInt", "AvgInt", "Intensity", "Temp" };
 
+    /// <summary>The live stream's values of their own: hardware scalars, and the fit parameters an instrument model sends
+    /// (not the LED channels, the point number "n" or "Time").</summary>
     private static List<string> LiveScalarNames()
     {
         var result = new List<string>();
         foreach (var nm in AppServices.Measurement.Dynamic.GetNames())
-            if (LiveScalarAllow.Contains(nm)) result.Add(nm);
+            if (LiveScalarAllow.Contains(nm) || (!IsLiveLedChannel(nm) && nm is not ("n" or "Time"))) result.Add(nm);
         return result;
+    }
+
+    /// <summary>A live stream name that is one LED's channel ("Blue Psi", "IR850 Delta", "UV P"), as opposed to a fit
+    /// parameter or hardware value the instrument streams on its own (with an instrument model it sends no channels).</summary>
+    public static bool IsLiveLedChannel(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        int sp = Math.Max(name.LastIndexOf(' '), name.LastIndexOf('_'));
+        return sp > 0 && sp < name.Length - 1 && IsChannelToken(name.Substring(sp + 1));
     }
 
     private static bool IsChannelToken(string token)
@@ -524,7 +535,8 @@ public sealed partial class GraphsViewModel : ObservableObject
         if (string.IsNullOrEmpty(param)) return true;
         if (DynamicModelResultNames != null && DynamicModelResultNames.Contains(param)) return true;
         if (AppServices.Measurement.IsCapturing)
-            return LiveScalarAllow.Contains(param);
+            return LiveScalarAllow.Contains(param)
+                || (!IsLiveLedChannel(param) && AppServices.Measurement.Dynamic.GetNames().Contains(param));
         var dyn = _session.CurrentDynamic;
         return dyn?.DynamicScalars != null && dyn.DynamicScalars.ContainsKey(param);
     }
@@ -589,7 +601,9 @@ public sealed partial class GraphsViewModel : ObservableObject
         // 2) Scalar / hardware param (no wavelength).
         if (live)
         {
-            if (LiveScalarAllow.Contains(param) && AppServices.Measurement.Dynamic.GetNames().Contains(param))
+            // A streamed value of its own: a hardware scalar, or a fit parameter the instrument's model sends.
+            var streamed = AppServices.Measurement.Dynamic.GetNames();
+            if (streamed.Contains(param) && (LiveScalarAllow.Contains(param) || !IsLiveLedChannel(param)))
                 return BuildDynamicSeries(param);
         }
         else

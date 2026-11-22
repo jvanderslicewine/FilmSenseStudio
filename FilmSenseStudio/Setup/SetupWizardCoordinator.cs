@@ -75,6 +75,7 @@ public sealed class SetupWizardCoordinator
         await _measurement.StopAlignmentIfActiveAsync();
         if (!await _api.StartAutoCalibrationAsync(thick, angle, ct))
             return false;
+        AppServices.Measurement.ForgetInstrumentGrid();   // a new calibration angle: Real Time measures its grid again
 
         for (int i = 0; i < 120; i++)
         {

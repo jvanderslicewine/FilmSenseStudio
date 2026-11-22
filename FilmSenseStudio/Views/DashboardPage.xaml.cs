@@ -41,6 +41,7 @@ public sealed partial class DashboardPage : Page
     private PreviewMode _previewMode = PreviewMode.Hardware;   // current effective mode
     private Data.MapData? _lastMap;                            // new data (another map, a dynamic series) covers Hardware Status
     private bool _hadDynamicData;
+    private bool _wasCapturing;                                // the tile's pick resets once per run (its rising edge)
 
     public DashboardPage()
     {
@@ -167,12 +168,14 @@ public sealed partial class DashboardPage : Page
     private void OnCaptureTick(DispatcherQueueTimer sender, object args) => ApplyCaptureState();
 
     /// <summary>Re-resolves which of Map / Statistics / Dynamic / Hardware Status the preview tile shows. Called on
-    /// the capture timer + on each measured point. A fresh scan clears any manual override so live Statistics come
-    /// up; a new map (a map run starting, a map file) or dynamic series covers a picked Hardware Status.</summary>
+    /// the capture timer + on each measured point. A fresh scan clears any manual override so the live plot vs time
+    /// comes up (a pick made during the run sticks); a new map (a map run starting, a map file) or dynamic series
+    /// covers a picked Hardware Status.</summary>
     private void ApplyCaptureState()
     {
         bool capturing = AppServices.Measurement.IsCapturing;
-        if (capturing) _userPreviewMode = null; // a fresh scan always shows live statistics
+        if (capturing && !_wasCapturing) _userPreviewMode = null;   // a fresh run starts on its live view
+        _wasCapturing = capturing;
 
         var map = AppServices.Analysis.CurrentMap;
         bool dynamicData = AppServices.Analysis.DynamicPointCount > 1;
@@ -186,14 +189,13 @@ public sealed partial class DashboardPage : Page
     }
 
     /// <summary>Honors an explicit user pick while its data still exists; otherwise auto-picks by context:
-    /// live scan → Statistics, loaded/simulated dynamic → Dynamic, post-scan stats → Statistics, map → Map,
-    /// else Hardware Status.</summary>
+    /// live scan → Dynamic (the plot vs time; the spectrum stays on the main graph), loaded/simulated dynamic →
+    /// Dynamic, map → Map, else Hardware Status. Statistics is a pick from the tile menu.</summary>
     private PreviewMode ResolvePreviewMode(bool capturing)
     {
         if (_userPreviewMode is { } picked && ModeAvailable(picked, capturing)) return picked;
-        if (capturing) return PreviewMode.Stats;
+        if (capturing || AppServices.Measurement.IsLoadingRun) return PreviewMode.Dynamic;   // the run, until Stop has loaded it
         if (AppServices.Analysis.DynamicPointCount > 1) return PreviewMode.Dynamic;   // loaded / simulated series
-        if (AppServices.Measurement.Dynamic.Count > 0) return PreviewMode.Stats;      // post-scan stats to read/copy
         if (AppServices.Analysis.CurrentMap != null) return PreviewMode.Map;
         return PreviewMode.Hardware;
     }
@@ -201,7 +203,8 @@ public sealed partial class DashboardPage : Page
     private static bool ModeAvailable(PreviewMode m, bool capturing) => m switch
     {
         PreviewMode.Stats => capturing || AppServices.Measurement.Dynamic.Count > 0,
-        PreviewMode.Dynamic => AppServices.Analysis.DynamicPointCount > 1 || AppServices.Measurement.Dynamic.Count > 0,
+        PreviewMode.Dynamic => capturing || AppServices.Measurement.IsLoadingRun
+            || AppServices.Analysis.DynamicPointCount > 1 || AppServices.Measurement.Dynamic.Count > 0,
         PreviewMode.Map => AppServices.Analysis.CurrentMap != null,
         _ => true,
     };

@@ -42,14 +42,22 @@ public sealed partial class CameraStagePanel : UserControl
         if (e.PropertyName is nameof(MapMeasurementViewModel.HasCameraPreview) or nameof(MapMeasurementViewModel.Status)
             or nameof(MapMeasurementViewModel.ProgressText))
             UpdateTexts();
+        // Only the label: re-attaching the stream at every step would flash the image.
+        else if (e.PropertyName == nameof(MapMeasurementViewModel.RunStep) && _vm is { CameraInGraphs: true, PointImage: null })
+            View.Label = _vm.RunStep;
     }
 
     private void OnCameraChanged(object? sender, EventArgs e)
     {
         UpdateTexts();
         if (_vm?.CameraInGraphs != true) return;
-        if (_vm.IsRunning) View.ShowStill(_vm.RunImage, _vm.RunImageLabel);   // each point's picture
-        else View.AttachPlayer();
+        if (_vm.PointImage is { } still) View.ShowStill(still, _vm.PointImageLabel);   // the selected map point's
+        else
+        {
+            View.AttachPlayer();
+            View.Label = _vm.RunStep;   // a map run's step; empty otherwise
+        }
+        LiveButton.Visibility = !_vm.IsRunning && _vm.ShowingPointImage ? Visibility.Visible : Visibility.Collapsed;
         View.Beam = CameraView.BeamOf(_vm.Calibration);
     }
 
@@ -63,9 +71,11 @@ public sealed partial class CameraStagePanel : UserControl
         ToolTipService.SetToolTip(StatusLine, text);
         StatusLine.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
             _vm?.Status is { Length: > 0 } ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush"];
-        NoCameraText.Visibility = _vm?.HasCameraPreview == true ? Visibility.Collapsed : Visibility.Visible;
+        NoCameraText.Visibility = _vm?.HasCameraPreview == true || _vm?.ShowingPointImage == true ? Visibility.Collapsed : Visibility.Visible;
         View.Visibility = _vm?.HasCameraPreview == true ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private void Live_Click(object sender, RoutedEventArgs e) => _vm?.ShowLiveCameraCommand.Execute(null);
 
     private async void View_ImageClicked(object? sender, (double U, double V) p)
     {

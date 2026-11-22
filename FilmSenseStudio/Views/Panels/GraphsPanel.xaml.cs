@@ -67,8 +67,10 @@ public sealed partial class GraphsPanel : UserControl
         _session.SystemBatchChanged += (_, _) => RunOnUi(OnSystemBatchChanged);
         UnitSettings.Current.Changed += (_, _) => RunOnUi(RefreshPlots);
 
-        AppServices.Measurement.Dynamic.Updated += (_, _) => RunOnUi(OnDynamicUpdated);
-        AppServices.Measurement.LiveFitUpdated += (_, _) => RunOnUi(OnDynamicUpdated);
+        // A live stream redraws a few times a second, not per point (a fast run queued redraws past Stop).
+        var streamRedraw = new Controls.UiThrottle(_dispatcher, OnDynamicUpdated);
+        AppServices.Measurement.Dynamic.Updated += (_, _) => streamRedraw.Request();
+        AppServices.Measurement.LiveFitUpdated += (_, _) => streamRedraw.Request();
 
         // Per-point dynamic fit results (an explicit forward/backward fit, or the live auto-fit) feed
         // the results params in the data menu; a time-point selection does not refit.
@@ -917,7 +919,8 @@ public sealed partial class GraphsPanel : UserControl
     /// </summary>
     private void SyncDynamicTab()
     {
-        bool show = LiveDynamic || _session.DynamicPointCount > 1
+        // While Stop fetches the run that just ended, the tab stays (the loaded series fills it).
+        bool show = LiveDynamic || AppServices.Measurement.IsLoadingRun || _session.DynamicPointCount > 1
                     || _session.CurrentSystemModel?.Data.Records.Count > 1;
         TabDynamic.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show && PlotSelector.SelectedItem == TabDynamic)
@@ -1281,19 +1284,30 @@ public sealed partial class GraphsPanel : UserControl
         // A single selected point (slider, preview, deletion) ends any Ctrl+click set; the next Ctrl+click starts
         // a new one from the selected point.
         if (!_session.IsMultiSample) _dynamicSelection.Clear();
+        // Whether the tab still applies once this change settles: deferred, because a series being loaded raises this
+        // with no series in the middle of its load (a Real Time stop that loads nothing then hides the tab).
+        _dispatcher.TryEnqueue(SyncDynamicTab);
         if (DynamicPlot.Visibility != Visibility.Visible) return;
-        _syncingDynamic = true;
-        try
+        if (_session.CurrentDynamic != null && !_session.IsSystemMode)
         {
-            int count = _session.DynamicPointCount;
-            if (count > 1)
-            {
-                DynamicPointSlider.Maximum = count - 1;
-                DynamicPointSlider.Value = Math.Clamp(_session.SelectedDynamicIndex, 0, count - 1);
-                UpdateDynamicPointLabel();
-            }
+            // The menus and the slider: a Real Time start or stop changes which list applies (live or loaded).
+            RebuildDynamicControls();
         }
-        finally { _syncingDynamic = false; }
+        else
+        {
+            _syncingDynamic = true;
+            try
+            {
+                int count = _session.DynamicPointCount;
+                if (count > 1)
+                {
+                    DynamicPointSlider.Maximum = count - 1;
+                    DynamicPointSlider.Value = Math.Clamp(_session.SelectedDynamicIndex, 0, count - 1);
+                    UpdateDynamicPointLabel();
+                }
+            }
+            finally { _syncingDynamic = false; }
+        }
         RefreshDynamicPlot();
     }
 

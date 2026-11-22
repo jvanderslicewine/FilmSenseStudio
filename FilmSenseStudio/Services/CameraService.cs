@@ -184,26 +184,39 @@ public sealed class CameraService
 
     /// <summary>
     /// A frame as luminance for following a feature, taken after <paramref name="fresh"/> new frames have arrived
-    /// (so it shows the stage where it now is); null when no camera is open or no frame comes.
+    /// (so it shows the stage where it now is); null when no camera is open or no frame comes. With
+    /// <paramref name="average"/> &gt; 1, that many consecutive frames are averaged: faint detail on a specular
+    /// sample stands out of the sensor noise.
     /// </summary>
-    public async Task<GrayFrame?> GrabGrayAsync(int fresh = 3, CancellationToken ct = default)
+    public async Task<GrayFrame?> GrabGrayAsync(int fresh = 3, CancellationToken ct = default, int average = 1)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            using var bmp = await LatestFrameAsync(fresh, ct);
-            if (bmp is null || Bytes(bmp) is not (var bgra, var stride)) return null;
-            int w = bmp.PixelWidth, h = bmp.PixelHeight;
-            var gray = new byte[w * h];
-            for (int y = 0; y < h; y++)
+            int[]? sum = null;
+            int w = 0, h = 0, n = 0;
+            for (int k = 0; k < Math.Max(1, average); k++)
             {
-                int row = y * stride;
-                for (int x = 0; x < w; x++)
+                using var bmp = await LatestFrameAsync(k == 0 ? fresh : 1, ct);
+                if (bmp is null || Bytes(bmp) is not (var bgra, var stride)) break;
+                if (sum is not null && (bmp.PixelWidth != w || bmp.PixelHeight != h)) break;   // the camera changed mode
+                w = bmp.PixelWidth;
+                h = bmp.PixelHeight;
+                sum ??= new int[w * h];
+                for (int y = 0; y < h; y++)
                 {
-                    int i = row + 4 * x;
-                    gray[y * w + x] = (byte)((29 * bgra[i] + 150 * bgra[i + 1] + 77 * bgra[i + 2]) >> 8);
+                    int row = y * stride;
+                    for (int x = 0; x < w; x++)
+                    {
+                        int i = row + 4 * x;
+                        sum[y * w + x] += (29 * bgra[i] + 150 * bgra[i + 1] + 77 * bgra[i + 2]) >> 8;
+                    }
                 }
+                n++;
             }
+            if (sum is null) return null;
+            var gray = new byte[w * h];
+            for (int i = 0; i < gray.Length; i++) gray[i] = (byte)((sum[i] + n / 2) / n);
             return new GrayFrame(gray, w, h);
         }
         catch (OperationCanceledException)
@@ -274,6 +287,29 @@ public sealed class CameraService
     }
 
     /// <summary>A Bgra8 bitmap's bytes and row stride; null when the rows are shorter than the width.</summary>
+    /// <summary>A saved picture (a map point's JPEG) as a still for the camera views; null when it can't be read.</summary>
+    public static async Task<CameraStill?> LoadStillAsync(string path)
+    {
+        try
+        {
+            var bytes = await File.ReadAllBytesAsync(path);   // whole: a run may move the folder afterwards
+            using var stream = new MemoryStream(bytes).AsRandomAccessStream();
+            var decoder = await BitmapDecoder.CreateAsync(stream);
+            using var bmp = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore);
+            if (Bytes(bmp) is not (var bgra, var stride)) return null;
+            int w = bmp.PixelWidth, h = bmp.PixelHeight;
+            var pixels = new byte[w * h * 4];
+            for (int y = 0; y < h; y++) Array.Copy(bgra, y * stride, pixels, y * w * 4, w * 4);
+            for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+            return new CameraStill(pixels, w, h);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"Camera picture '{path}' could not be read", ex);
+            return null;
+        }
+    }
+
     private static (byte[] Bgra, int Stride)? Bytes(SoftwareBitmap bmp)
     {
         int w = bmp.PixelWidth, h = bmp.PixelHeight;

@@ -103,6 +103,70 @@
                 </StackPanel>
             </Border>
 
+            <!--  Control (firmware 9.10): who controls the instrument (its web page is locked meanwhile), and the
+                  instrument software's starts and last crash  -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Style="{StaticResource CardTitleStyle}" Text="Control" />
+                    <Grid ColumnSpacing="16" RowSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="140" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Style="{StaticResource LabelStyle}" Text="Holder" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding ControlHolderText}" />
+                        <TextBlock
+                            Grid.Row="1"
+                            Style="{StaticResource LabelStyle}"
+                            Text="Lease"
+                            ToolTipService.ToolTip="How long the instrument keeps control for a program that lost its connection" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding ControlLeaseText}" />
+                        <TextBlock
+                            Grid.Row="2"
+                            Style="{StaticResource LabelStyle}"
+                            Text="Epoch"
+                            ToolTipService.ToolTip="Counts fresh claims since the instrument software started" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding ControlEpochText}" />
+                        <TextBlock
+                            Grid.Row="3"
+                            Style="{StaticResource LabelStyle}"
+                            Text="Boot ID"
+                            ToolTipService.ToolTip="Random for each start of the instrument software" />
+                        <TextBlock
+                            Grid.Row="3"
+                            Grid.Column="1"
+                            FontFamily="{StaticResource FsMonoFontFamily}"
+                            Style="{StaticResource ValueStyle}"
+                            Text="{Binding ControlBootIdText}" />
+                        <TextBlock Grid.Row="4" Style="{StaticResource LabelStyle}" Text="Uptime" />
+                        <TextBlock Grid.Row="4" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding ControlUptimeText}" />
+                        <TextBlock
+                            Grid.Row="5"
+                            Style="{StaticResource LabelStyle}"
+                            Text="Starts since power-up"
+                            TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="5" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding ControlStartsText}" />
+                        <TextBlock Grid.Row="6" Style="{StaticResource LabelStyle}" Text="Last crash" />
+                        <TextBlock
+                            Grid.Row="6"
+                            Grid.Column="1"
+                            FontFamily="{StaticResource FsMonoFontFamily}"
+                            IsTextSelectionEnabled="True"
+                            Style="{StaticResource ValueStyle}"
+                            Text="{Binding ControlLastCrashText}" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
             <!--  System Calibration: the details the calibration dialog no longer shows the user
                   (it reports only Succeeded / Failed): last run this session + current values (cmd 64).  -->
             <Border Style="{StaticResource CardStyle}">

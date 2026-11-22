@@ -14,22 +14,24 @@
     mc:Ignorable="d">
 
     <ContentDialog.Resources>
-        <x:Double x:Key="ContentDialogMaxWidth">1000</x:Double>
-        <x:Double x:Key="ContentDialogMaxHeight">900</x:Double>
+        <x:Double x:Key="ContentDialogMaxWidth">1200</x:Double>
+        <x:Double x:Key="ContentDialogMaxHeight">1000</x:Double>
     </ContentDialog.Resources>
 
-    <Grid Width="880" Height="560" ColumnSpacing="20">
+    <!--  The settings in one column beside the preview, in a window tall enough that they show without scrolling
+          (user, 2026-11-19); the scroll viewer only matters on a small screen.  -->
+    <Grid Width="1000" Height="800" ColumnSpacing="20">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="350" />
+            <ColumnDefinition Width="360" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
         <!--  ===== Settings ===========================================================  -->
         <ScrollViewer Padding="0,0,14,0" VerticalScrollBarVisibility="Auto">
-            <StackPanel Spacing="10">
+            <StackPanel Spacing="8">
                 <TextBox x:Name="NameBox" Header="Name" TextChanged="NameBox_TextChanged" />
 
-                <TextBlock x:Name="ScanHeader" FontWeight="SemiBold" Text="Scan" />
+                <TextBlock x:Name="ScanHeader" Margin="0,4,0,0" FontWeight="SemiBold" Text="Scan" />
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -53,34 +55,56 @@
                         ValueChanged="Number_ValueChanged" />
                 </Grid>
 
+                <!--  Edge exclusion, beside the wafer flat (a circle: a small checkbox by its name turns it on) or the
+                      height (a rectangle).  -->
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <NumberBox
-                        x:Name="SizeYBox"
-                        Header="Height (mm)"
-                        Minimum="0"
-                        SmallChange="1"
-                        SpinButtonPlacementMode="Compact"
-                        ValueChanged="Number_ValueChanged" />
-                    <NumberBox
-                        x:Name="HoleBox"
-                        Header="Center hole (mm)"
-                        Minimum="0"
-                        SmallChange="1"
-                        SpinButtonPlacementMode="Compact"
-                        ToolTipService.ToolTip="Diameter of the center region left out of the polar grid (0 = a point at the center). The rings start this far out plus the edge exclusion."
-                        ValueChanged="Number_ValueChanged" />
-                    <NumberBox
                         x:Name="ExclBox"
-                        Grid.Column="1"
+                        VerticalAlignment="Bottom"
                         Header="Edge exclusion (mm)"
                         Minimum="0"
                         SmallChange="0.5"
                         SpinButtonPlacementMode="Compact"
                         ValueChanged="Number_ValueChanged" />
+                    <NumberBox
+                        x:Name="SizeYBox"
+                        Grid.Column="1"
+                        VerticalAlignment="Bottom"
+                        Header="Height (mm)"
+                        Minimum="0"
+                        SmallChange="1"
+                        SpinButtonPlacementMode="Compact"
+                        ValueChanged="Number_ValueChanged" />
+                    <!--  The checkbox sits outside the box: the box is disabled while the flat is off.  -->
+                    <StackPanel
+                        x:Name="FlatRow"
+                        Grid.Column="1"
+                        VerticalAlignment="Bottom"
+                        Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <Viewbox Height="15" VerticalAlignment="Center">
+                                <CheckBox
+                                    x:Name="FlatCheck"
+                                    MinWidth="0"
+                                    MinHeight="0"
+                                    Padding="0"
+                                    Click="Check_Click"
+                                    ToolTipService.ToolTip="Wafer flat: the wafer has a flat at the bottom (−Y). Points closer to it than the flat width (inside the edge exclusion) are left out." />
+                            </Viewbox>
+                            <TextBlock VerticalAlignment="Center" Text="Wafer flat (mm)" />
+                        </StackPanel>
+                        <NumberBox
+                            x:Name="FlatWidthBox"
+                            Minimum="0"
+                            SmallChange="0.5"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="The flat's width; check the box by its name to use it"
+                            ValueChanged="Number_ValueChanged" />
+                    </StackPanel>
                 </Grid>
 
                 <ComboBox
@@ -89,28 +113,41 @@
                     Header="Pattern"
                     SelectionChanged="Combo_SelectionChanged" />
 
-                <!--  Square grid: by spacing (the instrument's way) or by the number of points across.  -->
+                <!--  Polar grid on a circle: the center left out.  -->
+                <Grid x:Name="HoleRow" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <NumberBox
+                        x:Name="HoleBox"
+                        Header="Center hole (mm)"
+                        Minimum="0"
+                        SmallChange="1"
+                        SpinButtonPlacementMode="Compact"
+                        ToolTipService.ToolTip="Diameter of the center region left out of the polar grid (0 = a point at the center). The rings start this far out plus the edge exclusion."
+                        ValueChanged="Number_ValueChanged" />
+                </Grid>
+
+                <!--  Square, rectangular and polar grids: by spacing (the instrument's way) or by the number of points.  -->
                 <Grid x:Name="GridByRow" ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <ComboBox
-                        x:Name="GridByCombo"
-                        HorizontalAlignment="Stretch"
-                        Header="Set the grid by"
-                        SelectionChanged="Combo_SelectionChanged">
-                        <ComboBoxItem Content="Point spacing" />
-                        <ComboBoxItem Content="Points across" />
-                    </ComboBox>
+                    <CheckBox
+                        x:Name="ByCountCheck"
+                        VerticalAlignment="Bottom"
+                        Click="ByCountCheck_Click"
+                        Content="Set by number of points"
+                        ToolTipService.ToolTip="Type about how many points: the grid takes the spacing that comes closest, the same in X and Y (a polar grid's points sit about one ring spacing apart)." />
                     <NumberBox
-                        x:Name="AcrossBox"
+                        x:Name="TotalBox"
                         Grid.Column="1"
-                        Header="Points across"
+                        Header="Number of points"
                         Minimum="1"
                         SmallChange="1"
                         SpinButtonPlacementMode="Compact"
-                        ToolTipService.ToolTip="Points in the widest row, inside the edge exclusion. An even number leaves the center between points."
                         ValueChanged="Number_ValueChanged" />
                 </Grid>
 
@@ -131,27 +168,6 @@
                         Grid.Column="1"
                         Header="Y spacing (mm)"
                         SmallChange="1"
-                        SpinButtonPlacementMode="Compact"
-                        ValueChanged="Number_ValueChanged" />
-                </Grid>
-
-                <Grid x:Name="FlatRow" ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <CheckBox
-                        x:Name="FlatCheck"
-                        VerticalAlignment="Bottom"
-                        Click="Check_Click"
-                        Content="Wafer flat"
-                        ToolTipService.ToolTip="The wafer has a flat at the bottom (−Y). Points closer to it than the flat width (inside the edge exclusion) are left out." />
-                    <NumberBox
-                        x:Name="FlatWidthBox"
-                        Grid.Column="1"
-                        Header="Flat width (mm)"
-                        Minimum="0"
-                        SmallChange="0.5"
                         SpinButtonPlacementMode="Compact"
                         ValueChanged="Number_ValueChanged" />
                 </Grid>
@@ -191,97 +207,59 @@
                     </Grid>
                 </StackPanel>
 
-                <Expander
-                    HorizontalAlignment="Stretch"
-                    HorizontalContentAlignment="Stretch"
-                    IsExpanded="False">
-                    <Expander.Header>
-                        <StackPanel Padding="0,6">
-                            <TextBlock Text="Pattern position" />
-                            <TextBlock
-                                x:Name="PositionSummary"
-                                FontSize="12"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </StackPanel>
-                    </Expander.Header>
-                    <StackPanel Spacing="8">
-                        <ComboBox
-                            x:Name="OffsetCombo"
-                            HorizontalAlignment="Stretch"
-                            Header="Pattern origin"
-                            SelectionChanged="Combo_SelectionChanged">
-                            <ComboBoxItem Content="Sample center (stage 0, 0)" />
-                            <ComboBoxItem Content="Center at the current stage position" />
-                            <ComboBoxItem Content="First point at the current stage position" />
-                            <ComboBoxItem Content="Custom" />
-                        </ComboBox>
-                        <Grid x:Name="CustomOffsetRow" ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <NumberBox
-                                x:Name="OffsetXBox"
-                                Header="Origin X (mm)"
-                                SmallChange="1"
-                                SpinButtonPlacementMode="Compact"
-                                ValueChanged="Number_ValueChanged" />
-                            <NumberBox
-                                x:Name="OffsetYBox"
-                                Grid.Column="1"
-                                Header="Origin Y (mm)"
-                                SmallChange="1"
-                                SpinButtonPlacementMode="Compact"
-                                ValueChanged="Number_ValueChanged" />
-                        </Grid>
-                    </StackPanel>
-                </Expander>
-
-                <!--  Model and measurement  -->
-                <StackPanel x:Name="RecipeOnlyPanel" Spacing="10">
-                    <TextBlock Margin="0,4,0,0" FontWeight="SemiBold" Text="Model" />
-                    <Grid ColumnSpacing="6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                <!--  Model, measurement  -->
+                <StackPanel x:Name="RecipeOnlyPanel" Spacing="8">
+                    <!--  "Model  Current  (gear)": the recipe's model (Current = the one in Analysis); the gear chooses.  -->
+                    <StackPanel
+                        Margin="0,6,0,0"
+                        Orientation="Horizontal"
+                        Spacing="10">
+                        <TextBlock VerticalAlignment="Center" FontWeight="SemiBold" Text="Model" />
                         <TextBlock
                             x:Name="ModelText"
+                            MaxWidth="230"
                             VerticalAlignment="Center"
                             TextTrimming="CharacterEllipsis" />
                         <Button
-                            Grid.Column="1"
-                            Content="Choose…"
-                            ToolTipService.ToolTip="The model each point is fit with. The recipe keeps it; it loads into Analysis when the measurement starts.">
+                            Padding="5"
+                            VerticalAlignment="Center"
+                            ToolTipService.ToolTip="Choose the model each point is fit with. The recipe keeps it; it loads into Analysis when the measurement starts.">
+                            <FontIcon FontSize="13" Glyph="&#xE713;" />
                             <Button.Flyout>
                                 <MenuFlyout Opening="ModelMenu_Opening">
                                     <MenuFlyoutItem Click="ModelAnalysis_Click" Text="Use the model in Analysis" />
                                     <MenuFlyoutItem Click="ModelFile_Click" Text="Open model file…" />
                                     <MenuFlyoutSubItem x:Name="ModelPrebuilt" Text="Prebuilt model" />
                                     <MenuFlyoutSeparator />
-                                    <MenuFlyoutItem Click="ModelNone_Click" Text="None (fit with the model in Analysis)" />
+                                    <MenuFlyoutItem Click="ModelNone_Click" Text="Current (fit with the model in Analysis)" />
                                 </MenuFlyout>
                             </Button.Flyout>
                         </Button>
-                    </Grid>
+                    </StackPanel>
 
-                    <TextBlock Margin="0,4,0,0" FontWeight="SemiBold" Text="Measurement" />
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="110" />
+                            <ColumnDefinition Width="96" />
                         </Grid.ColumnDefinitions>
+                        <TextBlock
+                            Margin="0,0,0,6"
+                            VerticalAlignment="Bottom"
+                            FontWeight="SemiBold"
+                            Text="Measurement:" />
                         <ComboBox
                             x:Name="TypeCombo"
+                            Grid.Column="1"
                             HorizontalAlignment="Stretch"
-                            Header="Type"
+                            VerticalAlignment="Bottom"
                             SelectionChanged="Combo_SelectionChanged">
                             <ComboBoxItem Content="Ellipsometry" />
                             <ComboBoxItem Content="Transmission intensity" />
                         </ComboBox>
                         <NumberBox
                             x:Name="AcqBox"
-                            Grid.Column="1"
+                            Grid.Column="2"
                             Header="Time (s)"
                             Minimum="0.0003"
                             SmallChange="0.5"
@@ -296,42 +274,57 @@
                         ToolTipService.ToolTip="Each measurement averages the two polarizer zones (the FS-1's Zone Average). Needs a polarizer motor; the instrument's own setting comes back after the map." />
                 </StackPanel>
 
-                <Expander
+                <ComboBox
+                    x:Name="ZAlignCombo"
                     HorizontalAlignment="Stretch"
-                    HorizontalContentAlignment="Stretch"
-                    IsExpanded="False">
-                    <Expander.Header>
-                        <StackPanel Padding="0,6">
-                            <TextBlock Text="At each point" />
-                            <TextBlock
-                                x:Name="RunSummary"
-                                FontSize="12"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                TextWrapping="Wrap" />
-                        </StackPanel>
-                    </Expander.Header>
-                    <StackPanel Spacing="8">
-                        <ComboBox
-                            x:Name="ZAlignCombo"
-                            HorizontalAlignment="Stretch"
-                            Header="Z auto-align"
-                            SelectionChanged="Combo_SelectionChanged"
-                            ToolTipService.ToolTip="The stage sets its height from the alignment signal. Every point follows bow and tilt; once at the center is faster on flat samples.">
-                            <ComboBoxItem Content="At every point" />
-                            <ComboBoxItem Content="Once, at the center" />
-                            <ComboBoxItem Content="Off" />
-                        </ComboBox>
-                        <CheckBox
-                            x:Name="ImagesCheck"
-                            Click="Check_Click"
-                            Content="Save a camera image at every point"
-                            ToolTipService.ToolTip="Needs a camera set up in Camera Calibration. The images are kept with the map in the measurement history." />
-                        <CheckBox
-                            x:Name="ReturnCheck"
-                            Click="Check_Click"
-                            Content="Return to the load position at the end" />
-                    </StackPanel>
-                </Expander>
+                    Header="Z-Alignment"
+                    SelectionChanged="Combo_SelectionChanged"
+                    ToolTipService.ToolTip="The stage sets its height from the alignment signal. Every point follows bow and tilt; once at the center is faster on flat samples.">
+                    <ComboBoxItem Content="At every point" />
+                    <ComboBoxItem Content="Once, at the center" />
+                    <ComboBoxItem Content="Off" />
+                </ComboBox>
+                <CheckBox
+                    x:Name="ReturnCheck"
+                    Click="Check_Click"
+                    Content="Return to the load position at the end" />
+
+                <!--  Second from the bottom, above the offset (user)  -->
+                <CheckBox
+                    x:Name="ImagesCheck"
+                    Click="Check_Click"
+                    Content="Save a camera image at every point"
+                    ToolTipService.ToolTip="Shown in the camera window when that point is selected on the map. Needs a camera set up in Camera Calibration; the images are kept with the map in the measurement history." />
+                <ComboBox
+                    x:Name="OffsetCombo"
+                    HorizontalAlignment="Stretch"
+                    Header="Offset"
+                    SelectionChanged="Combo_SelectionChanged"
+                    ToolTipService.ToolTip="Where the pattern's origin is placed on the stage">
+                    <ComboBoxItem Content="Sample center (stage 0, 0)" />
+                    <ComboBoxItem Content="Center at the current stage position" />
+                    <ComboBoxItem Content="First point at the current stage position" />
+                    <ComboBoxItem Content="Custom" />
+                </ComboBox>
+                <Grid x:Name="CustomOffsetRow" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <NumberBox
+                        x:Name="OffsetXBox"
+                        Header="Origin X (mm)"
+                        SmallChange="1"
+                        SpinButtonPlacementMode="Compact"
+                        ValueChanged="Number_ValueChanged" />
+                    <NumberBox
+                        x:Name="OffsetYBox"
+                        Grid.Column="1"
+                        Header="Origin Y (mm)"
+                        SmallChange="1"
+                        SpinButtonPlacementMode="Compact"
+                        ValueChanged="Number_ValueChanged" />
+                </Grid>
             </StackPanel>
         </ScrollViewer>
 

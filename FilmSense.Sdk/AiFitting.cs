@@ -26,6 +26,16 @@ public sealed record AiFitResult(string Substrate, string Structure, string Thic
     /// the AI's substrates can't represent — model the substrate yourself (<see cref="FilmModel.SetSubstrate"/>) and fit.
     /// Only checked with automatic substrate detection.</summary>
     public bool MetalSubstrateSuspected { get; init; }
+
+    /// <summary>A warning about this result: the AI picked one film whose index changes by 0.5 or more from its top to
+    /// its bottom (<see cref="IndexChangeTopToBottom"/>), which most likely means a second film under it. Ask the user
+    /// whether there is an under-layer; if there is, add it under the film with its optical constants fixed, remove the
+    /// film's gradient, and fit.</summary>
+    public bool UnderlayerSuspected { get; init; }
+
+    /// <summary>The top film's index change from its top to its bottom, |n(top) − n(bottom)| at 633 nm, when the AI picked
+    /// one graded film; 0 otherwise.</summary>
+    public double IndexChangeTopToBottom { get; init; }
 }
 
 /// <summary>The AI fit: finds the layer structure for a measurement and returns it fitted (Levenberg-Marquardt).</summary>
@@ -108,6 +118,8 @@ public static class AiFitting
             if (other != null) Say($"The substrate could also be {other.Substrate}: confirm it (to fit on {other.Substrate}, run again with \"{other.Substrate}\").");
         }
 
+        if (result.UnderlayerSuspected)
+            Say($"Warning: the film's index changes by {result.IndexChangeTopToBottom:0.00} from top to bottom; there is most likely an under-layer.");
         Say($"Done: {result.Structure}, {result.Thickness} on {result.Substrate}, RMSE {result.Rmse:0.000}, {sw.Elapsed.TotalSeconds:0.0} s.");
         return result;
     }
@@ -124,12 +136,18 @@ public static class AiFitting
         var model = fit.Model;
         foreach (var layer in model.Layers)
             layer.Name = (layer.Name ?? "").Replace(", AI v2)", ")").Replace(" (AI v2)", "").Replace(", flipped)", ")");
+        // the finished film's grading (a stack has its under-layer already)
+        double dn = r.Paths[0].Base?.IsStack == true ? 0 : Fs8V2InferenceService.GradingDeltaN(model);
         return new AiFitResult(
             r.Substrate ?? "",
             Structure(r.Paths[0], model),
             Fs8V2InferenceService.ThicknessText(model),
             fit.Rmse,
-            new FilmModel(model));
+            new FilmModel(model))
+        {
+            IndexChangeTopToBottom = dn,
+            UnderlayerSuspected = dn >= Fs8V2InferenceService.SecondLayerDeltaN,
+        };
     }
 
     // The structure in words, matching the returned model: a stack whose under-layer is a library material (the engine

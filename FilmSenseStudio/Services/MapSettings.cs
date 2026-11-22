@@ -11,6 +11,7 @@ public sealed class MapSettings
     private const string KeyRecipe = "Map.RecipeId";
     private const string KeySecondsPerPoint = "Map.SecondsPerPoint";
     private const string KeyPolar = "Map.PolarCoordinates";
+    private const string KeyLastHadStage = "Map.LastHadStage";
 
     private MapSettings() { }
 
@@ -28,6 +29,14 @@ public sealed class MapSettings
     {
         get => Get(KeySecondsPerPoint) is double d && d > 0 ? d : null;
         set { if (value is double d && d > 0) Set(KeySecondsPerPoint, d); }
+    }
+
+    /// <summary>The instrument last connected has a mapping stage FS Studio can drive; null before the first connect. The
+    /// Measure page's layout follows it while no instrument is connected (or its connect handshake is still running).</summary>
+    public bool? LastHadStage
+    {
+        get => Get(KeyLastHadStage) is bool b ? b : null;
+        set { if (value is bool b) Set(KeyLastHadStage, b); }
     }
 
     /// <summary>The stage position is shown and entered as r, θ (θ counterclockwise from +X) instead of x, y (the default).</summary>

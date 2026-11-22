@@ -135,15 +135,18 @@
                                   opens its list downward: "+ New Recipe", Single Point, a line, then the saved recipes
                                   (built as it opens: MapRecipeMenu_Opening). Single Point is set up right here; a saved
                                   recipe is changed, saved as new, exported or deleted in its editor (Edit…).  -->
-                            <Grid ColumnSpacing="12" RowSpacing="10">
+                            <!--  Recipe and scan: only on an instrument with a mapping stage (without one, Single Point is
+                                  the only recipe, and the page is Align Sample and Measure).  -->
+                            <Grid
+                                ColumnSpacing="12"
+                                RowSpacing="10"
+                                Visibility="{Binding StageSystem, Converter={StaticResource BoolToVisibilityConverter}}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="60" />
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
@@ -194,20 +197,27 @@
                                     Content="Edit…"
                                     ToolTipService.ToolTip="Change the recipe, save it as a new one, export its scan pattern, or delete it"
                                     Visibility="{Binding IsNamedRecipe, Converter={StaticResource BoolToVisibilityConverter}}" />
+                            </Grid>
 
+                            <Grid ColumnSpacing="12" RowSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="60" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <TextBlock Style="{StaticResource FieldLabelStyle}" Text="Model" />
                                 <TextBlock
-                                    Grid.Row="2"
-                                    Style="{StaticResource FieldLabelStyle}"
-                                    Text="Model" />
-                                <TextBlock
-                                    Grid.Row="2"
                                     Grid.Column="1"
                                     VerticalAlignment="Center"
                                     Text="{Binding ModelText}"
                                     TextTrimming="CharacterEllipsis"
                                     ToolTipService.ToolTip="{Binding ModelText}" />
                                 <Button
-                                    Grid.Row="2"
                                     Grid.Column="2"
                                     Content="Choose…"
                                     ToolTipService.ToolTip="The model the data is fit with. It loads into Analysis when the measurement starts."
@@ -224,13 +234,13 @@
                                 </Button>
 
                                 <TextBlock
-                                    Grid.Row="3"
+                                    Grid.Row="1"
                                     Style="{StaticResource FieldLabelStyle}"
                                     Text="Measure"
                                     Visibility="{Binding IsNamedRecipe, Converter={StaticResource BoolToVisibilityConverter}}" />
                                 <!--  A saved recipe: its measurement, as set in its editor  -->
                                 <TextBlock
-                                    Grid.Row="3"
+                                    Grid.Row="1"
                                     Grid.Column="1"
                                     Grid.ColumnSpan="2"
                                     VerticalAlignment="Center"
@@ -282,7 +292,7 @@
                             HorizontalAlignment="Center"
                             Content="High accuracy (Zone Average)"
                             IsChecked="{Binding HighAccuracy, Mode=TwoWay}"
-                            ToolTipService.ToolTip="Each measurement averages the two polarizer zones (the FS-1's Zone Average). FS Studio sets it for each measurement or real-time run; the instrument's own setting comes back after."
+                            ToolTipService.ToolTip="Each measurement averages the two polarizer zones (the FS-1's Zone Average). FS Studio sets it for each measurement; the instrument's own setting comes back after."
                             Visibility="{Binding ShowHighAccuracy, Converter={StaticResource BoolToVisibilityConverter}}" />
 
                         <!--  ===== DYNAMIC MODE =================================================  -->
@@ -328,8 +338,21 @@
                                     Grid.Column="1"
                                     HorizontalAlignment="Stretch"
                                     Command="{Binding Dynamic.TriggerCommand}"
-                                    Content="Trigger" />
+                                    Content="Trigger"
+                                    ToolTipService.ToolTip="Takes one point while the run is paused." />
                             </Grid>
+
+                            <!--  High accuracy = the FS-1's Zone Average (FS-API cmd 133, firmware 9.02): each point averages the two
+                                  polarizer zones, with a polarizer move between them. The same setting as Single Point's checkbox, set
+                                  for the run at Start (the instrument's own comes back at Stop). The firmware skips it in Fast Mode.  -->
+                            <ToggleSwitch
+                                MinWidth="0"
+                                IsEnabled="{Binding Dynamic.HighAccuracyApplies}"
+                                IsOn="{Binding HighAccuracy, Mode=TwoWay}"
+                                OffContent="High accuracy (Zone Average)"
+                                OnContent="High accuracy (Zone Average)"
+                                ToolTipService.ToolTip="Each point averages the two polarizer zones (the FS-1's Zone Average), with a polarizer move per point, so points come more slowly. Set for the run at Start; the instrument's own setting comes back at Stop. Not used in Fast Mode."
+                                Visibility="{Binding ShowRealTimeHighAccuracy, Converter={StaticResource BoolToVisibilityConverter}}" />
 
                             <!--  Fast Mode (FS-API cmd 67): ultra-fast acquisition with no full analyzer/polarizer sweep.  -->
                             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -386,9 +409,44 @@
                             <TextBlock
                                 FontSize="12"
                                 Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                Text="Fast Mode in operation — data not displayed or fit in real time."
+                                Text="Fast Mode: no live data or fit, and no high accuracy. The point count shows while it runs; the run loads when it stops."
                                 TextWrapping="Wrap"
                                 Visibility="{Binding Dynamic.FastModeEnabled, Converter={StaticResource BoolToVisibilityConverter}}" />
+
+                            <!--  Signal Display (the same as beside Measure in the Measure tab; its own copy here)  -->
+                            <Button
+                                HorizontalAlignment="Stretch"
+                                IsEnabled="{Binding IsConnected}"
+                                ToolTipService.ToolTip="Each LED's live signal, drawn from its wavelength calibration, with the average signal and the alignment">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon FontSize="14" Glyph="&#xE9D2;" />
+                                    <TextBlock Text="Signal Display" />
+                                </StackPanel>
+                                <Button.Flyout>
+                                    <Flyout
+                                        Closed="SignalFlyout_Closed"
+                                        Opening="SignalFlyout_Opening"
+                                        Placement="RightEdgeAlignedBottom">
+                                        <Flyout.FlyoutPresenterStyle>
+                                            <Style TargetType="FlyoutPresenter">
+                                                <Setter Property="MaxWidth" Value="1100" />
+                                                <Setter Property="MaxHeight" Value="800" />
+                                            </Style>
+                                        </Flyout.FlyoutPresenterStyle>
+                                        <StackPanel Spacing="8">
+                                            <TextBlock
+                                                HorizontalAlignment="Center"
+                                                FontSize="20"
+                                                FontWeight="SemiBold"
+                                                Text="Signal Display" />
+                                            <local:SignalDisplayPanel
+                                                x:Name="RealTimeSignalPanel"
+                                                Width="940"
+                                                Height="400" />
+                                        </StackPanel>
+                                    </Flyout>
+                                </Button.Flyout>
+                            </Button>
 
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <TextBlock
@@ -397,10 +455,16 @@
                                     Text="Points:" />
                                 <TextBlock FontSize="12" Text="{Binding Dynamic.PointCount}" />
                             </StackPanel>
+                            <!--  Fast Mode streams nothing: the instrument's own count, read once a second while the run goes  -->
+                            <TextBlock
+                                FontSize="12"
+                                Text="{Binding Dynamic.RunProgressText}"
+                                TextWrapping="Wrap"
+                                Visibility="{Binding Dynamic.RunProgressText, Converter={StaticResource StringToVisibilityConverter}}" />
                             <TextBlock
                                 FontSize="12"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                Text="On Stop the series loads into Analysis automatically; view it on the Graphs · Dynamic tab."
+                                Text="The plot vs time shows in the Dynamic tile. On Stop the series loads into Analysis."
                                 TextWrapping="Wrap" />
                             <TextBlock
                                 FontSize="12"
@@ -427,6 +491,23 @@
                                     FitWidth="True"
                                     ImageClicked="MapCamera_ImageClicked"
                                     ToolTipService.ToolTip="Click a spot to bring it under the beam" />
+                                <!--  Showing a selected map point's picture: back to the live image  -->
+                                <Button
+                                    Margin="6"
+                                    Padding="8,4"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Top"
+                                    Background="#99000000"
+                                    BorderBrush="#66FFFFFF"
+                                    Command="{Binding ShowLiveCameraCommand}"
+                                    Foreground="White"
+                                    ToolTipService.ToolTip="This is the selected map point's picture. Show the live camera image."
+                                    Visibility="{Binding ShowingPointImage, Converter={StaticResource BoolToVisibilityConverter}}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon FontSize="12" Glyph="&#xE714;" />
+                                        <TextBlock FontSize="12" Text="Live view" />
+                                    </StackPanel>
+                                </Button>
                                 <ToggleButton
                                     Margin="6"
                                     Padding="8,4"
@@ -451,15 +532,22 @@
                                 TextWrapping="Wrap"
                                 Visibility="{Binding CameraError, Converter={StaticResource StringToVisibilityConverter}}" />
 
-                            <!--  Run: Align Sample (the stage's Z auto-align; without a stage, the alignment view to align it by hand)
-                                  beside Measure (Z align first, then the recipe), which becomes Cancel map while a map runs (the
-                                  points measured so far are kept). Its progress shows on the map itself.  -->
-                            <Grid Margin="0,4,0,0" ColumnSpacing="12">
+                            <!--  Run, two rows. Align Sample (the stage's Z auto-align; without a stage, the alignment view to
+                                  align it by hand) beside Load Sample, which reads Move to Center at the load position (with a
+                                  mapping stage; without one Align Sample takes the row). Then the Signal Display beside Measure
+                                  (Z align first, then the recipe), which becomes Cancel map while a map runs (the points measured
+                                  so far are kept). A map's progress shows on the map itself.  -->
+                            <Grid Margin="0,4,0,0" ColumnSpacing="12" RowSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
                                 <Button
+                                    x:Name="AlignSampleButton"
                                     HorizontalAlignment="Stretch"
                                     Click="AlignSample_Click"
                                     ToolTipService.ToolTip="Align the sample: with a mapping stage, its Z auto-align; otherwise the alignment view, to align it by hand">
@@ -471,9 +559,60 @@
                                 <Button
                                     Grid.Column="1"
                                     HorizontalAlignment="Stretch"
+                                    Command="{Binding LoadOrCenterCommand}"
+                                    ToolTipService.ToolTip="Move the stage to the load position, or from it to the center"
+                                    Visibility="{Binding HasStage, Converter={StaticResource BoolToVisibilityConverter}}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon FontSize="14" Glyph="&#xE707;" />
+                                        <TextBlock Text="{Binding LoadButtonText}" />
+                                    </StackPanel>
+                                </Button>
+                                <!--  Signal Display: each LED's live signal drawn spectrally from its wavelength calibration (the
+                                      shapes show, their heights move with the signal), with the average signal and the alignment
+                                      bullseye. Live alignment runs while it is open.  -->
+                                <Button
+                                    Grid.Row="1"
+                                    MinHeight="40"
+                                    HorizontalAlignment="Stretch"
+                                    IsEnabled="{Binding DataContext.IsConnected, ElementName=HardwareStatus}"
+                                    ToolTipService.ToolTip="Each LED's live signal, drawn from its wavelength calibration, with the average signal and the alignment">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon FontSize="14" Glyph="&#xE9D2;" />
+                                        <TextBlock Text="Signal Display" />
+                                    </StackPanel>
+                                    <Button.Flyout>
+                                        <Flyout
+                                            Closed="SignalFlyout_Closed"
+                                            Opening="SignalFlyout_Opening"
+                                            Placement="RightEdgeAlignedBottom">
+                                            <Flyout.FlyoutPresenterStyle>
+                                                <Style TargetType="FlyoutPresenter">
+                                                    <Setter Property="MaxWidth" Value="1100" />
+                                                    <Setter Property="MaxHeight" Value="800" />
+                                                </Style>
+                                            </Flyout.FlyoutPresenterStyle>
+                                            <StackPanel Spacing="8">
+                                                <TextBlock
+                                                    HorizontalAlignment="Center"
+                                                    FontSize="20"
+                                                    FontWeight="SemiBold"
+                                                    Text="Signal Display" />
+                                                <local:SignalDisplayPanel
+                                                    x:Name="SignalPanel"
+                                                    Width="940"
+                                                    Height="400" />
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                                <Button
+                                    Grid.Row="1"
+                                    Grid.Column="1"
+                                    MinHeight="40"
+                                    HorizontalAlignment="Stretch"
                                     Command="{Binding StartCommand}"
                                     Style="{StaticResource AccentButtonStyle}"
-                                    ToolTipService.ToolTip="Z align, then measure the recipe"
+                                    ToolTipService.ToolTip="{Binding MeasureToolTip}"
                                     Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=Invert}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <FontIcon FontSize="14" Glyph="&#xE768;" />
@@ -481,7 +620,9 @@
                                     </StackPanel>
                                 </Button>
                                 <Button
+                                    Grid.Row="1"
                                     Grid.Column="1"
+                                    MinHeight="40"
                                     HorizontalAlignment="Stretch"
                                     Command="{Binding StopCommand}"
                                     ToolTipService.ToolTip="End the map after the current step; the points measured so far are kept in the measurement history"
@@ -658,52 +799,11 @@
         <!--  ===== Pinned to the bottom: Motor Movement (with a stage), Camera Setup / Calibration (Map mode),
               SYSTEM CALIBRATION (guided; FS-API v2 firmware) =====  -->
         <StackPanel Grid.Row="2" Spacing="8">
-            <!--  Signal Display and Motor Movement share a line (Signal Display has it all without a stage: MotorColumn)  -->
-            <Grid ColumnSpacing="8" x:Name="StageSignalRow">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition x:Name="MotorColumn" Width="*" />
-                </Grid.ColumnDefinitions>
-                <!--  Signal Display: each LED's live signal drawn spectrally from its wavelength calibration (the shapes
-                      show, their heights move with the signal), with the average signal and the alignment bullseye. Live
-                      alignment runs while it is open.  -->
-                <Button
-                    HorizontalAlignment="Stretch"
-                    ToolTipService.ToolTip="Each LED's live signal, drawn from its wavelength calibration, with the average signal and the alignment"
-                    Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibilityConverter}}">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon FontSize="14" Glyph="&#xE9D2;" />
-                        <TextBlock Text="Signal Display" />
-                    </StackPanel>
-                    <Button.Flyout>
-                        <Flyout
-                            Closed="SignalFlyout_Closed"
-                            Opening="SignalFlyout_Opening"
-                            Placement="RightEdgeAlignedBottom">
-                            <Flyout.FlyoutPresenterStyle>
-                                <Style TargetType="FlyoutPresenter">
-                                    <Setter Property="MaxWidth" Value="1100" />
-                                    <Setter Property="MaxHeight" Value="800" />
-                                </Style>
-                            </Flyout.FlyoutPresenterStyle>
-                            <StackPanel Spacing="8">
-                                <TextBlock
-                                    HorizontalAlignment="Center"
-                                    FontSize="20"
-                                    FontWeight="SemiBold"
-                                    Text="Signal Display" />
-                                <local:SignalDisplayPanel
-                                    x:Name="SignalPanel"
-                                    Width="940"
-                                    Height="400" />
-                            </StackPanel>
-                        </Flyout>
-                    </Button.Flyout>
-                </Button>
+            <!--  Motor Movement on its own line (only with a mapping stage: StageSignalRow is hidden without one)  -->
+            <Grid x:Name="StageSignalRow">
                 <!--  Motor Movement (with a mapping stage, in every mode): load, center, home, move to a point, jog, Z.
                       The position shows in Hardware Status (the Dashboard tile), which comes to the front when the stage moves.  -->
                 <Button
-                    Grid.Column="1"
                     HorizontalAlignment="Stretch"
                     DataContext="{Binding Map}"
                     ToolTipService.ToolTip="Load, center or home the stage, move it to a point, jog it, or set the Z height"

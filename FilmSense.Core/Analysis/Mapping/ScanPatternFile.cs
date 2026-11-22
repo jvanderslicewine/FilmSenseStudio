@@ -27,7 +27,16 @@ public static class ScanPatternFile
     public static void Write(string path, MapRecipe p)
     {
         var pts = ScanPatternGenerator.Generate(p);
-        if (ScanPatternGenerator.ByPointsAcross(p, out int across))
+        if (ScanPatternGenerator.ByTotal(p, out _))
+        {
+            // The instrument has no grid set by its number of points: it takes the points themselves.
+            var q = p.Clone();
+            q.TotalPoints = null;
+            q.Pattern = MapPatternType.DiscretePoints;
+            q.Points = pts;
+            p = q;
+        }
+        else if (ScanPatternGenerator.ByPointsAcross(p, out int across))
         {
             // The instrument sets a square grid by spacing; an even count (no center point) it can only
             // take as its discrete points.

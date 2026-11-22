@@ -57,17 +57,21 @@ public sealed partial class MeasurementPanel : UserControl
         }
     }
 
-    /// <summary>Motor Movement and Signal Display share a line; without a stage, Signal Display has all of it.</summary>
+    /// <summary>Without a stage there is no Load Sample (Align Sample takes its row) and no Motor Movement line.</summary>
     private void UpdateStageSignalRow()
     {
         bool stage = _vm?.Map.HasStage == true;
-        MotorColumn.Width = stage ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        StageSignalRow.ColumnSpacing = stage ? 8 : 0;
+        Grid.SetColumnSpan(AlignSampleButton, stage ? 1 : 2);
+        StageSignalRow.Visibility = stage ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OnMapPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(MapMeasurementViewModel.HasStage)) UpdateStageSignalRow();
+        // Only the label: re-attaching the stream at every step would flash the image.
+        else if (e.PropertyName == nameof(MapMeasurementViewModel.RunStep)
+                 && !_cameraDialogOpen && _vm?.Map is { CameraInGraphs: false, PointImage: null } map)
+            MapCamera.Label = map.RunStep;
     }
 
     // ---- Map mode -----------------------------------------------------------------------------------
@@ -78,8 +82,12 @@ public sealed partial class MeasurementPanel : UserControl
     {
         // The calibration dialog or the large view in the graph window has the stream meanwhile.
         if (_cameraDialogOpen || _vm?.Map.CameraInGraphs == true) return;
-        if (_vm?.Map is { IsRunning: true } map) MapCamera.ShowStill(map.RunImage, map.RunImageLabel);   // each point's picture
-        else MapCamera.AttachPlayer();
+        if (_vm?.Map is { PointImage: { } still } m) MapCamera.ShowStill(still, m.PointImageLabel);   // the selected point's
+        else
+        {
+            MapCamera.AttachPlayer();
+            MapCamera.Label = _vm?.Map.RunStep;   // a map run's step; empty otherwise
+        }
         MapCamera.Beam = Controls.CameraView.BeamOf(_vm?.Map.Calibration);
     }
 
@@ -312,18 +320,26 @@ public sealed partial class MeasurementPanel : UserControl
 
     private bool _signalWanted;   // the Signal Display has asked for the live signal (until it closes)
 
-    /// <summary>The Signal Display: live alignment runs while it is open (its shapes and numbers are live).</summary>
+    /// <summary>
+    /// The Signal Display (beside Measure, and in the Real Time controls; each has its own copy): live alignment runs
+    /// while it is open (its shapes and numbers are live).
+    /// </summary>
     private void SignalFlyout_Opening(object sender, object e)
     {
         if (_vm is null) return;
-        SignalPanel.DataContext = _vm;
+        if (SignalPanelOf(sender) is { } panel) panel.DataContext = _vm;
         if (_signalWanted) return;
         _signalWanted = true;
         _vm.WantLiveSignal(true);
     }
 
+    /// <summary>The Signal Display panel inside the flyout that is opening or closing.</summary>
+    private static SignalDisplayPanel? SignalPanelOf(object? flyout) =>
+        (flyout as Flyout)?.Content is Panel p ? p.Children.OfType<SignalDisplayPanel>().FirstOrDefault() : null;
+
     private void SignalFlyout_Closed(object? sender, object e)
     {
+        if (SignalPanelOf(sender) is { } panel) panel.DataContext = null;   // closed: it stops drawing
         if (!_signalWanted) return;
         _signalWanted = false;
         _vm?.WantLiveSignal(false);
@@ -624,7 +640,7 @@ public sealed partial class MeasurementPanel : UserControl
                 Text = SafeFileName(it.DefaultName),
                 PlaceholderText = "File name",
             };
-            SelectAllOnFocus(box);
+            SelectAllOnFocus.Attach(box);
             boxes.Add((it, box));
             rows.Children.Add(box);
         }
@@ -686,32 +702,6 @@ public sealed partial class MeasurementPanel : UserControl
         if (_vm is not null) _vm.StatusNote = $"Saved {saved} measurement{(saved == 1 ? "" : "s")} to {folder}.";
     }
 
-    /// <summary>
-    /// Clicking (or tabbing) into a name box selects its whole text, so typing replaces the name. Keyboard /
-    /// programmatic focus selects ~40 ms later (the box places its caret after GotFocus); a click selects on
-    /// its pointer RELEASE, which is what would otherwise drop the caret — only for the click that focused
-    /// the box, so later clicks still position the caret normally.
-    /// </summary>
-    private static void SelectAllOnFocus(TextBox box)
-    {
-        bool focusClick = false;
-        box.GotFocus += async (_, _) =>
-        {
-            focusClick = box.FocusState == FocusState.Pointer;
-            if (focusClick) return;   // selected on the pointer release below
-            // Tab / programmatic focus: the box places its caret after GotFocus, so select a beat later.
-            await Task.Delay(40);
-            if (box.FocusState != FocusState.Unfocused) box.SelectAll();
-        };
-        box.AddHandler(PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) =>
-        {
-            if (!focusClick) return;
-            focusClick = false;
-            box.SelectAll();
-        }), handledEventsToo: true);
-        box.LostFocus += (_, _) => focusClick = false;
-    }
-
     private static string SafeFileName(string name)
     {
         foreach (char c in System.IO.Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
@@ -728,7 +718,7 @@ public sealed partial class MeasurementPanel : UserControl
         try
         {
             var box = new TextBox { Text = item.Entry.Name ?? item.DefaultName, MinWidth = 320 };
-            SelectAllOnFocus(box);
+            SelectAllOnFocus.Attach(box);
             box.Loaded += (_, _) => { box.Focus(FocusState.Programmatic); box.SelectAll(); };
             var dialog = new ContentDialog
             {

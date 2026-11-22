@@ -223,7 +223,9 @@ FS_API int FS_CALL fs_ai_json(fs_handle ai_result, char* buf, int len);
 
 /* ---- instruments ------------------------------------------------------------------------------------------------- */
 
-/* Connects to a Film Sense instrument at host (IP address or name). Returns an instrument handle. */
+/* Connects to a Film Sense instrument at host (IP address or name). Returns an instrument handle. With firmware 9.10 and
+   later this program then controls the instrument (its web page is locked, other programs are refused) until the
+   handle is released; while another program controls it, the call fails with the reason in fs_last_error. */
 FS_API fs_handle FS_CALL fs_instrument_connect(const char* host);
 /* A simulated instrument for trying things without hardware: it measures sample_model (0 = a built-in sample). */
 FS_API fs_handle FS_CALL fs_instrument_connect_simulated(fs_handle sample_model);

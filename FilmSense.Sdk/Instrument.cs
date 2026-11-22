@@ -37,6 +37,19 @@ public sealed record AlignmentReading(double X, double Y, double Intensity)
 /// <summary>How far a calibration is (0–1) and what it is doing.</summary>
 public sealed record CalibrationProgress(double Fraction, string Text);
 
+/// <summary>Who controls the instrument (firmware 9.10 and later). While a program controls it, the instrument's web page
+/// is locked and other programs are refused.</summary>
+/// <param name="Held">A program controls it (connected, or for its lease after losing its connection).</param>
+/// <param name="HeldByYou">This program controls it.</param>
+/// <param name="Holder">The controlling program's name ("FilmSense SDK 0.2.0 on LAB-PC"); empty when free.</param>
+/// <param name="HolderAddress">The controlling computer's IP address; empty when free.</param>
+/// <param name="LeaseSeconds">How long the instrument keeps control for a program that lost its connection.</param>
+/// <param name="Uptime">How long the instrument software has been running.</param>
+/// <param name="StartsSincePowerUp">Starts of the instrument software since power-up (1 = it hasn't restarted).</param>
+/// <param name="LastCrash">The instrument software's record of its previous run's crash, or empty.</param>
+public sealed record InstrumentControl(bool Held, bool HeldByYou, string Holder, string HolderAddress, int LeaseSeconds,
+    TimeSpan Uptime, int StartsSincePowerUp, string LastCrash);
+
 /// <summary>The outcome of <see cref="Instrument.CalibrateAsync"/>. RMSE values are on the usual ×1000 scale.</summary>
 public sealed record CalibrationResult(bool Succeeded, bool Cancelled, string Message)
 {
@@ -102,17 +115,37 @@ public sealed class Instrument : IAsyncDisposable
         };
     }
 
+    /// <summary>Whether connecting takes control of the instrument (firmware 9.10 and later; default true): its web page is
+    /// then locked and other programs are refused until this program disconnects. Set it before
+    /// <see cref="ConnectAsync"/>.</summary>
+    public static bool ClaimControl { get; set; } = true;
+
+    /// <summary>The name the instrument shows for this program while it has control (printable ASCII, up to 63
+    /// characters). Set it before <see cref="ConnectAsync"/>.</summary>
+    public static string ClientName { get; set; } = $"FilmSense SDK {FilmSenseSdk.LicensingVersion} on {Environment.MachineName}";
+
     /// <summary>Connects to the instrument at <paramref name="host"/> (its address on the network; a directly
-    /// connected instrument is usually 169.254.1.1).</summary>
+    /// connected instrument is usually 169.254.1.1). With <see cref="ClaimControl"/>, this program then controls it; a
+    /// program that controls it already makes this fail with the reason. After this program lost its connection, a new
+    /// connect to the same address within the lease takes its control back.</summary>
     public static async Task<Instrument> ConnectAsync(string host, int port = 4000, CancellationToken cancellationToken = default)
     {
         Guard.Enter();
-        var fs = new RealFsApiService();
+        var fs = new RealFsApiService { ClaimControl = ClaimControl, ClientName = ClientName };
         if (!await fs.ConnectAsync(host, port, cancellationToken))
             throw new InstrumentException($"Could not connect to the instrument at {host}{(fs.LastConnectError is { Length: > 0 } e ? ": " + e : ".")}");
-        var instrument = new Instrument(fs, null, null);
-        await instrument.ReadInfoAsync(cancellationToken);
-        return instrument;
+        try
+        {
+            var instrument = new Instrument(fs, null, null);
+            await instrument.ReadInfoAsync(cancellationToken);
+            return instrument;
+        }
+        catch
+        {
+            // Never leave the connection behind: its keep-alive would hold control until the process ends.
+            await fs.DisconnectAsync();
+            throw;
+        }
     }
 
     /// <summary>
@@ -139,6 +172,20 @@ public sealed class Instrument : IAsyncDisposable
     /// <summary>Raised when the connection is lost.</summary>
     public event EventHandler? Disconnected;
 
+    /// <summary>Who controls the instrument, as last read: on connecting (with or without <see cref="ClaimControl"/>), after
+    /// <see cref="ReleaseControlAsync"/>, and while idle every 5 s with control, every 20 s without; null when the
+    /// instrument's firmware predates 9.10 or the connection is down.</summary>
+    public InstrumentControl? ControlState => _fs.ControlState is { } c
+        ? new InstrumentControl(c.State != FsClaimState.Free, c.YouAreOwner && c.State == FsClaimState.Held, c.HolderName,
+            c.HolderAddress, c.LeaseSeconds, TimeSpan.FromSeconds(c.UptimeSeconds), c.StartsSinceBoot, c.LastCrash)
+        : null;
+
+    /// <summary>Hands control of the instrument back while staying connected (disconnecting does it too).</summary>
+    public Task ReleaseControlAsync() => _fs.ReleaseControlAsync();
+
+    /// <summary>Disconnects, handing control back. After a lost connection there is nothing to hand back: the instrument keeps
+    /// control for this program for its lease, and a new <see cref="ConnectAsync"/> to the same address within it still takes
+    /// it back.</summary>
     public async Task DisconnectAsync()
     {
         _connected = false;

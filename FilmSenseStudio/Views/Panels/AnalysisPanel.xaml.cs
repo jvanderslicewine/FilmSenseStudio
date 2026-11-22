@@ -2990,8 +2990,10 @@ public sealed partial class AnalysisPanel : UserControl
                 if (onMetal != null)
                 {
                     onMetal.SubstrateTrail = tried;
+                    _userUnderlayer = null;
+                    var metalPick = await AskSecondLayerAsync(onMetal, data, onMetal.Paths[0], "metal");
                     _lastAiV2 = (onMetal, sw.Elapsed.TotalSeconds);
-                    await ApplyAiPathAsync(onMetal.Paths[0]);
+                    await ApplyAiPathAsync(metalPick);
                     await AutoMsaAfterAiAsync(null);
                     return;
                 }
@@ -3015,8 +3017,10 @@ public sealed partial class AnalysisPanel : UserControl
                     var (cancelMetal, onMetal) = await ChooseMetalSubstrateAsync(siRes, perSub, data, forced: true);
                     if (cancelMetal || onMetal == null) { _vm.FitStatus = "AI fit cancelled."; return; }
                     onMetal.SubstrateTrail = tried;
+                    _userUnderlayer = null;
+                    var metalPick = await AskSecondLayerAsync(onMetal, data, onMetal.Paths[0], "metal");
                     _lastAiV2 = (onMetal, sw.Elapsed.TotalSeconds);
-                    await ApplyAiPathAsync(onMetal.Paths[0]);
+                    await ApplyAiPathAsync(metalPick);
                     await AutoMsaAfterAiAsync(null);
                     return;
                 }
@@ -3051,7 +3055,9 @@ public sealed partial class AnalysisPanel : UserControl
             // just the result; the inference-vs-ladder explanation is on demand (AI button menu: Explain last AI fit)
             _lastAiV2 = (result, sw.Elapsed.TotalSeconds);
             _userUnderlayer = null;
-            var pick = result.Paths[0].Base.IsStack ? await AskUnderlayerAsync(result, data) : result.Paths[0];
+            // a stack: the user defines its under-layer; one film graded by 0.5 or more in index: is there an under-layer?
+            var pick = result.Paths[0].Base.IsStack ? await AskUnderlayerAsync(result, data)
+                : await AskSecondLayerAsync(result, data, result.Paths[0], result.Substrate);
 
             // Several samples loaded: the AI runs on each of them too; one structure for all (the most complex any
             // sample needed), then Auto MSA.
@@ -3254,6 +3260,52 @@ public sealed partial class AnalysisPanel : UserControl
         return p;
     }
 
+    /// <summary>
+    /// The AI picked one film whose index changes by <see cref="Services.Fs8V2InferenceService.SecondLayerDeltaN"/> or more
+    /// from top to bottom (user rule: that much grading is most likely two films; Ta2O5 on SiO2 on an opaque Al came out as
+    /// one graded Cauchy). The user is asked whether there is an under-layer: defined, the film is refitted as two layers on
+    /// it (its optical constants fixed, both thicknesses fitted); declined, the graded film stays. Returns the path to apply;
+    /// a refit becomes the result's pick (the graded film stays as an alternative).
+    /// </summary>
+    private async Task<Services.Fs8V2Path> AskSecondLayerAsync(Services.Fs8V2Result result, EllipsometryData data,
+        Services.Fs8V2Path pick, string substrateKey)
+    {
+        double dn = Services.Fs8V2InferenceService.GradingDeltaN(pick);
+        if (dn < Services.Fs8V2InferenceService.SecondLayerDeltaN) return pick;
+        string text =
+            $"The AI's best model is one {Services.Fs8V2InferenceService.ClassName(pick.Class)} layer " +
+            $"({Services.Fs8V2InferenceService.ThicknessText(pick.Final)}, RMSE {pick.MseFinal:0.00}) whose index changes by " +
+            $"{dn:0.00} from top to bottom. A change that large usually means two layers: a film on an under-layer.\n\n" +
+            "Is there an under-layer? Define it (a library material or your saved layer) and the AI refits two layers, with " +
+            "the under-layer's optical constants fixed and both thicknesses fitted.";
+        var dlg = new ContentDialog
+        {
+            Title = "Two layers?",
+            Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = "Define the under-layer...",
+            CloseButtonText = "Keep one graded layer",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot,
+        };
+        pick.Trail.Add($"Second layer? The film's index changes by {dn:0.00} from top to bottom (at 633 nm; " +
+                       $"{Services.Fs8V2InferenceService.SecondLayerDeltaN:0.0} or more): you were asked for an under-layer.");
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary || await LoadMaterialAsync(LayerFactory.FromFileKind) is not { } chosen)
+        {
+            pick.Trail.Add("You kept the single graded layer.");
+            return pick;
+        }
+
+        string label = string.IsNullOrWhiteSpace(chosen.Label) ? "Your layer" : chosen.Label;
+        _userUnderlayer = (chosen.Material, label);
+        var progress = new Progress<string>(s => _vm.FitStatus = "AI fit: " + s);
+        var p = await Task.Run(() => Services.Fs8V2InferenceService.RefitFilmOnUnderlayer(data, result, pick,
+            chosen.Material, label, substrateKey, progress: ((IProgress<string>)progress).Report));
+        result.Paths.Insert(0, p);
+        result.Best = p.Base;
+        (result.Final, result.MseBase, result.MseFinal, result.Trail, result.Ladder) = (p.Final, p.MseBase, p.MseFinal, p.Trail, p.Ladder);
+        return p;
+    }
+
     /// <summary>The loaded ellipsometry samples other than the one holding <paramref name="data"/>.</summary>
     private static List<Data.SampleEntry> OtherEllipsometrySamples(EllipsometryData data) =>
         Services.AppServices.Analysis.Store.Samples
@@ -3286,10 +3338,13 @@ public sealed partial class AnalysisPanel : UserControl
                 results[smp.Data] = r;
                 path = (forced != null ? r.Paths.FirstOrDefault(p => p.Class == forced) : null) ?? r.Paths[0];
                 // the user's under-layer is known: this sample's stack of the chosen top layer is refitted on it (its
-                // optics fixed), not the AI's own estimate
+                // optics fixed), not the AI's own estimate -- or its single film of that class, refitted as two layers on
+                // it (the under-layer the user gave after a large index grading)
                 if (under is { } u && r.Paths.FirstOrDefault(p => p.Class == pick.Class) is { } same)
                 {
-                    path = Services.Fs8V2InferenceService.RefitStackWithUnderlayer(smp.Data, r, same, u.Material, u.Label);
+                    path = same.Base.IsStack
+                        ? Services.Fs8V2InferenceService.RefitStackWithUnderlayer(smp.Data, r, same, u.Material, u.Label)
+                        : Services.Fs8V2InferenceService.RefitFilmOnUnderlayer(smp.Data, r, same, u.Material, u.Label, substrate);
                     r.Paths.Insert(0, path);
                 }
             }

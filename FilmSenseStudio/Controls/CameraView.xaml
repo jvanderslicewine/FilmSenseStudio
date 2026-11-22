@@ -7,9 +7,9 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d">
 
-    <!--  Live camera image (or a fixed picture, during a map run) with marks drawn over it: the beam ellipse
-          (with drag handles while it is being marked), the picked feature and where it was found. Clicks report
-          image positions.  -->
+    <!--  Live camera image (or a fixed picture: a selected map point's) with marks drawn over it: the beam ellipse
+          (with drag handles while it is being marked), the boxed feature and where it was found. Clicks report
+          image positions; while DrawBox is on, a drag draws the feature's box.  -->
     <Grid
         x:Name="Root"
         Background="Black"
@@ -28,6 +28,9 @@
         <Canvas
             x:Name="Overlay"
             Background="Transparent"
-            PointerPressed="Overlay_PointerPressed" />
+            PointerCaptureLost="Overlay_PointerCaptureLost"
+            PointerMoved="Overlay_PointerMoved"
+            PointerPressed="Overlay_PointerPressed"
+            PointerReleased="Overlay_PointerReleased" />
     </Grid>
 </UserControl>

@@ -16,7 +16,7 @@ using FilmSenseStudio.Services;
 namespace FilmSenseStudio.Measurement;
 
 /// <summary>Where a map run is, for the progress line; <see cref="Image"/> is the camera's picture of the point, once taken.</summary>
-public sealed record MapRunProgress(int Index, int Count, double X, double Y, string Step, TimeSpan? Remaining, CameraStill? Image = null);
+public sealed record MapRunProgress(int Index, int Count, double X, double Y, string Step, TimeSpan? Remaining);
 
 public sealed class MapRunResult
 {
@@ -99,8 +99,8 @@ public sealed class MapScanRunner
         TimeSpan? Remaining(int i) =>
             timed > 0 ? TimeSpan.FromSeconds(measuredSeconds / timed * (n - i))
             : priorPace is double s ? TimeSpan.FromSeconds(s * (n - i)) : null;
-        void Report(int i, double x, double y, string step, CameraStill? image = null) =>
-            progress.Report(new MapRunProgress(i, n, x, y, step, Remaining(i), image));
+        void Report(int i, double x, double y, string step) =>
+            progress.Report(new MapRunProgress(i, n, x, y, step, Remaining(i)));
         string Pt(int i) => $"P{i + 1} ({Mm(points[i].X)}, {Mm(points[i].Y)})";
         string LiveLine(int i) => $"{result.Measured} of {n} points" +
             (Remaining(i) is { } r ? $"\nabout {Duration(r)} left" : "");
@@ -113,6 +113,7 @@ public sealed class MapScanRunner
             map.PlannedX = points.Select(q => q.X).ToArray();
             map.PlannedY = points.Select(q => q.Y).ToArray();
             map.LiveStatus = LiveLine(0);
+            map.ImagesFolder = result.ImagesFolder;   // each point's picture shows as it is measured
             _session.BeginLiveMap(map, label);
             result.Map = map;
 
@@ -172,16 +173,15 @@ public sealed class MapScanRunner
                 }
 
                 if (ct.IsCancellationRequested) { result.Stopped = true; break; }
-                // The camera's picture of the point: what the camera shows during the run, kept when the recipe saves images.
-                CameraStill? still = null;
-                if (CameraService.Current.IsOpen)
+                // The camera's picture of the point, when the recipe saves images (the camera views show the live image
+                // during the run, user 2026-11-22).
+                if (result.ImagesFolder is { } dir && CameraService.Current.IsOpen)
                 {
                     Report(i, p.X, p.Y, "Camera image");
-                    still = await CameraService.Current.SnapshotAsync(result.ImagesFolder is { } dir
-                        ? Path.Combine(dir, $"P{i + 1:000} ({Mm(p.X)}, {Mm(p.Y)}).jpg") : null, ct: none);
+                    await CameraService.Current.SnapshotAsync(Path.Combine(dir, $"P{i + 1:000} ({Mm(p.X)}, {Mm(p.Y)}).jpg"), ct: none);
                 }
 
-                Report(i, p.X, p.Y, "Measuring", still);
+                Report(i, p.X, p.Y, "Measuring");
                 if (simulate)
                     AppServices.Instrument.ConfigureSimulatedSingle(_session.BuildSimulatedSingleMeasurement(65.0, 0.0002, m2 => Bowl(m2, recipe, p)));
                 if (!await _api.SingleMeasurementAsync(none))

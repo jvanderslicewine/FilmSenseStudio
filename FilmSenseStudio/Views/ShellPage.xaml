@@ -157,12 +157,23 @@
                         Height="9"
                         VerticalAlignment="Center"
                         Fill="{ThemeResource FsDisconnectedBrush}" />
+                    <!--  FS Studio controls the instrument (firmware 9.10): its web page is locked, other programs blocked  -->
+                    <FontIcon
+                        x:Name="ControlLockIcon"
+                        VerticalAlignment="Center"
+                        FontSize="11"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Glyph="&#xE72E;"
+                        Visibility="Collapsed" />
+                    <!--  Trimmed: a refused connection shows its whole reason here (and in full in the tooltip)  -->
                     <TextBlock
                         x:Name="StatusText"
+                        MaxWidth="560"
                         VerticalAlignment="Center"
                         FontSize="12"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="Disconnected" />
+                        Text="Disconnected"
+                        TextTrimming="CharacterEllipsis" />
                     <!--  Prominent Connect, shown only when there's nothing connected; hidden once connected
                           (the green dot conveys the state).  -->
                     <Button

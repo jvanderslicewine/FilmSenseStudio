@@ -85,6 +85,14 @@ public sealed partial class ResultsViewModel : ObservableObject
         analysis.FitCompleted += OnFitCompleted;
         analysis.ModelChanged += (_, _) => RunOnUi(RefreshDerived);
         analysis.GeneratedChanged += (_, _) => RunOnUi(RefreshDerived);
+        // A new measurement: the last fit's rows go with its data (the next fit brings them back; the derived rows
+        // come back with the clear's GeneratedChanged).
+        analysis.ClearedForNewMeasurement += (_, _) => RunOnUi(() =>
+        {
+            _lastFit = null;
+            Results.Clear();
+            Summary = "No results yet.";
+        });
         AdditionalParameters.Changed += (_, _) => RunOnUi(RefreshDerived);
         UnitSettings.Current.Changed += (_, _) => RunOnUi(() =>
         {

@@ -124,6 +124,9 @@ public sealed partial class LayerStackViewModel : ObservableObject
         });
         _session.FitCompleted += (_, outcome) => RunOnUi(() =>
             FitStatus = outcome.Succeeded ? $"Fit complete. RMSE = {Services.UnitConverter.Format(outcome.Mse)}" : "Fit failed.");
+        // A new measurement: the last fit's status goes with its data (raised before leaving multi-sample mode, so
+        // that note, below, still shows).
+        _session.ClearedForNewMeasurement += (_, _) => RunOnUi(() => FitStatus = "No fit run yet.");
         _session.SharedParametersFixed += (_, n) => RunOnUi(() =>
         {
             OnPropertyChangedAll();   // model-level Fit toggles (angle offset, non-uniformity, ...)

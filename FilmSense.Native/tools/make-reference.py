@@ -751,7 +751,7 @@ CS_AREA = {
     "AiFitting": "AI fit", "AiFitResult": "AI fit",
     "Instrument": "Instruments", "ICalibrationGuide": "Instruments", "InstrumentInfo": "Instruments",
     "AlignmentReading": "Instruments", "CalibrationProgress": "Instruments", "CalibrationResult": "Instruments",
-    "InstrumentException": "Instruments",
+    "InstrumentException": "Instruments", "InstrumentControl": "Instruments",
     "ModelBuilder": "Model builder UI", "SpectrumPlot": "Model builder UI", "PoweredByFilmSense": "Model builder UI",
     "WindowPicture": "Model builder UI",
     "FilmSenseSdk": "Licensing & library", "License": "Licensing & library", "Attribution": "Licensing & library",
