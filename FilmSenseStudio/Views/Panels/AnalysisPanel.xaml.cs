@@ -2983,7 +2983,7 @@ public sealed partial class AnalysisPanel : UserControl
                 {
                     onMetal.SubstrateTrail = tried;
                     _userUnderlayer = null;
-                    var metalPick = await AskSecondLayerAsync(onMetal, data, onMetal.Paths[0], "metal");
+                    var metalPick = await AskLayersOnSubstrateAsync(onMetal, data);
                     _lastAiV2 = (onMetal, sw.Elapsed.TotalSeconds);
                     await ApplyAiPathAsync(metalPick);
                     await AutoMsaAfterAiAsync(null);
@@ -3010,7 +3010,7 @@ public sealed partial class AnalysisPanel : UserControl
                     if (cancelMetal || onMetal == null) { _vm.FitStatus = "AI fit cancelled."; return; }
                     onMetal.SubstrateTrail = tried;
                     _userUnderlayer = null;
-                    var metalPick = await AskSecondLayerAsync(onMetal, data, onMetal.Paths[0], "metal");
+                    var metalPick = await AskLayersOnSubstrateAsync(onMetal, data);
                     _lastAiV2 = (onMetal, sw.Elapsed.TotalSeconds);
                     await ApplyAiPathAsync(metalPick);
                     await AutoMsaAfterAiAsync(null);
@@ -3297,6 +3297,12 @@ public sealed partial class AnalysisPanel : UserControl
         (result.Final, result.MseBase, result.MseFinal, result.Trail, result.Ladder) = (p.Final, p.MseBase, p.MseFinal, p.Trail, p.Ladder);
         return p;
     }
+
+    /// <summary>The AI fit on the user's substrate picked its model: two films ask for the under-layer (as a stack on Si),
+    /// one film whose index changes strongly asks whether there is one.</summary>
+    private Task<Services.Fs8V2Path> AskLayersOnSubstrateAsync(Services.Fs8V2Result onSubstrate, EllipsometryData data) =>
+        onSubstrate.Paths[0].Base.IsStack ? AskUnderlayerAsync(onSubstrate, data)
+            : AskSecondLayerAsync(onSubstrate, data, onSubstrate.Paths[0], "metal");
 
     /// <summary>The loaded ellipsometry samples other than the one holding <paramref name="data"/>.</summary>
     private static List<Data.SampleEntry> OtherEllipsometrySamples(EllipsometryData data) =>

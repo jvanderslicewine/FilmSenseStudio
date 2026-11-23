@@ -20,7 +20,7 @@ public static class Engine
     private sealed class Context
     {
         public TrainingRecipeSampler Sampler;
-        public TrainingStackSampler Stack;   // a two-layer stack: inputs are its labels (Thickness_top/bot, top_*, bot_*)
+        public TrainingStackSampler Stack;   // a two-layer stack: inputs are its labels (Thickness_top/bot, top_*, bot_*, sub_*)
         public string[] Labels;      // class labels (no Thickness)
         public string[] Nuisances;
         public double[] Wavelengths;
@@ -91,8 +91,8 @@ public static class Engine
         return h;
     }
 
-    /// <summary>A two-layer stack (recipe "stacks"): inputs = its labels (Thickness_top, Thickness_bot, top_*, bot_*)
-    /// then its complexities, all in physical units.</summary>
+    /// <summary>A two-layer stack (recipe "stacks"): inputs = its labels (Thickness_top, Thickness_bot, top_*, bot_*, and
+    /// sub_* for a sampled bulk substrate) then its complexities, all in physical units.</summary>
     private static int CreateStack(TrainingRecipe recipe, string layersDir, string stackName, string substrate,
         IMaterialModel subMat, string subLabel, IMaterialModel oxide, List<LedLineshape> leds, double[] wls, double angle)
     {
@@ -126,7 +126,7 @@ public static class Engine
         return h;
     }
 
-    /// <summary>The input order of a row: "Thickness,label1,...,nuisance1,..." (a stack: "Thickness_top,Thickness_bot,top_...,bot_...,nuisance1,...").</summary>
+    /// <summary>The input order of a row: "Thickness,label1,...,nuisance1,..." (a stack: "Thickness_top,Thickness_bot,top_...,bot_...[,sub_...],nuisance1,...").</summary>
     public static string InputNames(int handle)
     {
         var c = Contexts[handle];

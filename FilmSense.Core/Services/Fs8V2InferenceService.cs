@@ -90,6 +90,12 @@ internal sealed class Fs8V2Result
     public List<Fs8V2Candidate> MetalSubstrateCandidates = new();
     public Fs8V2Candidate MetalSubstrate;
 
+    /// <summary>The substrate key the complexity ladder used, when not <see cref="Substrate"/>: "metal" for the fit on the
+    /// user's substrate (<see cref="Fs8V2InferenceService.RunOnSubstrate"/>).</summary>
+    public string FitSubstrateKey;
+    /// <summary>Each path's Occam level, when they are not the substrate exports' (the fit on the user's substrate).</summary>
+    public Dictionary<string, int> Levels;
+
     /// <summary>The pick's films are opaque (single-pass transmission under 1e-3 at every LED, the training's rule): the
     /// light never reaches the substrate, so which substrate it is can't be told -- a thick metal on "glass" is a bulk
     /// metal surface (Cu oxide on Cu came out as a 100 nm metal on glass).</summary>
@@ -194,6 +200,15 @@ internal static class Fs8V2InferenceService
     private static Net Experts(string substrate) => Load($"fs8v2_experts_{substrate}");
     private static Net Stacks(string substrate) => Load($"fs8v2_stacks_{substrate}");
 
+    /// <summary>Films on a KNOWN substrate (export_v2_stacks.py --known-substrate: Assets\ML\fs8v2_knownsub_si.onnx +
+    /// .json): one film (cauchyOnMetal, tlOnMetal) or two films (cauchyOnTLOnMetal, ...) on the substrate the user chose.
+    /// The networks take its n, k at the LEDs as a second input, so they only propose the films.</summary>
+    public static bool KnownSubstrateAvailable => UseKnownSubstrate && AssetFiles.Exists(AssetPath("fs8v2_knownsub_si.onnx"));
+
+    /// <summary>Off switch for the substrate-known experts (harness comparisons); on whenever the export exists.</summary>
+    public static bool UseKnownSubstrate = true;
+    private static Net KnownSub() => Load("fs8v2_knownsub_si");
+
     /// <summary>Loads every available export ahead of the first AI fit (background, at startup): the first click then
     /// skips the model loads.</summary>
     public static void Preload()
@@ -203,6 +218,7 @@ internal static class Fs8V2InferenceService
             Experts(s);
             if (StacksAvailable(s)) Stacks(s);
         }
+        if (KnownSubstrateAvailable) KnownSub();
     }
 
     /// <summary>Normalized network targets (sigmoid 0..1) to physical values, per the sidecar's spec (lo, hi, log).</summary>
@@ -222,6 +238,46 @@ internal static class Fs8V2InferenceService
         return phys;
     }
 
+    /// <summary>
+    /// The network input for <paramref name="data"/> at the LEDs of <paramref name="meta"/>: (1, 8, 4), N, C, S as
+    /// (raw+1)/2 and D as is, from the measured angle closest to the trained one (<paramref name="aIdx"/>). FS-8 data goes
+    /// in as measured. Other LED sets (FS-1: 6 LEDs) are MAPPED onto the network's 8 inputs: a measured LED within 15 nm
+    /// of a trained one fills that slot, the rest are filled per MissingLedFill. Only the network sees the mapped inputs
+    /// -- every physics step (scan, LM, ladder) fits the REAL data at its own LEDs; the network only proposes.
+    /// </summary>
+    private static DenseTensor<float> NetworkInput(EllipsometryData data, JObject meta, Action<string> progress,
+        out int aIdx, out bool hasDepol)
+    {
+        var wlsMeta = meta["wavelengths_nm"].ToObject<double[]>();
+        int nWl = wlsMeta.Length;
+        if (data?.Wavelengths == null || data.N.Count == 0 || data.C.Count == 0 || data.S.Count == 0)
+            throw new InvalidOperationException("The AI fit needs measured N/C/S data (FS ellipsometer data).");
+        double aoi = meta["aoi_deg"].Value<double>();
+        int a = 0;
+        for (int i = 1; i < data.AnglesOfIncidence.Count && i < data.N.Count; i++)
+            if (Math.Abs(data.AnglesOfIncidence[i] - aoi) < Math.Abs(data.AnglesOfIncidence[a] - aoi)) a = i;
+        aIdx = a;
+        int nData = data.Wavelengths.Length;
+        if (nData != nWl && !AllowLedMapping)
+            throw new InvalidOperationException($"The AI model was trained on {nWl}-wavelength FS-8 data; this dataset has {nData} wavelengths (FS-1 data needs an FS-1 model).");
+        hasDepol = data.Depolarization != null && data.Depolarization.Count > a && data.Depolarization[a]?.Length == nData;
+        var chans = new[] { data.N[a], data.C[a], data.S[a], hasDepol ? data.Depolarization[a] : new double[nData] };
+        var mapped = MapToTrainedLeds(data.Wavelengths, chans, wlsMeta, MissingLedFill, out var filled);
+        if (filled.Count > 0)
+            progress?.Invoke($"{nData}-LED data: the AI's {string.Join(", ", filled.Select(w => $"{w:0}"))} nm inputs are " +
+                             (MissingLedFill == LedFill.Zero ? "zero" : "interpolated") + "; the fit uses the measured LEDs.");
+        var input = new DenseTensor<float>(new[] { 1, nWl, 4 });
+        for (int w = 0; w < nWl; w++)
+        {
+            input[0, w, 0] = (float)((mapped[0][w] + 1.0) / 2.0);
+            input[0, w, 1] = (float)((mapped[1][w] + 1.0) / 2.0);
+            input[0, w, 2] = (float)((mapped[2][w] + 1.0) / 2.0);
+            input[0, w, 3] = (float)Math.Clamp(mapped[3][w], 0.0, 1.0);
+        }
+        if (!hasDepol) progress?.Invoke("No depolarization in this data: the AI sees D = 0.");
+        return input;
+    }
+
     /// <summary>The classes this substrate's export covers (e.g. cauchy, taucLorentz).</summary>
     public static string[] Classes(string substrate)
     {
@@ -239,36 +295,9 @@ internal static class Fs8V2InferenceService
         Action<string> progress = null, CancellationToken ct = default, (IMaterialModel Material, string Label)? substrateOverride = null)
     {
         var meta = Experts(substrate).Meta;
-        var wlsMeta = meta["wavelengths_nm"].ToObject<double[]>();
-        int nWl = wlsMeta.Length;
-        if (data?.Wavelengths == null || data.N.Count == 0 || data.C.Count == 0 || data.S.Count == 0)
-            throw new InvalidOperationException("The AI fit needs measured N/C/S data (FS ellipsometer data).");
-        // the measured angle closest to the trained one; N,C,S -> (raw+1)/2, D as is. FS-8 data goes in as measured.
-        // Other LED sets (FS-1: 6 LEDs) are MAPPED onto the network's 8 inputs: a measured LED within 15 nm of a
-        // trained one fills that slot, the rest are filled per MissingLedFill. Only the network sees the mapped
-        // inputs -- every physics step (scan, LM, ladder) fits the REAL data at its own LEDs; the network only proposes.
+        int nWl = meta["wavelengths_nm"].ToObject<double[]>().Length;
         double aoi = meta["aoi_deg"].Value<double>();
-        int aIdx = 0;
-        for (int i = 1; i < data.AnglesOfIncidence.Count && i < data.N.Count; i++)
-            if (Math.Abs(data.AnglesOfIncidence[i] - aoi) < Math.Abs(data.AnglesOfIncidence[aIdx] - aoi)) aIdx = i;
-        int nData = data.Wavelengths.Length;
-        if (nData != nWl && !AllowLedMapping)
-            throw new InvalidOperationException($"The AI model was trained on {nWl}-wavelength FS-8 data; this dataset has {nData} wavelengths (FS-1 data needs an FS-1 model).");
-        bool hasDepol = data.Depolarization != null && data.Depolarization.Count > aIdx && data.Depolarization[aIdx]?.Length == nData;
-        var chans = new[] { data.N[aIdx], data.C[aIdx], data.S[aIdx], hasDepol ? data.Depolarization[aIdx] : new double[nData] };
-        var mapped = MapToTrainedLeds(data.Wavelengths, chans, wlsMeta, MissingLedFill, out var filled);
-        if (filled.Count > 0)
-            progress?.Invoke($"{nData}-LED data: the AI's {string.Join(", ", filled.Select(w => $"{w:0}"))} nm inputs are " +
-                             (MissingLedFill == LedFill.Zero ? "zero" : "interpolated") + "; the fit uses the measured LEDs.");
-        var input = new DenseTensor<float>(new[] { 1, nWl, 4 });
-        for (int w = 0; w < nWl; w++)
-        {
-            input[0, w, 0] = (float)((mapped[0][w] + 1.0) / 2.0);
-            input[0, w, 1] = (float)((mapped[1][w] + 1.0) / 2.0);
-            input[0, w, 2] = (float)((mapped[2][w] + 1.0) / 2.0);
-            input[0, w, 3] = (float)Math.Clamp(mapped[3][w], 0.0, 1.0);
-        }
-        if (!hasDepol) progress?.Invoke("No depolarization in this data: the AI sees D = 0.");
+        var input = NetworkInput(data, meta, progress, out int aIdx, out bool hasDepol);
 
         Dictionary<string, float[]> outs;
 
@@ -507,101 +536,11 @@ internal static class Fs8V2InferenceService
             int climb = Level(p.Class) - Level(pick.Class);
             if (climb > 0 && p.MseFinal + ScoreFloor <= Math.Pow(1 - EscalateGate, climb) * (pick.MseFinal + ScoreFloor)) pick = p;
         }
-        // a single film that needs a LARGE index gradient or a THICK roughness layer is a sign of a second layer (user
-        // rules: SiO2 on Si3N4 came out as one Cauchy with -51 % grading, RMSE 2.8, beside the right stack at 0.78;
-        // HfO2 on SrTiO3 as a TL with 16 nm roughness): the best stack then only has to clear ONE level's gate against
-        // it, not the full climb
-        var signs = SecondLayerSigns(pick);
-        if (signs.Count == 0 && !pick.Base.IsStack && IsHighIndex(pick.Final)
-            && (Film(pick.Final).Material is GradedModel { Inhomogeneity.Value: var gp } && Math.Abs(gp) >= LargeGradientPct
-                || pick.Final.Layers.Any(l => l.Material is EMAModel { IsRoughness: true } && l.Thickness.Value > LargeRoughnessNm)))
-            pick.Trail.Add($"Second layer? Not tested: a high-index film (n(633) > {HighIndexN633:0.00}) is often strongly graded " +
-                           "and rough -- its grading/roughness is no sign of a second layer.");
-        // ... unless another single film (at most one level up) fits as well WITHOUT such a sign: then the
-        // grading/roughness is the picked class imitating that film, not a second layer (1L-31 HfO2: Cauchy with -16.8 % grading 0.36 beside a plain
-        // Tauc-Lorentz at 0.34 went to a Cauchy-on-TL stack) -- that film is the pick
-        if (signs.Count > 0
-            && eligiblePaths.Where(p => !p.Base.IsStack && p != pick && p.MseFinal <= pick.MseFinal && SecondLayerSigns(p).Count == 0
-                                        && Level(p.Class) <= Level(pick.Class) + 1)   // one level: a TCO's Drude imitating a nitride is no answer either
-                .OrderBy(p => Level(p.Class)).ThenBy(p => p.MseFinal).FirstOrDefault() is { } plain)
-        {
-            string why = $"Second layer? The {ClassName(pick.Class)} needs {string.Join(" and ", signs)}, but the " +
-                         $"{ClassName(plain.Class)} fits as well without it (RMSE {plain.MseFinal:0.00} vs {pick.MseFinal:0.00}): " +
-                         $"no sign of a second layer -- the {ClassName(plain.Class)} is the pick.";
-            pick.Trail.Add(why);
-            plain.Trail.Add(why);
-            pick = plain;
-            signs.Clear();
-        }
-        bool poorOnly = false;
-        // opaque Si only: on glass / fused silica a poor single film is usually the backside or the glass type, which the
-        // glass step handles (2L-09 SiO2 on Ti3O5 on B270: the sign took fused silica with a free-under-layer stack at
-        // 20.9, and the B270 refit from the network's under-layer then ended at 54 vs 38.8)
-        if (substrate == "si" && !pick.Base.IsStack && pick.MseFinal >= PoorSingleFitFd)
-        {
-            poorOnly = signs.Count == 0;
-            signs.Add($"RMSE {pick.MseFinal:0.0} (>= {PoorSingleFitFd:0}: no single film fits)");
-        }
-        if (signs.Count > 0)
-        {
-            // DETECTION only: each stack is refitted with its under-layer's optics free too -- with them fixed at the
-            // network's guess the right stack can't compete (SiO2 on Si3N4: 0.78 free, worse than 2.1 fixed). The pick
-            // keeps the fixed-under-layer model; the user then defines the under-layer (prompt) or keeps the estimate.
-            // starts: each stack's final model AND its three best scanned candidates -- the final went through the ladder
-            // with the under-layer frozen and can sit in a poor minimum (HfO2 on SrTiO3: 3.4 from there, 0.44 fresh)
-            var detect = eligiblePaths.Where(p => p.Base.IsStack)
-                .SelectMany(p => candidates.Where(c => c.Class == p.Class).OrderBy(c => c.MseScan).Take(3)
-                    .Select(c => (Path: p, Start: c.Model)).Append((Path: p, Start: p.Final)))
-                .AsParallel().WithCancellation(ct).Select(s =>
-                {
-                    var m = s.Start.DeepClone<ModelObject>();
-                    if (recipe.Stacks[s.Path.Class].Bottom.Class is { } botCls) FitClassParams(StackLayers(m).Bottom, botCls);
-                    FitSteady(data, m, lmIterations, ct);
-                    double mse = NcsMse(data, m);
-                    // the free under-layer can take over and collapse the top (low-index film on fused silica: a 0.06 nm
-                    // "metal" on 8.9 nm Cauchy) -- still has to be a real stack
-                    if (StackViolation(s.Path.Class, m, recipe) != null) mse = double.MaxValue;
-                    return mse < s.Path.MseFinal ? (s.Path, Mse: mse, Model: m) : (s.Path, Mse: s.Path.MseFinal, Model: s.Path.Final);
-                }).ToList();
-            var best = detect.OrderBy(x => x.Mse).FirstOrDefault();
-            var stack = best.Path;
-            // gate on the RAW RMSE: with the +1 floor a 35 % cut is out of reach near the noise floor (HfO2 on Al2O3:
-            // the right stack 0.54 vs the graded Cauchy 0.98 needed 0.29)
-            double gate = poorOnly ? PoorFitGate : SecondLayerGate;
-            bool replace = stack != null && best.Mse <= (1 - gate) * pick.MseFinal;
-            var step = new Fs8V2LadderStep
-            {
-                Step = "Second layer?", Seed = string.Join(" + ", signs),
-                Fitted = stack == null ? "no two-layer stack" : $"{ClassName(stack.Class)} {ThicknessText(best.Model)} (under-layer optics free)",
-                MseBefore = pick.MseFinal, MseAfter = stack == null ? pick.MseFinal : best.Mse,
-                Decision = replace ? $"replaced by the two-layer stack ({gate:0%} gate)"
-                    : stack == null ? "rejected: no eligible two-layer stack" : $"rejected: the stack is not {gate:0%} better",
-            };
-            pick.Ladder.Add(step);
-            string line = $"Second layer? The {ClassName(pick.Class)} needs {string.Join(" and ", signs)}: a sign of a second " +
-                          $"layer. Best stack: {step.Fitted}, RMSE {step.MseAfter:0.00} vs {pick.MseFinal:0.00} -- " + step.Decision + ".";
-            pick.Trail.Add(line);
-            if (replace)
-            {
-                // the stack goes on from the detection fit: its thicknesses, and the under-layer's optics as refined
-                // there -- FIXED from here (only its thickness fits; the prompt lets the user define them instead)
-                var under = StackLayers(best.Model).Bottom;
-                LayerFactory.DisableFits(under.Material);
-                under.Thickness.Fit = true;
-                (stack.Final, stack.MseFinal) = PinSubSpectrumEg(data, best.Model, NcsMse(data, best.Model),
-                    lmIterations, stack.Trail, stack.Ladder, ct);
-                (stack.Final, stack.MseFinal) = PruneUnphysicalOscillators(data, stack.Final, stack.MseFinal,
-                    lmIterations, stack.Trail, stack.Ladder, ct);
-                (stack.Final, stack.MseFinal) = PruneInsensitiveOscillators(data, stack.Final, stack.MseFinal,
-                    lmIterations, stack.Trail, stack.Ladder, ct);
-                (stack.Final, stack.MseFinal) = PinSubSpectrumEg(data, stack.Final, stack.MseFinal,
-                    lmIterations, stack.Trail, stack.Ladder, ct);
-                stack.Score = (stack.MseFinal + ScoreFloor) * Math.Pow(occam, Level(stack.Class));
-                stack.Trail.Add(line);
-                stack.Trail.Add("The under-layer's optical constants: the AI's estimate refined in that detection fit, now fixed.");
-                pick = stack;
-            }
-        }
+        // opaque Si only for the poor-fit sign: on glass / fused silica a poor single film is usually the backside or the
+        // glass type, which the glass step handles (2L-09 SiO2 on Ti3O5 on B270: the sign took fused silica with a
+        // free-under-layer stack at 20.9, and the B270 refit from the network's under-layer then ended at 54 vs 38.8)
+        pick = SecondLayerStep(data, pick, eligiblePaths, candidates, recipe, poorFitSign: substrate == "si", Level,
+            p => p.Score = (p.MseFinal + ScoreFloor) * Math.Pow(occam, Level(p.Class)), lmIterations, ct);
         // a metal film picked ON a dielectric: the dielectric may be the metal's own oxide ON TOP (2L-02 Sc oxide 5.9 nm on
         // ScN 18.1 nm: metal 12.6 nm on 15.0 nm thermal SiO2 at 0.16, the flipped order 6.3 nm on 19.9 nm at 0.21) --
         // there is no trained class for it, so the picked stack is flipped and refitted; an air-exposed metal film
@@ -685,9 +624,112 @@ internal static class Fs8V2InferenceService
         int Level(string cls) => stackLevels.TryGetValue(cls, out var l) ? l : meta["class_levels"]?[cls]?.Value<int>() ?? 0;
     }
 
-    /// <summary>The stack class with the same two films in the other order ("cauchyOnTL" -> "tlOnCauchy"), or null.</summary>
+    /// <summary>
+    /// "Second layer?" (<see cref="Run"/>, <see cref="RunOnSubstrate"/>): a picked single film that needs a LARGE index
+    /// gradient or a THICK roughness layer is a sign of a second layer (user rules: SiO2 on Si3N4 came out as one Cauchy
+    /// with -51 % grading, RMSE 2.8, beside the right stack at 0.78; HfO2 on SrTiO3 as a TL with 16 nm roughness) -- and,
+    /// on an opaque substrate (<paramref name="poorFitSign"/>), so is a poor fit (RMSE &gt;= <see cref="PoorSingleFitFd"/>).
+    /// Each stack is then refitted with its under-layer's optics free too (detection), and the best only has to clear ONE
+    /// gate against the film, not the full Occam climb. Returns the pick: the stack when it cleared the gate (its
+    /// under-layer's optics as refined there, fixed from then on), else <paramref name="pick"/>.
+    /// </summary>
+    private static Fs8V2Path SecondLayerStep(EllipsometryData data, Fs8V2Path pick, List<Fs8V2Path> eligiblePaths,
+        List<Fs8V2Candidate> candidates, TrainingRecipe recipe, bool poorFitSign, Func<string, int> level,
+        Action<Fs8V2Path> rescore, int lmIterations, CancellationToken ct)
+    {
+        var signs = SecondLayerSigns(pick);
+        if (signs.Count == 0 && !pick.Base.IsStack && IsHighIndex(pick.Final)
+            && (Film(pick.Final).Material is GradedModel { Inhomogeneity.Value: var gp } && Math.Abs(gp) >= LargeGradientPct
+                || pick.Final.Layers.Any(l => l.Material is EMAModel { IsRoughness: true } && l.Thickness.Value > LargeRoughnessNm)))
+            pick.Trail.Add($"Second layer? Not tested: a high-index film (n(633) > {HighIndexN633:0.00}) is often strongly graded " +
+                           "and rough -- its grading/roughness is no sign of a second layer.");
+        // ... unless another single film (at most one level up) fits as well WITHOUT such a sign: then the
+        // grading/roughness is the picked class imitating that film, not a second layer (1L-31 HfO2: Cauchy with -16.8 % grading 0.36 beside a plain
+        // Tauc-Lorentz at 0.34 went to a Cauchy-on-TL stack) -- that film is the pick
+        if (signs.Count > 0
+            && eligiblePaths.Where(p => !p.Base.IsStack && p != pick && p.MseFinal <= pick.MseFinal && SecondLayerSigns(p).Count == 0
+                                        && level(p.Class) <= level(pick.Class) + 1)   // one level: a TCO's Drude imitating a nitride is no answer either
+                .OrderBy(p => level(p.Class)).ThenBy(p => p.MseFinal).FirstOrDefault() is { } plain)
+        {
+            string why = $"Second layer? The {ClassName(pick.Class)} needs {string.Join(" and ", signs)}, but the " +
+                         $"{ClassName(plain.Class)} fits as well without it (RMSE {plain.MseFinal:0.00} vs {pick.MseFinal:0.00}): " +
+                         $"no sign of a second layer -- the {ClassName(plain.Class)} is the pick.";
+            pick.Trail.Add(why);
+            plain.Trail.Add(why);
+            pick = plain;
+            signs.Clear();
+        }
+        bool poorOnly = false;
+        if (poorFitSign && !pick.Base.IsStack && pick.MseFinal >= PoorSingleFitFd)
+        {
+            poorOnly = signs.Count == 0;
+            signs.Add($"RMSE {pick.MseFinal:0.0} (>= {PoorSingleFitFd:0}: no single film fits)");
+        }
+        if (signs.Count == 0) return pick;
+        // DETECTION only: each stack is refitted with its under-layer's optics free too -- with them fixed at the
+        // network's guess the right stack can't compete (SiO2 on Si3N4: 0.78 free, worse than 2.1 fixed). The pick
+        // keeps the fixed-under-layer model; the user then defines the under-layer (prompt) or keeps the estimate.
+        // starts: each stack's final model AND its three best scanned candidates -- the final went through the ladder
+        // with the under-layer frozen and can sit in a poor minimum (HfO2 on SrTiO3: 3.4 from there, 0.44 fresh)
+        var detect = eligiblePaths.Where(p => p.Base.IsStack)
+            .SelectMany(p => candidates.Where(c => c.Class == p.Class).OrderBy(c => c.MseScan).Take(3)
+                .Select(c => (Path: p, Start: c.Model)).Append((Path: p, Start: p.Final)))
+            .AsParallel().WithCancellation(ct).Select(s =>
+            {
+                var m = s.Start.DeepClone<ModelObject>();
+                if (recipe.Stacks[s.Path.Class].Bottom.Class is { } botCls) FitClassParams(StackLayers(m).Bottom, botCls);
+                FitSteady(data, m, lmIterations, ct);
+                double mse = NcsMse(data, m);
+                // the free under-layer can take over and collapse the top (low-index film on fused silica: a 0.06 nm
+                // "metal" on 8.9 nm Cauchy) -- still has to be a real stack
+                if (StackViolation(s.Path.Class, m, recipe) != null) mse = double.MaxValue;
+                return mse < s.Path.MseFinal ? (s.Path, Mse: mse, Model: m) : (s.Path, Mse: s.Path.MseFinal, Model: s.Path.Final);
+            }).ToList();
+        var best = detect.OrderBy(x => x.Mse).FirstOrDefault();
+        var stack = best.Path;
+        // gate on the RAW RMSE: with the +1 floor a 35 % cut is out of reach near the noise floor (HfO2 on Al2O3:
+        // the right stack 0.54 vs the graded Cauchy 0.98 needed 0.29)
+        double gate = poorOnly ? PoorFitGate : SecondLayerGate;
+        bool replace = stack != null && best.Mse <= (1 - gate) * pick.MseFinal;
+        var step = new Fs8V2LadderStep
+        {
+            Step = "Second layer?", Seed = string.Join(" + ", signs),
+            Fitted = stack == null ? "no two-layer stack" : $"{ClassName(stack.Class)} {ThicknessText(best.Model)} (under-layer optics free)",
+            MseBefore = pick.MseFinal, MseAfter = stack == null ? pick.MseFinal : best.Mse,
+            Decision = replace ? $"replaced by the two-layer stack ({gate:0%} gate)"
+                : stack == null ? "rejected: no eligible two-layer stack" : $"rejected: the stack is not {gate:0%} better",
+        };
+        pick.Ladder.Add(step);
+        string line = $"Second layer? The {ClassName(pick.Class)} needs {string.Join(" and ", signs)}: a sign of a second " +
+                      $"layer. Best stack: {step.Fitted}, RMSE {step.MseAfter:0.00} vs {pick.MseFinal:0.00} -- " + step.Decision + ".";
+        pick.Trail.Add(line);
+        if (!replace) return pick;
+        // the stack goes on from the detection fit: its thicknesses, and the under-layer's optics as refined
+        // there -- FIXED from here (only its thickness fits; the prompt lets the user define them instead)
+        var under = StackLayers(best.Model).Bottom;
+        LayerFactory.DisableFits(under.Material);
+        under.Thickness.Fit = true;
+        (stack.Final, stack.MseFinal) = PinSubSpectrumEg(data, best.Model, NcsMse(data, best.Model),
+            lmIterations, stack.Trail, stack.Ladder, ct);
+        (stack.Final, stack.MseFinal) = PruneUnphysicalOscillators(data, stack.Final, stack.MseFinal,
+            lmIterations, stack.Trail, stack.Ladder, ct);
+        (stack.Final, stack.MseFinal) = PruneInsensitiveOscillators(data, stack.Final, stack.MseFinal,
+            lmIterations, stack.Trail, stack.Ladder, ct);
+        (stack.Final, stack.MseFinal) = PinSubSpectrumEg(data, stack.Final, stack.MseFinal,
+            lmIterations, stack.Trail, stack.Ladder, ct);
+        rescore(stack);
+        stack.Trail.Add(line);
+        stack.Trail.Add("The under-layer's optical constants: the AI's estimate refined in that detection fit, now fixed.");
+        return stack;
+    }
+
+    /// <summary>The stack class with the same two films in the other order ("cauchyOnTL" -> "tlOnCauchy"; on a given
+    /// substrate "cauchyOnTLOnMetal" -> "tlOnCauchyOnMetal"), or null (one film on a substrate, "cauchyOnMetal", has none).</summary>
     public static string OrderMirror(string cls)
     {
+        const string OnSub = "OnMetal";
+        if (cls != null && cls.EndsWith(OnSub, StringComparison.Ordinal))
+            return OrderMirror(cls[..^OnSub.Length]) is { } films ? films + OnSub : null;
         var m = System.Text.RegularExpressions.Regex.Match(cls ?? "", "^([a-z]+)On([A-Z][A-Za-z0-9]*)$");
         if (!m.Success) return null;
         string top = m.Groups[1].Value, bot = m.Groups[2].Value;
@@ -855,15 +897,20 @@ internal static class Fs8V2InferenceService
 
     /// <summary>
     /// The AI fit on the USER's substrate (a metal, semiconductor... from the library or a saved layer), its optical
-    /// constants FIXED: a film on a bulk metal, Cauchy or Tauc-Lorentz (the film-on-metal experts of
-    /// <paramref name="from"/>). Starts: each expert's top-K thicknesses and the global thickness-scan minima with its
-    /// film optics, plus the detection fit's film; scanned, the best few LM-fitted, each film type's ladder, then the
-    /// usual pick (the simpler film stands unless a higher level cuts RMSE + 1 by 35 % per level).
+    /// constants FIXED. With the substrate-known experts (<see cref="KnownSubstrateAvailable"/>) the networks are given its
+    /// n, k at the LEDs and propose one film (Cauchy, Tauc-Lorentz) and two films (Cauchy on Tauc-Lorentz, Tauc-Lorentz on
+    /// Cauchy, Cauchy on Cauchy) on it: one film at its top-K thicknesses and the global thickness-scan minima with its
+    /// optics, two films at their top-K x top-K thickness pairs (2-D scan, the under-layer's optics fixed at the AI's
+    /// estimate as on Si); plus the detection fit's film. Without them: the film-on-metal experts' film optics of
+    /// <paramref name="from"/>. Then the best few LM-fitted, each class's ladder, and the usual pick: the simplest stands
+    /// unless a higher level cuts RMSE + 1 by 35 % per level (one film: its class's level; two films: their levels + 2);
+    /// two films in either order are compared with the under-layer's optics free.
     /// </summary>
     public static Fs8V2Result RunOnSubstrate(EllipsometryData data, Fs8V2Result from, IMaterialModel substrate, string label,
         int lmIterations = 25, int lmCandidates = 6, Action<string> progress = null, CancellationToken ct = default)
     {
-        if (from.MetalSubstrateCandidates.Count == 0) throw new InvalidOperationException("This AI model has no film-on-metal experts.");
+        bool known = KnownSubstrateAvailable;
+        if (!known && from.MetalSubstrateCandidates.Count == 0) throw new InvalidOperationException("This AI model has no film-on-metal experts.");
         var meta = Experts(from.Substrate).Meta;
         var recipe = TrainingRecipe.Load();
         var floor = meta["complexity_floor"]?.ToObject<Dictionary<string, double>>() ?? new();
@@ -874,40 +921,133 @@ internal static class Fs8V2InferenceService
         var depol = data.Depolarization != null && data.Depolarization.Count > aIdx
                     && data.Depolarization[aIdx]?.Length == data.Wavelengths.Length ? data.Depolarization[aIdx] : null;
 
-        ModelObject OnSubstrate(ModelObject template, RecipeStack rs, double d)
+        var subMat = substrate.DeepClone<IMaterialModel>();
+        LayerFactory.DisableFits(subMat);
+        // a model on the user's substrate: its layer replaces the template's substrate (optics fixed)
+        ModelObject OnSubstrate(ModelObject template)
         {
             var m = template.DeepClone<ModelObject>();
             int si = m.Layers.FindIndex(l => l.IsSubstrate);
-            var mat = substrate.DeepClone<IMaterialModel>();
-            LayerFactory.DisableFits(mat);
-            m.Layers[si] = LayerFactory.CreateSubstrate(mat, label);
+            m.Layers[si] = LayerFactory.CreateSubstrate(subMat.DeepClone<IMaterialModel>(), label);
             LayerFactory.RecalculateLayerIndices(m);
+            return m;
+        }
+        // one film on it at thickness d: the film's thickness and training parameters fit
+        ModelObject FilmAt(ModelObject template, RecipeStack rs, double d)
+        {
+            var m = OnSubstrate(template);
             PrepareFilmOnSubstrate(m, rs, substrateFree: false);
             Film(m).Thickness.Value = d;
             return m;
         }
 
-        progress?.Invoke($"Fitting the film on {label}...");
+        progress?.Invoke($"Fitting the films on {label}...");
+        var predicted = new Dictionary<string, Dictionary<string, double>>(from.Predicted);
+        var levels = new Dictionary<string, int>();
+        var notes = new List<string>();
         var cands = new List<Fs8V2Candidate>();
+        if (known)
+        {
+            var km = KnownSub().Meta;
+            var wl = km["wavelengths_nm"].ToObject<double[]>();
+            var (nS, kS, _) = subMat.CalculateOpticalConstants(wl);
+            var nk = new DenseTensor<float>(new[] { 1, wl.Length, 2 });
+            for (int w = 0; w < wl.Length; w++) { nk[0, w, 0] = (float)nS[w]; nk[0, w, 1] = (float)kS[w]; }
+            if (km["sub_nk_range"] is JObject rg)
+            {
+                double nLo = rg["n"][0].Value<double>(), nHi = rg["n"][1].Value<double>();
+                double kLo = rg["k"][0].Value<double>(), kHi = rg["k"][1].Value<double>();
+                if (nS.Any(v => v < nLo || v > nHi) || kS.Any(v => v < kLo || v > kHi))
+                    notes.Add($"{label}: n {nS.Min():0.00}-{nS.Max():0.00}, k {kS.Min():0.00}-{kS.Max():0.00} at the LEDs, partly outside " +
+                              $"the substrates the AI was trained on (n {nLo:0.00}-{nHi:0.0}, k {kLo:0.00}-{kHi:0.0}): its proposals are less reliable.");
+            }
+            var input = NetworkInput(data, km, null, out _, out _);
+            Dictionary<string, float[]> so;
+            using (var res = KnownSub().Session.Run(new[] { NamedOnnxValue.CreateFromTensor("ncsd01", input), NamedOnnxValue.CreateFromTensor("sub_nk", nk) }))
+                so = res.ToDictionary(r => r.Name, r => r.AsEnumerable<float>().ToArray());
+            string layersDir = Path.Combine(FilmSenseStudio.Services.AppPaths.ResourceFolder, "layers");
+            var (oxide, _) = MaterialFileLoader.Load(Path.Combine(layersDir, NativeOxideMaterial));
+            var subLayer = LayerFactory.CreateSubstrate(subMat.DeepClone<IMaterialModel>(), label);
+            foreach (var st in km["stacks"].ToObject<string[]>())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!recipe.Stacks.TryGetValue(st, out var rs)) continue;
+                levels[st] = km["class_levels"]?[st]?.Value<int>() ?? 0;
+                var sampler = new TrainingStackSampler(recipe, st, "si", data.Wavelengths, subLayer, oxide, layersDir);
+                var phys = Decode((JArray)km["targets"][st], so[$"params_{st}"]);
+                predicted[st] = phys;
+                var labels = km["labels"][st].ToObject<string[]>().ToDictionary(n => n, n => phys[n]);
+                // the network has no substrate labels (the substrate is given): placeholders for the training's builder,
+                // whose substrate layer the user's then replaces
+                var bounds = sampler.LabelBounds;
+                foreach (var n in sampler.LabelNames.Where(n => !n.StartsWith("Thickness", StringComparison.Ordinal) && !labels.ContainsKey(n)))
+                    labels[n] = bounds.TryGetValue(n, out var r) ? 0.5 * (r.Lo + r.Hi) : 0;
+                var cx = km["complexities"][st].ToObject<string[]>().ToDictionary(n => n, n => 0.0);
+                float[] dt = so[$"thick_topk_top_{st}"], pt = so[$"thick_topk_prob_top_{st}"];
+                if (rs.Bottom.AsSubstrate)
+                {
+                    // one film: its top-K thicknesses, then the global thickness-scan minima with its optics
+                    labels["Thickness_top"] = dt[0];
+                    labels["Thickness_bot"] = 0;
+                    var template = sampler.BuildModel(labels, cx);
+                    for (int a = 0; a < dt.Length; a++)
+                    {
+                        var m = FilmAt(template, rs, dt[a]);
+                        cands.Add(new Fs8V2Candidate { Class = st, Rank = a + 1, Probability = pt[a], ThicknessAi = dt[a], Model = m, MseAi = NcsMse(data, m) });
+                    }
+                    foreach (var d in GlobalMinima(data, FilmAt(template, rs, dt[0]), 1.0, TopDMax(rs, recipe), 4))
+                    {
+                        if (dt.Any(x => Math.Abs(x - d) <= 0.10 * Math.Max(x, d))) continue;
+                        var m = FilmAt(template, rs, d);
+                        cands.Add(new Fs8V2Candidate { Class = st, ThicknessAi = d, Model = m, MseAi = NcsMse(data, m) });
+                    }
+                    continue;
+                }
+                // two films: every top-K x top-K thickness pair
+                float[] db = so[$"thick_topk_bot_{st}"], pb = so[$"thick_topk_prob_bot_{st}"];
+                for (int a = 0; a < dt.Length; a++)
+                    for (int b = 0; b < db.Length; b++)
+                    {
+                        labels["Thickness_top"] = dt[a];
+                        labels["Thickness_bot"] = db[b];
+                        var m = OnSubstrate(sampler.BuildModel(labels, cx));
+                        PrepareStackForApp(m, rs);
+                        cands.Add(new Fs8V2Candidate
+                        {
+                            Class = st, Rank = a + 1, RankBot = b + 1, Probability = pt[a] * pb[b],
+                            ThicknessAi = dt[a], ThicknessAiBot = db[b], Model = m, MseAi = NcsMse(data, m),
+                        });
+                    }
+            }
+        }
         foreach (var g in from.MetalSubstrateCandidates.GroupBy(c => c.Class))
         {
             var rs = recipe.Stacks[g.Key];
-            // the network's film optics (rank 1's model before the detection fit changed it is rebuilt by the thickness
-            // reset; the detection-fitted film is one more start)
-            var net = g.Where(c => double.IsNaN(c.MseFit) || c.MseFit >= c.MseScan).Select(c => c.Model).FirstOrDefault() ?? g.First().Model;
-            var starts = g.Select(c => (Model: net, D: c.ThicknessAi)).ToList();
-            foreach (var d in GlobalMinima(data, OnSubstrate(net, rs, g.First().ThicknessAi), 1.0, TopDMax(rs, recipe), 4))
-                if (!starts.Any(s => Math.Abs(s.D - d) <= 0.10 * Math.Max(s.D, d))) starts.Add((net, d));
-            var fitted = g.OrderBy(Fin).First().Model;
-            starts.Add((fitted, Film(fitted).Thickness.Value));
-            foreach (var (model, d) in starts)
+            if (!known)
             {
-                var m = OnSubstrate(model, rs, d);
-                cands.Add(new Fs8V2Candidate { Class = g.Key, ThicknessAi = d, Model = m, MseAi = NcsMse(data, m) });
+                // the network's film optics (rank 1's model before the detection fit changed it is rebuilt by the
+                // thickness reset) at each top-K thickness and the global thickness-scan minima
+                var net = g.Where(c => double.IsNaN(c.MseFit) || c.MseFit >= c.MseScan).Select(c => c.Model).FirstOrDefault() ?? g.First().Model;
+                var starts = g.Select(c => c.ThicknessAi).ToList();
+                foreach (var d in GlobalMinima(data, FilmAt(net, rs, g.First().ThicknessAi), 1.0, TopDMax(rs, recipe), 4))
+                    if (!starts.Any(s => Math.Abs(s - d) <= 0.10 * Math.Max(s, d))) starts.Add(d);
+                foreach (var d in starts)
+                {
+                    var m = FilmAt(net, rs, d);
+                    cands.Add(new Fs8V2Candidate { Class = g.Key, ThicknessAi = d, Model = m, MseAi = NcsMse(data, m) });
+                }
             }
+            // the detection fit's film (substrate optics free there) is one more start
+            var fitted = g.OrderBy(Fin).First().Model;
+            var mf = FilmAt(fitted, rs, Film(fitted).Thickness.Value);
+            cands.Add(new Fs8V2Candidate { Class = g.Key, ThicknessAi = Film(fitted).Thickness.Value, Model = mf, MseAi = NcsMse(data, mf) });
         }
         var po = new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2) };
-        Parallel.ForEach(cands, po, c => ScanThickness(data, c));
+        Parallel.ForEach(cands, po, c =>
+        {
+            if (c.IsStack) ScanStack(data, c);
+            else ScanThickness(data, c);
+        });
         Parallel.ForEach(cands.OrderBy(c => c.MseScan).Take(lmCandidates)
             .Concat(cands.GroupBy(c => c.Class).Select(g => g.OrderBy(c => c.MseScan).First())).Distinct(), po, c =>
         {
@@ -918,31 +1058,62 @@ internal static class Fs8V2InferenceService
         });
 
         progress?.Invoke($"Checking complexities on {label}...");
-        int Level(string st) => meta["class_levels"]?[recipe.Stacks[st].Top.Class]?.Value<int>() ?? 0;
+        // one film: its class's level (the experts'); two films: the export's (their levels + 2)
+        int Level(string st) => levels.TryGetValue(st, out var l) ? l : meta["class_levels"]?[recipe.Stacks[st].Top.Class]?.Value<int>() ?? 0;
         var paths = cands.GroupBy(c => c.Class).Select(g => new Fs8V2Path { Class = g.Key, Base = g.OrderBy(Fin).First() }).ToList();
         Parallel.ForEach(paths, po, p =>
         {
             p.Trail.Add($"Substrate: {label}, defined by you (optical constants fixed).");
+            p.Trail.AddRange(notes);
+            // grading on the film or a stack's top (the under-layer's optics stay fixed: user rule)
             string grade = recipe.Stacks[p.Class].GradeLayer == "top" ? "top" : null;
-            (p.Final, p.MseBase, p.MseFinal) = DecideComplexities(data, p.Base.Model, from.Predicted[p.Class], floor,
-                "metal", depol, lmIterations, p.Trail, p.Ladder, ct, grade);
+            (p.Final, p.MseBase, p.MseFinal) = DecideComplexities(data, p.Base.Model,
+                predicted.TryGetValue(p.Class, out var pr) ? pr : new(), floor, "metal", depol, lmIterations, p.Trail, p.Ladder, ct, grade);
             p.Level = Level(p.Class);
             p.Score = p.MseFinal;
+            if (p.Base.IsStack && StackViolation(p.Class, p.Final, recipe) is { } why)
+            {
+                p.NotClass = why;
+                p.Trail.Add($"Not a {ClassName(p.Class)} after the fit: {why} -- not eligible for the pick.");
+            }
         });
-        var byLevel = paths.OrderBy(p => p.Level).ThenBy(p => p.MseFinal).ToList();
+        var eligible = paths.Where(p => p.NotClass == null).ToList();
+        if (eligible.Count == 0) eligible = paths;
+        var byLevel = eligible.OrderBy(p => p.Level).ThenBy(p => p.MseFinal).ToList();
         var pick = byLevel[0];
         foreach (var p in byLevel.Skip(1))
         {
             int climb = p.Level - pick.Level;
             if (climb > 0 && p.MseFinal + 1.0 <= Math.Pow(1 - 0.35, climb) * (pick.MseFinal + 1.0)) pick = p;
         }
-        pick.Trail.Insert(1, $"Film chosen on {label}: " + string.Join(", ",
-            paths.Select(p => $"{ClassName(p.Class)} {ThicknessText(p.Final)} RMSE {p.MseFinal:0.00}")) + ".");
+        // a single film with signs of a second layer (large grading, thick roughness, or a poor fit: the user's substrate is
+        // opaque, as Si): the two-film paths, refitted with their under-layer's optics free, only have to clear one gate
+        pick = SecondLayerStep(data, pick, eligible, cands, recipe, poorFitSign: true, Level, p => p.Score = p.MseFinal, lmIterations, ct);
+        // two films in the other order (Cauchy on Tauc-Lorentz vs Tauc-Lorentz on Cauchy): each holds its under-layer's
+        // optics at the network's estimate, so both are compared with them freed, as on Si
+        if (pick.Base.IsStack && OrderMirror(pick.Class) is { } mirrorCls
+            && eligible.FirstOrDefault(p => p.Class == mirrorCls && p != pick) is { } mirror && !ct.IsCancellationRequested)
+        {
+            progress?.Invoke("Checking the stack order...");
+            double fp = FreeUnderlayerMse(data, pick.Final, lmIterations, ct), fm = FreeUnderlayerMse(data, mirror.Final, lmIterations, ct);
+            bool swap = fm < fp;
+            string line = $"Stack order (under-layer optics freed for the comparison): {ClassName(pick.Class)} RMSE {fp:0.00}, " +
+                          $"{ClassName(mirror.Class)} {fm:0.00} -- {(swap ? $"{ClassName(mirror.Class)} taken" : "kept")}.";
+            pick.Trail.Add(line);
+            if (swap)
+            {
+                mirror.Trail.Add(line);
+                pick = mirror;
+            }
+        }
+        pick.Trail.Insert(1, $"Chosen on {label}: " + string.Join(", ", paths.OrderBy(p => p.Level).Select(p =>
+            $"{ClassName(p.Class)} {ThicknessText(p.Final)} RMSE {p.MseFinal:0.00}" + (p.NotClass != null ? " (not eligible)" : ""))) + ".");
         var result = new Fs8V2Result
         {
             Substrate = from.Substrate, SubstrateNote = $"Substrate: {label}, defined by you (optical constants fixed).",
-            Predicted = from.Predicted, RouterProb = from.RouterProb, Candidates = cands.OrderBy(Fin).ToList(),
-            Paths = new[] { pick }.Concat(paths.Where(p => p != pick)).ToList(), Best = pick.Base,
+            Predicted = predicted, RouterProb = from.RouterProb, Candidates = cands.OrderBy(Fin).ToList(),
+            Paths = new[] { pick }.Concat(paths.Where(p => p != pick).OrderBy(p => p.Score)).ToList(), Best = pick.Base,
+            FitSubstrateKey = "metal", Levels = paths.ToDictionary(p => p.Class, p => p.Level),
         };
         (result.Final, result.MseBase, result.MseFinal, result.Trail, result.Ladder) = (pick.Final, pick.MseBase, pick.MseFinal, pick.Trail, pick.Ladder);
         return result;
@@ -2039,7 +2210,7 @@ internal static class Fs8V2InferenceService
         p.Trail.Add(best.BottomNote);
         string grade = rs.GradeLayer == "top" ? "top" : null;
         (p.Final, p.MseBase, p.MseFinal) = DecideComplexities(data, best.Model, result.Predicted[path.Class], floor,
-            result.Substrate, depol, lmIterations, p.Trail, p.Ladder, ct, grade);
+            result.FitSubstrateKey ?? result.Substrate, depol, lmIterations, p.Trail, p.Ladder, ct, grade);
         p.Score = p.MseFinal;
         p.NotClass = StackViolation(path.Class, p.Final, TrainingRecipe.Load());
         return p;
@@ -2054,8 +2225,10 @@ internal static class Fs8V2InferenceService
     public static Fs8V2Path RefitStacksWithUnderlayer(EllipsometryData data, Fs8V2Result result, IMaterialModel underlayer,
         string label, Action<string> progress = null, CancellationToken ct = default)
     {
-        var stackMeta = Stacks(result.Substrate).Meta;
-        int Level(string st) => stackMeta["class_levels"]?[st]?.Value<int>() ?? 2;
+        // the fit on the user's substrate carries its own levels (two films on it: their levels + 2)
+        var stackMeta = result.Levels == null ? Stacks(result.Substrate).Meta : null;
+        int Level(string st) => result.Levels != null && result.Levels.TryGetValue(st, out var l) ? l
+            : stackMeta?["class_levels"]?[st]?.Value<int>() ?? 2;
         var refits = result.Paths.Where(p => p.Base.IsStack).GroupBy(p => p.Class).Select(g => g.First())
             .Select(p => RefitStackWithUnderlayer(data, result, p, underlayer, label, progress: progress, ct: ct)).ToList();
         if (refits.Count == 0) throw new InvalidOperationException("The AI fit has no two-layer stack to refit.");
@@ -2862,6 +3035,9 @@ internal static class Fs8V2InferenceService
         "cauchyOnTL" => "Cauchy on Tauc-Lorentz", "tlOnCauchy" => "Tauc-Lorentz on Cauchy", "cauchyOnCauchy" => "Cauchy on Cauchy",
         "metalOnCauchy" => "Metal on Cauchy", "metalOnSiO2" => "Metal on thermal SiO2",
         "cauchyOnMetal" => "Cauchy on a metal substrate", "tlOnMetal" => "Tauc-Lorentz on a metal substrate",
+        "cauchyOnTLOnMetal" => "Cauchy on Tauc-Lorentz on a metal substrate",
+        "tlOnCauchyOnMetal" => "Tauc-Lorentz on Cauchy on a metal substrate",
+        "cauchyOnCauchyOnMetal" => "Cauchy on Cauchy on a metal substrate",
         "oxideOnMetal" => "Oxide on a metal film", _ => cls,
     };
 

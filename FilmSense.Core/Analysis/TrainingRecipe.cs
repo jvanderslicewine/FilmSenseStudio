@@ -113,6 +113,15 @@ internal sealed class RecipeStack
     public bool OnSubstrate(string sub) => Substrates == null || Substrates.Count == 0 ? sub == "si" : Substrates.Contains(sub);
     public RecipeStackLayer Top { get; set; }
     public RecipeStackLayer Bottom { get; set; }
+    /// <summary>A sampled substrate UNDER both layers (two films on a bulk metal: cauchyOnTLOnMetal, tlOnCauchyOnMetal): a
+    /// recipe class (or a fixed library file), semi-infinite, replacing the file set's substrate as
+    /// <see cref="RecipeStackLayer.AsSubstrate"/> does under one film. Labels sub_*; light reaches it only where
+    /// opaque_bot = 0, so the trainer masks them otherwise.</summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public RecipeStackLayer Bulk { get; set; }
+    /// <summary>The file set's substrate is replaced (an AsSubstrate bottom or a <see cref="Bulk"/>): no native oxide, no backside.</summary>
+    [JsonIgnore]
+    public bool ReplacesSubstrate => Bottom?.AsSubstrate == true || Bulk != null;
     /// <summary>When set, the stack thickness is sampled from this and split by a top fraction in <see cref="SplitFrac"/>.</summary>
     public RecipeThickness Total { get; set; }
     public double[] SplitFrac { get; set; } = { 0.05, 0.95 };
@@ -544,7 +553,8 @@ internal sealed class TrainingRecipeSampler : IRecipeSampler
 /// <see cref="TrainingRecipeSampler"/>) or a fixed library file (thickness only). Thickness: a stack total split by a
 /// top fraction (each layer within its dMin..dMax), or each layer's own mixture. Dielectric/dielectric rows need index
 /// contrast. Complexities: roughness on the top surface, grading on the stack's grade layer, non-uniformity on the
-/// whole stack. Labels: Thickness_top, Thickness_bot, top_*, bot_*; flags opaque_top, opaque_bot.
+/// whole stack. Labels: Thickness_top, Thickness_bot, top_*, bot_* (and sub_* for a sampled bulk substrate under both
+/// layers, <see cref="RecipeStack.Bulk"/>); flags opaque_top, opaque_bot.
 /// </summary>
 internal sealed class TrainingStackSampler : IRecipeSampler
 {
@@ -553,8 +563,8 @@ internal sealed class TrainingStackSampler : IRecipeSampler
     private readonly double[] _wls;
     private readonly LayerModel _substrateLayer;
     private readonly IMaterialModel _oxide;
-    private readonly TrainingRecipeSampler _top, _bot;      // null for a fixed-file layer
-    private readonly IMaterialModel _topFixed, _botFixed;
+    private readonly TrainingRecipeSampler _top, _bot, _sub;      // null for a fixed-file layer (_sub: also with no bulk)
+    private readonly IMaterialModel _topFixed, _botFixed, _subFixed;
     private readonly List<(string Name, RecipeRange Range)> _nuis;
     private readonly Dictionary<string, double> _fixedNuis;
     private readonly double[] _nSub;                         // substrate n at the LEDs (substrate-contrast filter)
@@ -569,8 +579,10 @@ internal sealed class TrainingStackSampler : IRecipeSampler
         _substrateLayer = substrateLayer;
         _oxide = nativeOxide;
         (_top, _topFixed) = Layer(_st.Top);
-        _nSub = _st.SubstrateContrastMinN > 0 ? substrateLayer.Material.CalculateOpticalConstants(wavelengths).n : null;
+        // (a bulk substrate's optics vary per row: Sample checks the contrast against each row's own)
+        _nSub = _st.SubstrateContrastMinN > 0 && _st.Bulk == null ? substrateLayer.Material.CalculateOpticalConstants(wavelengths).n : null;
         (_bot, _botFixed) = Layer(_st.Bottom);
+        if (_st.Bulk != null) (_sub, _subFixed) = Layer(_st.Bulk);
 
         (TrainingRecipeSampler, IMaterialModel) Layer(RecipeStackLayer l) => l.Class != null
             ? (new TrainingRecipeSampler(recipe, l.Class, substrate, wavelengths, substrateLayer, nativeOxide), null)
@@ -585,7 +597,8 @@ internal sealed class TrainingStackSampler : IRecipeSampler
             var r = _st.Nuisance != null && _st.Nuisance.TryGetValue(name, out var o) ? o : r0;
             if (r == null || (r.Substrates != null && !r.Substrates.Contains(substrate))) continue;
             if (name == "gradingPct" && _st.GradeLayer == null) continue;
-            if (name == "nativeOxideNm" && !_st.NativeOxide) continue;
+            if (name == "nativeOxideNm" && (!_st.NativeOxide || _st.ReplacesSubstrate)) continue;
+            if (name == "backsidePct" && _st.ReplacesSubstrate) continue;   // an opaque bulk substrate has no backside
             if (r.IsFixed) _fixedNuis[name] = r.Value!.Value;
             else _nuis.Add((name, r));
         }
@@ -603,7 +616,8 @@ internal sealed class TrainingStackSampler : IRecipeSampler
 
     public IReadOnlyList<string> LabelNames => new[] { "Thickness_top", "Thickness_bot" }
         .Concat(LayerLabels(_top).Select(n => "top_" + n))
-        .Concat(LayerLabels(_bot).Select(n => "bot_" + n)).ToList();
+        .Concat(LayerLabels(_bot).Select(n => "bot_" + n))
+        .Concat(LayerLabels(_sub).Select(n => "sub_" + n)).ToList();
 
     private static IEnumerable<string> LayerLabels(TrainingRecipeSampler s) =>
         s == null ? Array.Empty<string>() : s.LabelNames.Where(n => n != "Thickness");
@@ -619,6 +633,7 @@ internal sealed class TrainingStackSampler : IRecipeSampler
             var b = new Dictionary<string, RecipeRange>();
             if (_top != null) foreach (var (k, v) in _top.LabelBounds) b["top_" + k] = v;
             if (_bot != null) foreach (var (k, v) in _bot.LabelBounds) b["bot_" + k] = v;
+            if (_sub != null) foreach (var (k, v) in _sub.LabelBounds) b["sub_" + k] = v;
             return b;
         }
     }
@@ -654,9 +669,20 @@ internal sealed class TrainingStackSampler : IRecipeSampler
         if (top == null) return null;
         var bot = _bot != null ? _bot.SampleFilm(Next, pBot) : _botFixed.DeepClone<IMaterialModel>();
         if (bot == null) return null;
+        // a bulk substrate under both layers: sampled like its class too, after the two layers
+        var pSub = new Dictionary<string, double>();
+        IMaterialModel sub = null;
+        if (_st.Bulk != null)
+        {
+            sub = _sub != null ? _sub.SampleFilm(Next, pSub) : _subFixed.DeepClone<IMaterialModel>();
+            if (sub == null) return null;
+        }
         if (!Optics(_top, top, out var nT, out var kT) || !Optics(_bot, bot, out var nB, out var kB)) return null;
+        double[] nS = null, kS = null;
+        if (sub != null && !Optics(_sub, sub, out nS, out kS)) return null;
         foreach (var (k, v) in pTop) row.Labels["top_" + k] = v;
         foreach (var (k, v) in pBot) row.Labels["bot_" + k] = v;
+        foreach (var (k, v) in pSub) row.Labels["sub_" + k] = v;
 
         // two transparent-ish layers with no index contrast are optically one film: the split can't be learned
         if (_st.ContrastMinN > 0 && !Enumerable.Range(0, _wls.Length).Any(w => Math.Abs(nT[w] - nB[w]) >= _st.ContrastMinN))
@@ -664,6 +690,10 @@ internal sealed class TrainingStackSampler : IRecipeSampler
         // a bottom layer matching the substrate (transparent substrates) is optically part of it
         if (_nSub != null && !Enumerable.Range(0, _wls.Length).Any(w =>
                 Math.Max(Math.Abs(nB[w] - _nSub[w]), kB[w]) >= _st.SubstrateContrastMinN))
+            return null;
+        // the same against a bulk substrate, whose n and k are this row's own
+        if (nS != null && _st.SubstrateContrastMinN > 0 && !Enumerable.Range(0, _wls.Length).Any(w =>
+                Math.Max(Math.Abs(nB[w] - nS[w]), Math.Abs(kB[w] - kS[w])) >= _st.SubstrateContrastMinN))
             return null;
 
         // opacity, from the top down: through the top layer; through both to the substrate
@@ -685,7 +715,7 @@ internal sealed class TrainingStackSampler : IRecipeSampler
             row.Nuisance[name] = uz < range.ZeroFrac ? 0.0 : range.Map(uv);
         }
 
-        row.Model = Build(top, dTop, bot, dBot, WithFixed(row.Nuisance));
+        row.Model = Build(top, dTop, bot, dBot, sub, WithFixed(row.Nuisance));
         return row;
     }
 
@@ -696,7 +726,7 @@ internal sealed class TrainingStackSampler : IRecipeSampler
         return n.Concat(k).All(double.IsFinite);
     }
 
-    /// <summary>The whole stack for given labels (Thickness_top/bot, top_*, bot_*) and complexities (the physics engine).</summary>
+    /// <summary>The whole stack for given labels (Thickness_top/bot, top_*, bot_*, sub_*) and complexities (the physics engine).</summary>
     public ModelObject BuildModel(IReadOnlyDictionary<string, double> labels, IReadOnlyDictionary<string, double> nuisance)
     {
         IMaterialModel Film(TrainingRecipeSampler s, IMaterialModel fixedMat, string prefix)
@@ -707,7 +737,8 @@ internal sealed class TrainingStackSampler : IRecipeSampler
             return s.FilmFromLabels(s.Sanitize(p));
         }
         return Build(Film(_top, _topFixed, "top_"), Math.Max(0, labels["Thickness_top"]),
-                     Film(_bot, _botFixed, "bot_"), Math.Max(0, labels["Thickness_bot"]), WithFixed(nuisance));
+                     Film(_bot, _botFixed, "bot_"), Math.Max(0, labels["Thickness_bot"]),
+                     _st.Bulk != null ? Film(_sub, _subFixed, "sub_") : null, WithFixed(nuisance));
     }
 
     private Dictionary<string, double> WithFixed(IReadOnlyDictionary<string, double> sampled)
@@ -718,14 +749,16 @@ internal sealed class TrainingStackSampler : IRecipeSampler
     }
 
     /// <summary>Substrate / [native oxide] / bottom / top (+ grading on the grade layer, roughness on top,
-    /// non-uniformity, backside on transparent substrates). An AsSubstrate bottom replaces the substrate: bottom / top.</summary>
-    private ModelObject Build(IMaterialModel top, double dTop, IMaterialModel bot, double dBot, Dictionary<string, double> nuis)
+    /// non-uniformity, backside on transparent substrates). An AsSubstrate bottom replaces the substrate: bottom / top;
+    /// a bulk replaces it under both layers: bulk / bottom / top.</summary>
+    private ModelObject Build(IMaterialModel top, double dTop, IMaterialModel bot, double dBot, IMaterialModel bulk,
+        Dictionary<string, double> nuis)
     {
         var m = new ModelObject { IncludeDepolarization = true, RoughnessStealingEnabled = false };
-        m.Layers.Add(_st.Bottom.AsSubstrate
-            ? LayerFactory.CreateSubstrate(bot, _st.Bottom.Label ?? "Substrate")
+        m.Layers.Add(bulk != null ? LayerFactory.CreateSubstrate(bulk, _st.Bulk.Label ?? "Substrate")
+            : _st.Bottom.AsSubstrate ? LayerFactory.CreateSubstrate(bot, _st.Bottom.Label ?? "Substrate")
             : _substrateLayer.DeepClone<LayerModel>());
-        if (!_st.Bottom.AsSubstrate && nuis.TryGetValue("nativeOxideNm", out var ox) && ox > 0 && _oxide != null)
+        if (!_st.ReplacesSubstrate && nuis.TryGetValue("nativeOxideNm", out var ox) && ox > 0 && _oxide != null)
         {
             var oxLayer = LayerFactory.CreateFilm(_oxide.DeepClone<IMaterialModel>(), 1, "Native oxide", ox);
             oxLayer.Thickness.Fit = false;

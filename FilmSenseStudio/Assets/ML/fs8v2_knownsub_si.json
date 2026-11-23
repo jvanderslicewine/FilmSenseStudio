@@ -1,0 +1,554 @@
+{
+ "substrate": "si",
+ "architecture": "stacks_v2_physics (two thickness heads)",
+ "recipe_version": 1,
+ "checkpoint_epochs": {
+  "cauchyOnMetal": 57,
+  "tlOnMetal": 59,
+  "cauchyOnTLOnMetal": 57,
+  "tlOnCauchyOnMetal": 57,
+  "cauchyOnCauchyOnMetal": 59
+ },
+ "architectures": {
+  "cauchyOnMetal": "msg_mixer",
+  "tlOnMetal": "msg_mixer",
+  "cauchyOnTLOnMetal": "msg_mixer",
+  "tlOnCauchyOnMetal": "msg_mixer",
+  "cauchyOnCauchyOnMetal": "msg_mixer"
+ },
+ "checkpoint_root": "checkpoints_v2_msg_mixer",
+ "input": "float32 (B,8,4): N,C,S at the FS-8 LEDs (ascending wavelength) as (raw+1)/2, then depolarization D",
+ "wavelengths_nm": [
+  368.64,
+  450.78,
+  519.63,
+  593.75,
+  656.19,
+  732.33,
+  851.09,
+  944.59
+ ],
+ "aoi_deg": 65.0,
+ "stacks": [
+  "cauchyOnMetal",
+  "tlOnMetal",
+  "cauchyOnTLOnMetal",
+  "tlOnCauchyOnMetal",
+  "cauchyOnCauchyOnMetal"
+ ],
+ "topk": 5,
+ "class_levels": {
+  "cauchyOnMetal": 0,
+  "tlOnMetal": 1,
+  "cauchyOnTLOnMetal": 3,
+  "tlOnCauchyOnMetal": 3,
+  "cauchyOnCauchyOnMetal": 2
+ },
+ "layers": {
+  "cauchyOnMetal": {
+   "top": "cauchy",
+   "bottom": "metal"
+  },
+  "tlOnMetal": {
+   "top": "taucLorentz",
+   "bottom": "metal"
+  },
+  "cauchyOnTLOnMetal": {
+   "top": "cauchy",
+   "bottom": "taucLorentz",
+   "bulk": "metal"
+  },
+  "tlOnCauchyOnMetal": {
+   "top": "taucLorentz",
+   "bottom": "cauchy",
+   "bulk": "metal"
+  },
+  "cauchyOnCauchyOnMetal": {
+   "top": "cauchy",
+   "bottom": "cauchy",
+   "bulk": "metal"
+  }
+ },
+ "targets": {
+  "cauchyOnMetal": [
+   {
+    "name": "top_A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ],
+  "tlOnMetal": [
+   {
+    "name": "top_Einf",
+    "lo": 0.8,
+    "hi": 2.5,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_Eg",
+    "lo": 0.8,
+    "hi": 3.3,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_dEn",
+    "lo": 0.3,
+    "hi": 7.0,
+    "dist": "log"
+   },
+   {
+    "name": "top_Br",
+    "lo": 0.4,
+    "hi": 6.0,
+    "dist": "log"
+   },
+   {
+    "name": "top_Amp",
+    "lo": 10.0,
+    "hi": 300.0,
+    "dist": "log"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ],
+  "cauchyOnTLOnMetal": [
+   {
+    "name": "top_A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_Einf",
+    "lo": 0.8,
+    "hi": 2.5,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_Eg",
+    "lo": 0.8,
+    "hi": 3.3,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_dEn",
+    "lo": 0.3,
+    "hi": 7.0,
+    "dist": "log"
+   },
+   {
+    "name": "bot_Br",
+    "lo": 0.4,
+    "hi": 6.0,
+    "dist": "log"
+   },
+   {
+    "name": "bot_Amp",
+    "lo": 10.0,
+    "hi": 300.0,
+    "dist": "log"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ],
+  "tlOnCauchyOnMetal": [
+   {
+    "name": "top_Einf",
+    "lo": 0.8,
+    "hi": 2.5,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_Eg",
+    "lo": 0.8,
+    "hi": 3.3,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_dEn",
+    "lo": 0.3,
+    "hi": 7.0,
+    "dist": "log"
+   },
+   {
+    "name": "top_Br",
+    "lo": 0.4,
+    "hi": 6.0,
+    "dist": "log"
+   },
+   {
+    "name": "top_Amp",
+    "lo": 10.0,
+    "hi": 300.0,
+    "dist": "log"
+   },
+   {
+    "name": "bot_A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ],
+  "cauchyOnCauchyOnMetal": [
+   {
+    "name": "top_A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "top_B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_A",
+    "lo": 1.2,
+    "hi": 2.45,
+    "dist": "uniform"
+   },
+   {
+    "name": "bot_B",
+    "lo": 0.0,
+    "hi": 0.042,
+    "dist": "uniform"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
+  ]
+ },
+ "labels": {
+  "cauchyOnMetal": [
+   "top_A",
+   "top_B"
+  ],
+  "tlOnMetal": [
+   "top_Einf",
+   "top_Eg",
+   "top_dEn",
+   "top_Br",
+   "top_Amp"
+  ],
+  "cauchyOnTLOnMetal": [
+   "top_A",
+   "top_B",
+   "bot_Einf",
+   "bot_Eg",
+   "bot_dEn",
+   "bot_Br",
+   "bot_Amp"
+  ],
+  "tlOnCauchyOnMetal": [
+   "top_Einf",
+   "top_Eg",
+   "top_dEn",
+   "top_Br",
+   "top_Amp",
+   "bot_A",
+   "bot_B"
+  ],
+  "cauchyOnCauchyOnMetal": [
+   "top_A",
+   "top_B",
+   "bot_A",
+   "bot_B"
+  ]
+ },
+ "complexities": {
+  "cauchyOnMetal": [
+   "roughnessNm",
+   "gradingPct",
+   "nonUniformityPct"
+  ],
+  "tlOnMetal": [
+   "roughnessNm",
+   "nonUniformityPct"
+  ],
+  "cauchyOnTLOnMetal": [
+   "roughnessNm",
+   "gradingPct",
+   "nonUniformityPct"
+  ],
+  "tlOnCauchyOnMetal": [
+   "roughnessNm",
+   "gradingPct",
+   "nonUniformityPct"
+  ],
+  "cauchyOnCauchyOnMetal": [
+   "roughnessNm",
+   "gradingPct",
+   "nonUniformityPct"
+  ]
+ },
+ "thickness_decode": {
+  "mode": "bins",
+  "scan_span": {
+   "cauchyOnMetal": [
+    0.15,
+    0.5
+   ],
+   "tlOnMetal": [
+    0.15,
+    0.5
+   ],
+   "cauchyOnTLOnMetal": [
+    0.06,
+    0.3
+   ],
+   "tlOnCauchyOnMetal": [
+    0.06,
+    0.3
+   ],
+   "cauchyOnCauchyOnMetal": [
+    0.06,
+    0.3
+   ]
+  }
+ },
+ "sub_nk": "float32 (B,8,2): the substrate's n and k at wavelengths_nm (raw values, as the training: the optical constants at the LED wavelength)",
+ "sub_nk_range": {
+  "n": [
+   0.015266009606420994,
+   5.499995708465576
+  ],
+  "k": [
+   0.015427452512085438,
+   11.999839782714844
+  ]
+ },
+ "known_substrate": {
+  "cauchyOnMetal": {
+   "class": "metal",
+   "position": "bottom",
+   "labels": [
+    "bot_L2_on",
+    "bot_Einf",
+    "bot_Ep",
+    "bot_Drude_Br",
+    "bot_L_Amp",
+    "bot_L_En",
+    "bot_L_Br",
+    "bot_L2_Amp",
+    "bot_L2_En",
+    "bot_L2_Br"
+   ],
+   "inputs": "per LED: N, C, S, D (as the 4-channel experts), then the substrate's n and k at the LED wavelength (raw values; the body standardizes all inputs)",
+   "wavelengths": [
+    368.64,
+    450.78,
+    519.63,
+    593.75,
+    656.19,
+    732.33,
+    851.09,
+    944.59
+   ]
+  },
+  "tlOnMetal": {
+   "class": "metal",
+   "position": "bottom",
+   "labels": [
+    "bot_L2_on",
+    "bot_Einf",
+    "bot_Ep",
+    "bot_Drude_Br",
+    "bot_L_Amp",
+    "bot_L_En",
+    "bot_L_Br",
+    "bot_L2_Amp",
+    "bot_L2_En",
+    "bot_L2_Br"
+   ],
+   "inputs": "per LED: N, C, S, D (as the 4-channel experts), then the substrate's n and k at the LED wavelength (raw values; the body standardizes all inputs)",
+   "wavelengths": [
+    368.64,
+    450.78,
+    519.63,
+    593.75,
+    656.19,
+    732.33,
+    851.09,
+    944.59
+   ]
+  },
+  "cauchyOnTLOnMetal": {
+   "class": "metal",
+   "position": "bulk",
+   "labels": [
+    "sub_L2_on",
+    "sub_Einf",
+    "sub_Ep",
+    "sub_Drude_Br",
+    "sub_L_Amp",
+    "sub_L_En",
+    "sub_L_Br",
+    "sub_L2_Amp",
+    "sub_L2_En",
+    "sub_L2_Br"
+   ],
+   "inputs": "per LED: N, C, S, D (as the 4-channel experts), then the substrate's n and k at the LED wavelength (raw values; the body standardizes all inputs)",
+   "wavelengths": [
+    368.64,
+    450.78,
+    519.63,
+    593.75,
+    656.19,
+    732.33,
+    851.09,
+    944.59
+   ]
+  },
+  "tlOnCauchyOnMetal": {
+   "class": "metal",
+   "position": "bulk",
+   "labels": [
+    "sub_L2_on",
+    "sub_Einf",
+    "sub_Ep",
+    "sub_Drude_Br",
+    "sub_L_Amp",
+    "sub_L_En",
+    "sub_L_Br",
+    "sub_L2_Amp",
+    "sub_L2_En",
+    "sub_L2_Br"
+   ],
+   "inputs": "per LED: N, C, S, D (as the 4-channel experts), then the substrate's n and k at the LED wavelength (raw values; the body standardizes all inputs)",
+   "wavelengths": [
+    368.64,
+    450.78,
+    519.63,
+    593.75,
+    656.19,
+    732.33,
+    851.09,
+    944.59
+   ]
+  },
+  "cauchyOnCauchyOnMetal": {
+   "class": "metal",
+   "position": "bulk",
+   "labels": [
+    "sub_L2_on",
+    "sub_Einf",
+    "sub_Ep",
+    "sub_Drude_Br",
+    "sub_L_Amp",
+    "sub_L_En",
+    "sub_L_Br",
+    "sub_L2_Amp",
+    "sub_L2_En",
+    "sub_L2_Br"
+   ],
+   "inputs": "per LED: N, C, S, D (as the 4-channel experts), then the substrate's n and k at the LED wavelength (raw values; the body standardizes all inputs)",
+   "wavelengths": [
+    368.64,
+    450.78,
+    519.63,
+    593.75,
+    656.19,
+    732.33,
+    851.09,
+    944.59
+   ]
+  }
+ }
+}

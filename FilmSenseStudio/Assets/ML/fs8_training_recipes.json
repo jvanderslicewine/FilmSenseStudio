@@ -364,7 +364,7 @@
       }
     }
   },
-  "_stacksComment": "Two-layer stacks: substrate / [2 nm native oxide, Si only] / bottom / top. substrates: where a stack is generated/trained (missing = Si only); on glass/sio2 the backside complexity applies as for single films. Each layer is a recipe CLASS (its params, constraints and filter, labels prefixed top_/bot_) or a fixed library FILE (thickness only). With 'total' the stack thickness is sampled and split by a top fraction in 'splitFrac' (each layer then kept within its dMin..dMax); otherwise each layer samples its own 'thickness'. contrastMinN: a dielectric/dielectric row needs |n_top - n_bot| >= this at one LED or more (else the two are optically one film). substrateContrastMinN: the bottom layer needs max(|n_bot - n_sub|, k_bot) >= this at one LED or more (a ~1.5 Cauchy on glass/fused silica is optically part of the substrate; always met on Si). gradeLayer: which layer the grading complexity applies to (null: none). nuisance: overrides of the recipe complexities for this stack (null drops one). Roughness is the top surface only; no interface roughness. Opacity flags: opaque_top (light never gets through the top layer) and opaque_bot (never reaches the substrate). bottom.asSubstrate: the bottom layer IS the substrate (film on bulk metal: cauchyOnMetal, tlOnMetal); the 'substrates' key then only says which file set it trains with (the Si itself is replaced), Thickness_bot = 0 and opaque_bot = 1 (never trained).",
+  "_stacksComment": "Two-layer stacks: substrate / [2 nm native oxide, Si only] / bottom / top. substrates: where a stack is generated/trained (missing = Si only); on glass/sio2 the backside complexity applies as for single films. Each layer is a recipe CLASS (its params, constraints and filter, labels prefixed top_/bot_) or a fixed library FILE (thickness only). With 'total' the stack thickness is sampled and split by a top fraction in 'splitFrac' (each layer then kept within its dMin..dMax); otherwise each layer samples its own 'thickness'. contrastMinN: a dielectric/dielectric row needs |n_top - n_bot| >= this at one LED or more (else the two are optically one film). substrateContrastMinN: the bottom layer needs max(|n_bot - n_sub|, k_bot) >= this at one LED or more (a ~1.5 Cauchy on glass/fused silica is optically part of the substrate; always met on Si). gradeLayer: which layer the grading complexity applies to (null: none). nuisance: overrides of the recipe complexities for this stack (null drops one). Roughness is the top surface only; no interface roughness. Opacity flags: opaque_top (light never gets through the top layer) and opaque_bot (never reaches the substrate). bottom.asSubstrate: the bottom layer IS the substrate (film on bulk metal: cauchyOnMetal, tlOnMetal); the 'substrates' key then only says which file set it trains with (the Si itself is replaced), Thickness_bot = 0 and opaque_bot = 1 (never trained). bulk: a sampled substrate UNDER both layers (two films on bulk metal: cauchyOnTLOnMetal, tlOnCauchyOnMetal): a recipe class (or a fixed library file), semi-infinite, replacing the Si like asSubstrate (no native oxide, no backside); labels prefixed sub_, seen only where light reaches it (the trainer masks them when opaque_bot or opaque_top is 1).",
   "stacks": {
     "cauchyOnTL": {
       "substrates": [ "si", "glass", "sio2" ],
@@ -545,6 +545,98 @@
       },
       "gradeLayer": null,
       "nativeOxide": false
+    },
+    "cauchyOnTLOnMetal": {
+      "substrates": [ "si" ],
+      "description": "Transparent dielectric (Cauchy) on an absorbing Tauc-Lorentz layer on a BULK metal substrate (Drude + Lorentz, semi-infinite); total up to 2 um. The two layers are sampled like cauchyOnTL, the metal like cauchyOnMetal.",
+      "top": {
+        "class": "cauchy",
+        "dMin": 5
+      },
+      "bottom": {
+        "class": "taucLorentz",
+        "dMin": 2,
+        "dMax": 1000
+      },
+      "bulk": {
+        "class": "metal",
+        "label": "Metal substrate"
+      },
+      "total": {
+        "logFrac": 0.35,
+        "logLo": 20,
+        "logHi": 60,
+        "uniLo": 20,
+        "uniHi": 2000
+      },
+      "splitFrac": [
+        0.05,
+        0.95
+      ],
+      "contrastMinN": 0.05,
+      "gradeLayer": "top",
+      "nativeOxide": false
+    },
+    "tlOnCauchyOnMetal": {
+      "substrates": [ "si" ],
+      "description": "Absorbing Tauc-Lorentz layer on a transparent dielectric (Cauchy) on a BULK metal substrate (Drude + Lorentz, semi-infinite); total up to 2 um. The two layers are sampled like tlOnCauchy, the metal like tlOnMetal.",
+      "top": {
+        "class": "taucLorentz",
+        "dMin": 2,
+        "dMax": 1000
+      },
+      "bottom": {
+        "class": "cauchy",
+        "dMin": 5
+      },
+      "bulk": {
+        "class": "metal",
+        "label": "Metal substrate"
+      },
+      "total": {
+        "logFrac": 0.35,
+        "logLo": 20,
+        "logHi": 60,
+        "uniLo": 20,
+        "uniHi": 2000
+      },
+      "splitFrac": [
+        0.05,
+        0.95
+      ],
+      "contrastMinN": 0.05,
+      "gradeLayer": "bottom",
+      "nativeOxide": false
+    },
+    "cauchyOnCauchyOnMetal": {
+      "substrates": [ "si" ],
+      "description": "Transparent dielectric on a transparent dielectric (both Cauchy: Ta2O5 on SiO2, SiN on SiO2, AR pairs) on a BULK metal substrate (Drude + Lorentz, semi-infinite); total up to 2 um. The two layers are sampled like cauchyOnCauchy (index contrast >= 0.1), the metal like cauchyOnMetal.",
+      "top": {
+        "class": "cauchy",
+        "dMin": 5
+      },
+      "bottom": {
+        "class": "cauchy",
+        "dMin": 5
+      },
+      "bulk": {
+        "class": "metal",
+        "label": "Metal substrate"
+      },
+      "total": {
+        "logFrac": 0.35,
+        "logLo": 20,
+        "logHi": 60,
+        "uniLo": 20,
+        "uniHi": 2000
+      },
+      "splitFrac": [
+        0.05,
+        0.95
+      ],
+      "contrastMinN": 0.1,
+      "gradeLayer": "top",
+      "nativeOxide": false
     }
   },
   "_batchesComment": "Named generation runs: one pick in Generate > training set writes exactly these (source, substrate) files, count rows each. A batch never lists a stack off its own substrates (metalOnSiO2 is Si only: no thermal oxide on glass or fused silica).",
@@ -577,6 +669,15 @@
         { "source": "metalOnSiO2", "substrate": "si" },
         { "source": "cauchyOnMetal", "substrate": "si" },
         { "source": "tlOnMetal", "substrate": "si" }
+      ]
+    },
+    "twoFilmsOnMetal": {
+      "description": "Two films on a bulk metal substrate: Cauchy on Tauc-Lorentz, Tauc-Lorentz on Cauchy and Cauchy on Cauchy, each on a sampled metal (the metal ranges of cauchyOnMetal/tlOnMetal, the layer ranges of cauchyOnTL/tlOnCauchy/cauchyOnCauchy). Si file set (the Si is replaced by the metal). 1.5M rows each, like the film-on-metal stacks in metals2.",
+      "count": 1500000,
+      "jobs": [
+        { "source": "cauchyOnTLOnMetal", "substrate": "si" },
+        { "source": "tlOnCauchyOnMetal", "substrate": "si" },
+        { "source": "cauchyOnCauchyOnMetal", "substrate": "si" }
       ]
     }
   }
