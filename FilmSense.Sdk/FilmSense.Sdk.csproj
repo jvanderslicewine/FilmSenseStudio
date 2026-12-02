@@ -92,10 +92,13 @@
     </ItemGroup>
   </Target>
 
-  <!-- FS Studio's diagram fonts (OFL), drawn as outlines in the SDK's SVG pictures -->
+  <!-- The fonts of FS Studio's model view (OFL), drawn as outlines in the SDK's SVG pictures: the open-source
+       stand-ins for Segoe UI and Consolas that the Mac build of the app is set in -->
   <ItemGroup>
-    <EmbeddedResource Include="..\FilmSenseStudio\Assets\Fonts\FilmSense-LightStandard.ttf" LogicalName="FilmSense.Sdk.Fonts.FilmSense-LightStandard.ttf" />
-    <EmbeddedResource Include="..\FilmSenseStudio\Assets\Fonts\GoogleSansFlex_24pt-Regular.ttf" LogicalName="FilmSense.Sdk.Fonts.GoogleSansFlex_24pt-Regular.ttf" />
+    <EmbeddedResource Include="..\FilmSenseStudio.Uno\Assets\Fonts\Selawik\Selawik-Regular.ttf" LogicalName="FilmSense.Sdk.Fonts.Selawik-Regular.ttf" />
+    <EmbeddedResource Include="..\FilmSenseStudio.Uno\Assets\Fonts\Selawik\Selawik-SemiBold.ttf" LogicalName="FilmSense.Sdk.Fonts.Selawik-SemiBold.ttf" />
+    <EmbeddedResource Include="..\FilmSenseStudio.Uno\Assets\Fonts\CascadiaMono\CascadiaMono-Regular.ttf" LogicalName="FilmSense.Sdk.Fonts.CascadiaMono-Regular.ttf" />
+    <EmbeddedResource Include="..\FilmSenseStudio.Uno\Assets\Fonts\CascadiaMono\CascadiaMono-Bold.ttf" LogicalName="FilmSense.Sdk.Fonts.CascadiaMono-Bold.ttf" />
   </ItemGroup>
   <!-- the shipped XML documentation keeps to the public API -->
   <Import Project="..\FilmSense.Native\tools\xmldoc\xmldoc.targets" />

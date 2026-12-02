@@ -797,8 +797,8 @@ public sealed partial class AnalysisPanel : UserControl
     }
 
     // ==================================================================
-    // "Copy model image": a compact publication-style stack diagram with
-    // each layer's parameter values inside its band.
+    // "Copy model image": a picture of the model as this panel shows it, every
+    // layer with its parameter values under it (ModelStackPicture).
     // ==================================================================
 
     /// <summary>The × on an active model-option card switches that option off (Tag = its VM property).</summary>
@@ -926,207 +926,25 @@ public sealed partial class AnalysisPanel : UserControl
 
     private async void ExportReport_Click(object sender, RoutedEventArgs e) => await ReportDialog.ShowForAsync(XamlRoot);
 
-    /// <summary>Renders the model stack off-screen at 3x (crisp text), flattens onto white, and
-    /// puts the PNG on the clipboard.</summary>
+    /// <summary>Puts the picture of the model (the stack as this panel shows it, with no background) on the
+    /// clipboard: see <see cref="ModelStackPicture.CopyAsync"/>.</summary>
     private async Task CopyModelImageAsync()
     {
         if (Content is not Grid rootGrid) return;
         var model = Services.AppServices.Analysis.Model;
         if (model?.Layers is not { Count: > 0 }) return;
 
-        const double S = 3;
-        var visual = BuildModelStackVisual(model, S);
-        var host = new Canvas
-        {
-            Width = 0,
-            Height = 0,
-            Opacity = 0,
-            IsHitTestVisible = false,
-        };
-        host.Children.Add(visual);
-        rootGrid.Children.Add(host);
-
+        // The copy is for a page or a slide, so it is in the light look whatever theme the app is on. To have it follow
+        // the app's theme instead, pass ModelStackPicture.AppLook here.
+        var look = ModelStackCards.Palette.Light;
         try
         {
-            UpdateLayout();
-            var rtb = new RenderTargetBitmap();
-            await rtb.RenderAsync(visual);
-            var pixels = (await rtb.GetPixelsAsync()).ToArray();
-
-            // Premultiplied BGRA over opaque white (clipboard DIB conversions hate alpha).
-            for (int i = 0; i < pixels.Length; i += 4)
-            {
-                int inv = 255 - pixels[i + 3];
-                pixels[i] = (byte)Math.Min(255, pixels[i] + inv);
-                pixels[i + 1] = (byte)Math.Min(255, pixels[i + 1] + inv);
-                pixels[i + 2] = (byte)Math.Min(255, pixels[i + 2] + inv);
-                pixels[i + 3] = 255;
-            }
-
-            var stream = new InMemoryRandomAccessStream();
-            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
-            encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
-                (uint)rtb.PixelWidth, (uint)rtb.PixelHeight, 96 * S, 96 * S, pixels);
-            await encoder.FlushAsync();
-            stream.Seek(0);
-
-            var dp = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
-            dp.SetBitmap(RandomAccessStreamReference.CreateFromStream(stream));
-            Clipboard.SetContent(dp);
+            await ModelStackPicture.CopyAsync(rootGrid, model, look);
         }
         catch
         {
             // Ignore copy failures.
         }
-        finally
-        {
-            host.Children.Clear();
-            rootGrid.Children.Remove(host);
-        }
-    }
-
-    /// <summary>The stack diagram, styled like the app's own layer list: a rounded left color
-    /// stripe per layer, name + thickness on the first line, then one compact line per parameter
-    /// GROUP (oscillators each get their own line; the gradient gets its own line). Fitted
-    /// VALUES render in FilmSense red + semibold — no asterisks.</summary>
-    private static FrameworkElement BuildModelStackVisual(ModelObject model, double s)
-    {
-        var fsFont = new FontFamily("ms-appx:///Assets/Fonts/FilmSense-LightStandard.ttf#FilmSense Light");
-        // Parameter listings use the narrower Google Sans (FilmSense Light is too wide for
-        // dense number rows); layer names keep FilmSense Light.
-        var paramFont = new FontFamily("ms-appx:///Assets/Fonts/GoogleSansFlex_24pt-Regular.ttf#Google Sans Flex 24pt");
-        var ink = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 26, 26, 26));
-        var dim = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 110, 110, 110));
-        var fitRed = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xA6, 0x19, 0x2E));
-        var divider = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 226, 226, 226));
-
-        static Windows.UI.Color StripeColor(string? hex)
-        {
-            try
-            {
-                hex = (hex ?? "#6E7681").TrimStart('#');
-                if (hex.Length == 8) hex = hex.Substring(2);
-                return Windows.UI.Color.FromArgb(255,
-                    Convert.ToByte(hex.Substring(0, 2), 16),
-                    Convert.ToByte(hex.Substring(2, 2), 16),
-                    Convert.ToByte(hex.Substring(4, 2), 16));
-            }
-            catch
-            {
-                return Windows.UI.Color.FromArgb(255, 110, 118, 129);
-            }
-        }
-
-        Run ValueRun(ModelStackLines.StackItem item) => new()
-        {
-            Text = item.Value,
-            Foreground = item.Fit ? fitRed : ink,
-            FontWeight = item.Fit ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
-        };
-
-        TextBlock MakeParamLine(ModelStackLines.StackLine line)
-        {
-            var tb = new TextBlock
-            {
-                FontSize = 10.5 * s,
-                FontFamily = paramFont,
-                Foreground = ink,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 1.5 * s, 0, 0),
-            };
-            if (line.Prefix.Length > 0)
-                tb.Inlines.Add(new Run { Text = $"{line.Prefix}:  ", Foreground = dim });
-            for (int i = 0; i < line.Items.Count; i++)
-            {
-                tb.Inlines.Add(new Run { Text = $"{line.Items[i].Name} = " });
-                tb.Inlines.Add(ValueRun(line.Items[i]));
-                if (i < line.Items.Count - 1) tb.Inlines.Add(new Run { Text = ",  " });
-            }
-
-            if (!string.IsNullOrEmpty(line.Plain))
-            {
-                if (line.Items.Count > 0) tb.Inlines.Add(new Run { Text = ",  " });
-                tb.Inlines.Add(new Run { Text = line.Plain, Foreground = dim });
-            }
-
-            return tb;
-        }
-
-        // The Options "Significant digits" setting dictates the precision here.
-        var layers = ModelStackLines.Build(model, Services.UnitSettings.Current.Decimals);
-
-        var stack = new StackPanel { Width = 470 * s };
-        for (int li = 0; li < layers.Count; li++)
-        {
-            var layer = layers[li];
-
-            var row = new Grid { ColumnSpacing = 10 * s };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var stripe = new Microsoft.UI.Xaml.Shapes.Rectangle
-            {
-                Width = 6 * s,
-                RadiusX = 2 * s,
-                RadiusY = 2 * s,
-                Fill = new SolidColorBrush(StripeColor(layer.ColorHex)),
-                VerticalAlignment = VerticalAlignment.Stretch,
-            };
-            row.Children.Add(stripe);
-
-            var content = new StackPanel();
-            var title = new TextBlock
-            {
-                FontSize = 13 * s,
-                FontFamily = fsFont,
-                Foreground = ink,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
-            title.Inlines.Add(new Run { Text = $"{layer.Subtitle}  ·  ", Foreground = dim, FontSize = 11 * s });
-            title.Inlines.Add(new Run { Text = layer.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-            content.Children.Add(title);
-
-            foreach (var line in layer.Lines)
-                content.Children.Add(MakeParamLine(line));
-
-            Grid.SetColumn(content, 1);
-            row.Children.Add(content);
-
-            if (layer.Thickness is { } th)
-            {
-                var dText = new TextBlock
-                {
-                    FontSize = 13 * s,
-                    FontFamily = fsFont,
-                    Foreground = ink,
-                    VerticalAlignment = VerticalAlignment.Top,
-                };
-                dText.Inlines.Add(new Run { Text = "d = " });
-                dText.Inlines.Add(ValueRun(th));
-                dText.Inlines.Add(new Run { Text = " nm" });
-                Grid.SetColumn(dText, 2);
-                row.Children.Add(dText);
-            }
-
-            stack.Children.Add(new Border
-            {
-                Padding = new Thickness(10 * s, 7 * s, 10 * s, 7 * s),
-                BorderBrush = divider,
-                BorderThickness = new Thickness(0, 0, 0, li < layers.Count - 1 ? 1 * s : 0),
-                Child = row,
-            });
-        }
-
-        return new Border
-        {
-            Background = new SolidColorBrush(Microsoft.UI.Colors.White),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 205, 205, 205)),
-            BorderThickness = new Thickness(1 * s),
-            CornerRadius = new CornerRadius(6 * s),
-            Padding = new Thickness(8 * s),
-            Child = stack,
-        };
     }
 
     private void Layer_ContextRequested(UIElement sender, ContextRequestedEventArgs args)

@@ -15,6 +15,18 @@ namespace FilmSense.Sdk;
 /// </summary>
 public sealed record ModelParameter(string Key, string Name, double Value, bool Fit, double Min, double Max, string Unit, int? Layer);
 
+/// <summary>The look a model picture is drawn in (<see cref="FilmModel.ToSvg(DiagramTheme, int)"/>): FS Studio's
+/// model view on its light theme or on its dark theme.</summary>
+public enum DiagramTheme
+{
+    /// <summary>Dark text on light cards: for a page, a slide or print. What FS Studio's Copy Model Image gives, and
+    /// the default.</summary>
+    Light,
+
+    /// <summary>Light text on dark gray cards, as FS Studio shows a model when it starts.</summary>
+    Dark,
+}
+
 /// <summary>
 /// An optical model: a substrate, the films on it (and on its back), and model-wide options. Build one layer by layer
 /// (<see cref="Create(Material)"/>, <see cref="AddLayer"/>, <see cref="AddRoughness"/>), start from a ready-made one
@@ -285,17 +297,30 @@ public sealed class FilmModel
     // ---- the model as a picture, text and file ----------------------------------------------------------------------
 
     /// <summary>
-    /// FS Studio's model stack diagram as SVG (what the app's Copy Model Image and report show): one band per layer,
-    /// top first, with its thickness and parameters; fitted values in Film Sense red. Text is drawn as outlines, so the
-    /// picture looks the same everywhere. <paramref name="significantDigits"/> as FS Studio's setting (3 by default).
+    /// FS Studio's picture of the model as SVG (what the app's Copy Model Image gives), in the look of the app's model
+    /// view on its light theme: a card per layer, top first, with its colour strip, name, kind and thickness and its
+    /// parameters under them, then a card for each model option that is on (but for the LED bandwidth correction). A
+    /// red star marks each fitted value. The picture has no background: around and between the cards it is clear, so
+    /// it sits on a white page and on a dark slide alike. Text is drawn as outlines, so the picture looks the same
+    /// everywhere. <paramref name="significantDigits"/>: 0 (the default) writes values as the model view does (five
+    /// significant figures, a thickness to 0.01 nm); a number rounds every value to that many significant digits
+    /// instead.
     /// </summary>
-    public string ToSvg(int significantDigits = 3) => ModelDiagram.Svg(Model, significantDigits);
+    public string ToSvg(int significantDigits = 0) => ToSvg(DiagramTheme.Light, significantDigits);
 
-    /// <summary>Saves <see cref="ToSvg"/> to a file (.svg).</summary>
-    public void SaveDiagram(string path, int significantDigits = 3)
+    /// <summary>The picture of <see cref="ToSvg(int)"/> in the look given: light cards (the default), or the dark
+    /// cards of the app as it starts.</summary>
+    public string ToSvg(DiagramTheme theme, int significantDigits = 0) =>
+        ModelDiagram.Svg(Model, theme, significantDigits > 0 ? significantDigits : null);
+
+    /// <summary>Saves <see cref="ToSvg(int)"/> to a file (.svg).</summary>
+    public void SaveDiagram(string path, int significantDigits = 0) => SaveDiagram(path, DiagramTheme.Light, significantDigits);
+
+    /// <summary>Saves <see cref="ToSvg(DiagramTheme, int)"/> to a file (.svg).</summary>
+    public void SaveDiagram(string path, DiagramTheme theme, int significantDigits = 0)
     {
         Guard.Enter();
-        File.WriteAllText(path, ToSvg(significantDigits));
+        File.WriteAllText(path, ToSvg(theme, significantDigits));
     }
 
     /// <summary>The model as text, top layer first, fitted values marked with *.</summary>

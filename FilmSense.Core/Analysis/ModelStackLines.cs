@@ -9,7 +9,8 @@ namespace FilmSenseStudio.Analysis;
 /// The text content of the model stack diagram, top layer first: per layer a subtitle and name, the thickness, then
 /// one line per parameter GROUP (oscillators each get their own line; the gradient gets its own line). Values are
 /// formatted with the Options significant digits; <see cref="StackItem.Fit"/> marks fitted values (drawn highlighted).
-/// Used by the Analysis panel's Copy Model Image and by the Analysis Report.
+/// Used by the Analysis Report and by the SDK's model text (FilmModel.Describe). The picture of the model (Copy Model
+/// Image, the SDK's SVG) has its own content, <see cref="ModelStackCards"/>, in the look of the Analysis panel.
 /// </summary>
 public static class ModelStackLines
 {

@@ -1,9 +1,12 @@
 FilmSense SDK - third-party notices
 
-The SDK draws its diagrams with two fonts embedded in FilmSense.Sdk.dll:
+The SDK draws its diagrams with two font families embedded in FilmSense.Sdk.dll:
 
-  FilmSense Light (FilmSense-LightStandard.ttf)          Copyright 2015 Google LLC. All Rights Reserved.
-  Google Sans Flex 24pt (GoogleSansFlex_24pt-Regular.ttf) Copyright 2015 Google LLC. All Rights Reserved.
+  Selawik (Selawik-Regular.ttf, Selawik-SemiBold.ttf)
+      Copyright 2015, Microsoft Corporation (www.microsoft.com), with Reserved Font Name Selawik. All Rights Reserved.
+      Selawik is a trademark of Microsoft Corporation in the United States and/or other countries.
+  Cascadia Mono (CascadiaMono-Regular.ttf, CascadiaMono-Bold.ttf)
+      Copyright (c) 2019 - Present, Microsoft Corporation, with Reserved Font Name Cascadia Code.
 
 Both are licensed under the SIL Open Font License, Version 1.1, copied below.
 

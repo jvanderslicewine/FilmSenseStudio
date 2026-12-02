@@ -18,7 +18,11 @@ internal sealed class TrueTypeFont
 
     /// <summary>Font units per em.</summary>
     public double UnitsPerEm { get; }
-    /// <summary>Ascent, descent (positive) and line gap, in em.</summary>
+    /// <summary>
+    /// Ascent, descent (positive) and line gap, in em, as Windows lays text out with them (FS Studio's model view, which
+    /// the model picture follows, is laid out there): the OS/2 table's Windows ascent and descent, or its typographic
+    /// values when the font asks for those to be used; the hhea values for a font without an OS/2 table.
+    /// </summary>
     public double Ascent { get; }
     public double Descent { get; }
     public double LineGap { get; }
@@ -34,9 +38,25 @@ internal sealed class TrueTypeFont
         int head = tables["head"], hhea = tables["hhea"], maxp = tables["maxp"];
         UnitsPerEm = U16(head + 18);
         _longLoca = S16(head + 50) != 0;
-        Ascent = S16(hhea + 4) / UnitsPerEm;
-        Descent = -S16(hhea + 6) / UnitsPerEm;
-        LineGap = S16(hhea + 8) / UnitsPerEm;
+        int hheaAscent = S16(hhea + 4), hheaDescent = -S16(hhea + 6), hheaGap = S16(hhea + 8);
+        (int ascent, int descent, int gap) = (hheaAscent, hheaDescent, hheaGap);
+        if (tables.TryGetValue("OS/2", out int os2))
+        {
+            const int UseTypoMetrics = 0x80;   // fsSelection bit 7
+            if ((U16(os2 + 62) & UseTypoMetrics) != 0)
+                (ascent, descent, gap) = (S16(os2 + 68), -S16(os2 + 70), S16(os2 + 72));
+            else
+            {
+                // the Windows ascent and descent; of the hhea line gap, what they do not already take up
+                int winAscent = U16(os2 + 74), winDescent = U16(os2 + 76);
+                (ascent, descent, gap) = (winAscent, winDescent,
+                    Math.Max(0, hheaGap - ((winAscent + winDescent) - (hheaAscent + hheaDescent))));
+            }
+        }
+
+        Ascent = ascent / UnitsPerEm;
+        Descent = descent / UnitsPerEm;
+        LineGap = gap / UnitsPerEm;
         _numHMetrics = U16(hhea + 34);
         _numGlyphs = U16(maxp + 4);
         _hmtx = tables["hmtx"];
