@@ -745,6 +745,7 @@ CS_AREA = {
     "Oscillator": "Models & layers", "ModelOptions": "Models & layers", "ModelParameter": "Models & layers",
     "ParameterGroup": "Models & layers", "LabeledParameter": "Models & layers", "ParameterGroupKind": "Models & layers",
     "GradeShape": "Models & layers", "EmaMethod": "Models & layers", "LibraryMaterial": "Models & layers",
+    "DiagramTheme": "Models & layers",
     "FilmProject": "Projects", "ProjectSample": "Projects",
     "Fitting": "Fitting & statistics", "FitResult": "Fitting & statistics", "FittedParameter": "Fitting & statistics",
     "SmoothCurve": "Fitting & statistics",

@@ -4,43 +4,75 @@ using System.Text;
 
 namespace FilmSense.Sdk.Graphics;
 
-/// <summary>A piece of text in one font, size and color. <see cref="Bold"/> thickens the strokes (the app's semibold
-/// on these single-weight fonts).</summary>
-internal sealed record TextRun(string Text, TrueTypeFont Font, double Size, string Color, bool Bold = false);
+/// <summary>A piece of text in one font, size and color; <see cref="Opacity"/> lets what is behind it show through
+/// (the app's secondary text is its text color at part strength).</summary>
+internal sealed record TextRun(string Text, TrueTypeFont Font, double Size, string Color, double Opacity = 1);
 
 /// <summary>
-/// Builds an SVG drawing: rectangles, lines and text. Text becomes glyph outlines (each glyph defined once and reused),
-/// so the drawing needs no fonts and renders the same everywhere.
+/// Builds an SVG drawing: rectangles, lines, shapes and text. Text becomes glyph outlines (each glyph defined once and
+/// reused), so the drawing needs no fonts and renders the same everywhere.
 /// </summary>
 internal sealed class SvgCanvas
 {
-    /// <summary>FS Studio's heading font (layer names, thickness).</summary>
-    public static TrueTypeFont HeadingFont => Heading.Value;
-    /// <summary>FS Studio's compact font for parameter rows.</summary>
-    public static TrueTypeFont TextFont => Text.Value;
+    /// <summary>The text font of FS Studio's model view (names, parameter names) and its semibold.</summary>
+    public static TrueTypeFont UiFont => Ui.Value;
+    public static TrueTypeFont UiSemiboldFont => UiSemibold.Value;
+    /// <summary>Its font for values, and the bold a fitted value is set in.</summary>
+    public static TrueTypeFont MonoFont => Mono.Value;
+    public static TrueTypeFont MonoBoldFont => MonoBold.Value;
 
-    private static readonly Lazy<TrueTypeFont> Heading = new(() => TrueTypeFont.FromResource("FilmSense-LightStandard.ttf"));
-    private static readonly Lazy<TrueTypeFont> Text = new(() => TrueTypeFont.FromResource("GoogleSansFlex_24pt-Regular.ttf"));
+    private static readonly Lazy<TrueTypeFont> Ui = new(() => TrueTypeFont.FromResource("Selawik-Regular.ttf"));
+    private static readonly Lazy<TrueTypeFont> UiSemibold = new(() => TrueTypeFont.FromResource("Selawik-SemiBold.ttf"));
+    private static readonly Lazy<TrueTypeFont> Mono = new(() => TrueTypeFont.FromResource("CascadiaMono-Regular.ttf"));
+    private static readonly Lazy<TrueTypeFont> MonoBold = new(() => TrueTypeFont.FromResource("CascadiaMono-Bold.ttf"));
 
     private readonly StringBuilder _body = new();
     private readonly StringBuilder _defs = new();
     private readonly Dictionary<(TrueTypeFont, int), string> _glyphIds = new();
     private readonly Dictionary<TrueTypeFont, int> _fontIds = new();
+    private readonly HashSet<string> _shapes = new();
+    private int _gradients;
 
-    public void Rect(double x, double y, double w, double h, string fill, string? stroke = null, double strokeWidth = 0, double radius = 0)
+    /// <summary>A rectangle. <paramref name="fill"/> is a color, a gradient from <see cref="VerticalGradient"/>, or
+    /// "none" for an outline alone.</summary>
+    public void Rect(double x, double y, double w, double h, string fill, double opacity = 1, string? stroke = null,
+        double strokeWidth = 0, double strokeOpacity = 1, double radius = 0)
     {
         _body.Append("<rect x=\"").Append(F(x)).Append("\" y=\"").Append(F(y)).Append("\" width=\"").Append(F(w))
              .Append("\" height=\"").Append(F(h)).Append('"');
         if (radius > 0) _body.Append(" rx=\"").Append(F(radius)).Append('"');
         _body.Append(" fill=\"").Append(fill).Append('"');
-        if (stroke != null) _body.Append(" stroke=\"").Append(stroke).Append("\" stroke-width=\"").Append(F(strokeWidth)).Append('"');
+        if (opacity < 1) _body.Append(" fill-opacity=\"").Append(F(opacity, 3)).Append('"');
+        if (stroke != null)
+        {
+            _body.Append(" stroke=\"").Append(stroke).Append("\" stroke-width=\"").Append(F(strokeWidth)).Append('"');
+            if (strokeOpacity < 1) _body.Append(" stroke-opacity=\"").Append(F(strokeOpacity, 3)).Append('"');
+        }
         _body.Append("/>\n");
     }
 
-    public void Line(double x1, double y1, double x2, double y2, string stroke, double width)
+    /// <summary>A fill that runs through <paramref name="colors"/> from top to bottom, evenly spaced.</summary>
+    public string VerticalGradient(IReadOnlyList<string> colors)
     {
-        _body.Append("<line x1=\"").Append(F(x1)).Append("\" y1=\"").Append(F(y1)).Append("\" x2=\"").Append(F(x2))
-             .Append("\" y2=\"").Append(F(y2)).Append("\" stroke=\"").Append(stroke).Append("\" stroke-width=\"").Append(F(width)).Append("\"/>\n");
+        string id = $"v{_gradients++}";
+        _defs.Append("<linearGradient id=\"").Append(id).Append("\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">\n");
+        for (int i = 0; i < colors.Count; i++)
+            _defs.Append("<stop offset=\"").Append(F(i / (double)Math.Max(1, colors.Count - 1), 4)).Append("\" stop-color=\"").Append(colors[i]).Append("\"/>\n");
+        _defs.Append("</linearGradient>\n");
+        return $"url(#{id})";
+    }
+
+    /// <summary>
+    /// Draws a shape given as path data, its top-left corner at (x, y), scaled. The outline is defined once under
+    /// <paramref name="id"/> and reused.
+    /// </summary>
+    public void Shape(string id, string pathData, double x, double y, double scale, string fill, double opacity = 1)
+    {
+        if (_shapes.Add(id)) _defs.Append("<path id=\"").Append(id).Append("\" d=\"").Append(pathData).Append("\"/>\n");
+        _body.Append("<use xlink:href=\"#").Append(id).Append("\" transform=\"matrix(").Append(F(scale, 5)).Append(" 0 0 ")
+             .Append(F(scale, 5)).Append(' ').Append(F(x)).Append(' ').Append(F(y)).Append(")\" fill=\"").Append(fill).Append('"');
+        if (opacity < 1) _body.Append(" fill-opacity=\"").Append(F(opacity, 3)).Append('"');
+        _body.Append("/>\n");
     }
 
     /// <summary>A comment-free, invisible title for accessibility and search.</summary>
@@ -71,9 +103,7 @@ internal sealed class SvgCanvas
                 double k = s / font.UnitsPerEm;
                 _body.Append("<use xlink:href=\"#").Append(id).Append("\" transform=\"matrix(").Append(F(k, 5)).Append(" 0 0 ")
                      .Append(F(-k, 5)).Append(' ').Append(F(x)).Append(' ').Append(F(baseline)).Append(")\" fill=\"").Append(run.Color).Append('"');
-                if (run.Bold)
-                    _body.Append(" stroke=\"").Append(run.Color).Append("\" stroke-width=\"").Append(F(0.045 * font.UnitsPerEm, 1))
-                         .Append("\" stroke-linejoin=\"round\"");
+                if (run.Opacity < 1) _body.Append(" fill-opacity=\"").Append(F(run.Opacity, 3)).Append('"');
                 _body.Append("/>\n");
             }
             x += font.Advance(glyph) * s;
@@ -101,7 +131,10 @@ internal sealed class SvgCanvas
 
     // ---------------------------------------------------------------------------------------------------------------
 
-    /// <summary>The glyphs of a run; a character the run's font lacks is taken from the other font when it has it.</summary>
+    /// <summary>
+    /// The glyphs of a run. A character the run's font lacks (the text font has no ε, ∞ or subscript digits) is taken
+    /// from the font of the other kind in the same weight, when that one has it.
+    /// </summary>
     private static IEnumerable<(TrueTypeFont Font, int Glyph)> Glyphs(TextRun run)
     {
         foreach (var rune in run.Text.EnumerateRunes())
@@ -110,7 +143,10 @@ internal sealed class SvgCanvas
             int g = run.Font.Glyph(cp);
             if (g == 0)
             {
-                var other = ReferenceEquals(run.Font, HeadingFont) ? TextFont : HeadingFont;
+                var other = ReferenceEquals(run.Font, UiFont) ? MonoFont
+                    : ReferenceEquals(run.Font, UiSemiboldFont) ? MonoBoldFont
+                    : ReferenceEquals(run.Font, MonoBoldFont) ? UiSemiboldFont
+                    : UiFont;
                 int og = other.Glyph(cp);
                 if (og != 0) { yield return (other, og); continue; }
             }

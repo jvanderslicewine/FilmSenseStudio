@@ -10,7 +10,8 @@ namespace FilmSenseStudio.Analysis;
 /// one line per parameter GROUP (oscillators each get their own line; the gradient gets its own line). Values are
 /// formatted with the given number of significant digits (the app passes its Options "Decimal places" setting);
 /// <see cref="StackItem.Fit"/> marks fitted values (drawn highlighted).
-/// Used by the Analysis panel's Copy Model Image and by the Analysis Report.
+/// Used by the Analysis Report and by the SDK's model text (FilmModel.Describe). The picture of the model (Copy Model
+/// Image, the SDK's SVG) has its own content, <see cref="ModelStackCards"/>, in the look of the Analysis panel.
 /// </summary>
 public static class ModelStackLines
 {

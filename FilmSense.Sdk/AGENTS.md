@@ -123,9 +123,13 @@ Console.WriteLine(model.Describe());                                  // the sam
 - **A layer** (`ModelLayer`, live): `Thickness`, `FitThickness`, `Name`, `Parameters`, `Parameter("A")`,
   `Set("A", 1.8, fit: true)`, `Fit("A", "B")`, `Fix(...)`, `Grade(percent)` or `Grade(top, bottom, GradeShape)`,
   `SetMaterial(material)`, `SaveMaterial(path)` (a layer file FS Studio and `Material.FromFile` open). Within a layer, parameters are named by their short key (`A`, `Osc0.Amp`, `Frac2`, `Inhomog`).
-- **Pictures**: `ToSvg()` / `SaveDiagram(path)` draw FS Studio's model stack diagram (fitted values in Film Sense red);
-  the text is drawn as outlines, so it looks the same in any browser or document. Show it in your UI or reports rather
-  than inventing your own model drawing.
+- **Pictures**: `ToSvg()` / `SaveDiagram(path)` draw the model as FS Studio's model view shows it (what the app's Copy
+  Model Image gives): a card per layer with its parameters under it, a red star before every fitted value, a card for
+  each model option that is on (but for the LED bandwidth correction, which nearly every model has). The picture has no
+  background: only the cards are drawn, light with dark text, so it sits on a white page and on a dark one alike.
+  `ToSvg(DiagramTheme.Dark)` draws the dark cards of the app as it starts. Values read as in the app; `ToSvg(4)` rounds
+  them to that many significant digits. The text is drawn as outlines, so it looks the same in any browser or document.
+  Show it in your UI or reports rather than inventing your own model drawing.
 
 ## Files
 
