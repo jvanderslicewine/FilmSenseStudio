@@ -44,8 +44,12 @@ public sealed partial class GraphsPanel : UserControl
             AppServices.Tutorials.Changed += OnTutorialChanged;
             NkPlot.PlotPointerPressed += (_, _) => AppServices.Tutorials.NotifyNkPlotInteraction();
             // Ctrl+P / Ctrl+D bring the spectral tab forward from wherever the user is
-            // (optical properties, map, dynamic) before switching the channel.
-            AppShortcuts.ShowSpectralTab = () => PlotSelector.SelectedItem = TabSpectral;
+            // (optical properties, map, dynamic) before switching the channel; such a press shows its own channel.
+            AppShortcuts.ShowSpectralTab = () =>
+            {
+                _vm.SpectralTabJustShown = PlotSelector.SelectedItem != TabSpectral;
+                PlotSelector.SelectedItem = TabSpectral;
+            };
         };
         Unloaded += (_, _) =>
         {
@@ -64,7 +68,12 @@ public sealed partial class GraphsPanel : UserControl
         _session.VisibleRangeRequested += (_, r) => RunOnUi(() => OnVisibleRangeRequested(r.MinNm, r.MaxNm));
         _session.NkComparisonsChanged += (_, _) => RunOnUi(RefreshPlots);
         _session.SystemModelChanged += (_, _) => RunOnUi(OnSystemModelChanged);
+        _session.MuellerChanged += (_, _) => RunOnUi(OnMuellerChanged);
+        _session.MuellerModelChanged += (_, _) => RunOnUi(RefreshPlots);   // the Spectral tab's elements draw the chosen model too
         _session.SystemBatchChanged += (_, _) => RunOnUi(OnSystemBatchChanged);
+        // A retarder or polarizer model: its tab (terms vs wavelength) follows the model and its fits.
+        _session.ModelChanged += (_, _) => RunOnUi(OnElementModelChanged);
+        _session.ElementChanged += (_, _) => RunOnUi(OnElementModelChanged);
         UnitSettings.Current.Changed += (_, _) => RunOnUi(RefreshPlots);
 
         // A live stream redraws a few times a second, not per point (a fast run queued redraws past Stop).
@@ -73,8 +82,9 @@ public sealed partial class GraphsPanel : UserControl
         AppServices.Measurement.LiveFitUpdated += (_, _) => streamRedraw.Request();
 
         // Per-point dynamic fit results (an explicit forward/backward fit, or the live auto-fit) feed
-        // the results params in the data menu; a time-point selection does not refit.
-        _session.DynamicResultsChanged += (_, _) => RunOnUi(() => { RebuildDynamicControls(); RefreshDynamicPlot(); });
+        // the results params in the data menu; a time-point selection does not refit. Only the Dynamic tab's menu:
+        // showing that tab rebuilds it.
+        _session.DynamicResultsChanged += (_, _) => RunOnUi(MaybeRecomputeDynamic);
         _session.DynamicSelectionChanged += (_, _) => RunOnUi(OnDynamicSelectionChanged);
         DynamicPlot.PlotPointerPressed += DynamicPlot_PlotPointerPressed;
         DynamicPlot.RangeSelected += DynamicPlot_RangeSelected;
@@ -99,8 +109,8 @@ public sealed partial class GraphsPanel : UserControl
             if (LineScanPlot.Visibility == Visibility.Visible) RefreshMapPlot();
         });
         WaferMapPlot.Allow3D = true;
-        WaferMapPlot.SelectionRequested += (_, sel) => _mapVm.ApplySelection(sel);
-        WaferMapPlot.PointDeleteRequested += (_, idx) => _session.DeleteMapPoint(idx);
+        WaferMapPlot.SelectionRequested += (_, sel) => { if (!RefusedWhileBusy(WaferMapPlot)) _mapVm.ApplySelection(sel); };
+        WaferMapPlot.PointDeleteRequested += (_, idx) => { if (!RefusedWhileBusy(WaferMapPlot)) _session.DeleteMapPoint(idx); };
         WaferMapPlot.Show3DRequested += async (_, _) => await ShowMap3DAsync();
         // Statistics box: one shared on/off state for this map and the dashboard preview.
         _mapVm.ShowStatisticsChanged += (_, _) => RunOnUi(() => WaferMapPlot.ShowStatistics = _mapVm.ShowStatistics);
@@ -113,8 +123,14 @@ public sealed partial class GraphsPanel : UserControl
         LineScanPlot.RangeSelected += LineScanPlot_RangeSelected;
 
         // The pre-existing data dropdown (Psi/Delta/N/C/S/DOP) also drives the map's measured view.
+        // Difference mode (graph options) is one setting for the Spectral tab and the Mueller Matrix tab's grid, whose
+        // own Difference button sets it too.
+        MuellerView.DifferenceMode = _vm.DifferenceMode;
+        MuellerView.DifferenceModeChanged += (_, _) => _vm.DifferenceMode = MuellerView.DifferenceMode;
         _vm.PropertyChanged += (_, e) =>
         {
+            if (e.PropertyName == nameof(GraphsViewModel.DifferenceMode))
+                MuellerView.DifferenceMode = _vm.DifferenceMode;
             if (e.PropertyName == nameof(GraphsViewModel.SelectedDataParameter))
             {
                 _mapVm.SetMeasuredQuantity(_vm.SelectedDataParameter);
@@ -128,10 +144,18 @@ public sealed partial class GraphsPanel : UserControl
 
         MainPlot.SizeChanged += (_, _) => UpdateVisibleRange();
         MainPlot.VisibleRangeChanged += (_, _) => UpdateVisibleRange();
+        MainPlot.RegisterPropertyChangedCallback(Controls.ScatterPlot.SeriesProperty, (_, _) => OnMainSeriesTaken());
 
         AddOpticalCopyMenuItem();
 
-        Loaded += (_, _) => RefreshAll();
+        // A System Model or element model the session held before this panel existed (e.g. a project opened at start-up)
+        // raised its events unheard: its chips and its tab come from here.
+        Loaded += (_, _) =>
+        {
+            RebuildSystemChips();
+            OnElementModelChanged();
+            RefreshAll();
+        };
     }
 
     private void AddOpticalCopyMenuItem()
@@ -153,7 +177,13 @@ public sealed partial class GraphsPanel : UserControl
         if (result != ContentDialogResult.Primary || dialog.ResultWavelengthsNm is not { Length: > 0 } wls)
             return;
 
-        string text = _session.BuildOpticalCopyText(wls);
+        string text;
+        try { text = _session.BuildOpticalCopyText(wls); }
+        catch (InvalidOperationException ex)   // the layer's n,k can't be computed: say why instead of copying nothing
+        {
+            await new ContentDialog { Title = "Copy Data", Content = ex.Message, CloseButtonText = "OK", XamlRoot = XamlRoot }.ShowAsync();
+            return;
+        }
         if (string.IsNullOrEmpty(text)) return;
 
         var dp = new Windows.ApplicationModel.DataTransfer.DataPackage
@@ -163,10 +193,6 @@ public sealed partial class GraphsPanel : UserControl
         dp.SetText(text);
         Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
     }
-
-    // Tracks whether the previous RefreshAll saw a dynamic time series, so we auto-select the Dynamic tab
-    // only on the rising edge (a series first appearing) rather than on every refresh / point selection.
-    private bool _hadDynamicSeries;
 
     private void RefreshAll()
     {
@@ -179,10 +205,9 @@ public sealed partial class GraphsPanel : UserControl
         // The MAIN graph stays on Spectral when a dynamic series loads — the vs-time view now lives in the
         // bottom Preview tile, so the two panes complement each other (spectrum here, time-series there).
         // The main Dynamic TAB is still available on demand; we just don't auto-jump to it.
-        bool hasDynamic = !LiveDynamic && _session.DynamicPointCount > 1;
-        _hadDynamicSeries = hasDynamic;
         SyncDynamicTab();
         SyncMapTab();
+        SyncMuellerTab();
         SyncSystemChrome();
 
         _vm.RefreshDataParameters();
@@ -233,8 +258,7 @@ public sealed partial class GraphsPanel : UserControl
     private Microsoft.UI.Xaml.DispatcherTimer _playTimer;
 
     /// <summary>Total wall-clock seconds to replay the whole dynamic dataset (first → last point).
-    /// 1× = 10 s; 0.5× doubles it, 2× halves it. Static so the chosen speed is remembered across
-    /// navigation (the panel is recreated each time).</summary>
+    /// 1× = 10 s; 0.5× doubles it, 2× halves it. Static: one speed for the whole session.</summary>
     private static double _playbackTotalSeconds = 10.0;
     private const double PlaybackBaseSeconds = 10.0;   // the "1×" duration
     private const double MinPlayIntervalMs = 20.0;     // fastest useful tick (UI can't redraw faster)
@@ -242,6 +266,11 @@ public sealed partial class GraphsPanel : UserControl
 
     private void PlayCaptureButton_Checked(object sender, RoutedEventArgs e)
     {
+        if (RefusedWhileBusy(PlayCaptureButton))   // the replay moves the selected point, as a scrub does
+        {
+            PlayCaptureButton.IsChecked = false;
+            return;
+        }
         PlayCaptureIcon.Glyph = ((char)0xE71A).ToString();   // stop glyph (press again to stop the replay)
         // Reveal the time-series progressively while replaying (capture-replay feel); full curve when idle.
         _session.IsDynamicPlaying = true;
@@ -274,9 +303,9 @@ public sealed partial class GraphsPanel : UserControl
         t.Tick += (_, _) =>
         {
             int count = _session.DynamicPointCount;
-            if (count <= 1 || _session.SelectedDynamicIndex >= count - 1)
+            if (count <= 1 || _session.SelectedDynamicIndex >= count - 1 || _session.IsBusy)
             {
-                PlayCaptureButton.IsChecked = false;   // reached the end — capture complete
+                PlayCaptureButton.IsChecked = false;   // reached the end — capture complete (or a fit started: it stops)
                 return;
             }
 
@@ -314,10 +343,11 @@ public sealed partial class GraphsPanel : UserControl
 
     private void EnsureMainPlotPlayPin()
     {
-        string key = $"{_vm.SelectedDataParameter}|{_vm.IsTrajectory}|{_vm.DoubleYAxis}";
+        string key = $"{_vm.SelectedDataParameter}|{_vm.IsTrajectory}|{_vm.DoubleYAxis}|{_vm.DifferenceMode}";
         if (_mainPlayPinnedKey == key) return;
         ReleaseMainPlotPlayPin();               // first pin, or a mid-replay channel/mode switch
         if (_vm.IsTrajectory) return;           // trajectory: both axes are data channels; leave auto
+        if (_vm.DifferenceMode) return;         // residuals are near 0, far inside the channel's range; leave auto
 
         var dyn = _session.CurrentDynamic;
         if (dyn?.DynamicTimes is not { Length: > 1 }) return;
@@ -346,6 +376,7 @@ public sealed partial class GraphsPanel : UserControl
             {
                 Accumulate(p == "N" ? dyn.N : p == "C" ? dyn.C : p == "S" ? dyn.S : dyn.Depolarization,
                     ref p1Min, ref p1Max);
+                if (p == "DOP") (p1Min, p1Max) = (1 - p1Max, 1 - p1Min);   // the list holds 1 − DOP
             }
         }
         else if (p is "Int" or "R" or "T")
@@ -508,7 +539,22 @@ public sealed partial class GraphsPanel : UserControl
         var (mainSeries, xTitle, dataTitle) = _vm.BuildMainSeries();
         ApplyTutorialPeakGuides();
         MainPlot.EmptyAxes = _vm.EmptyMainAxes();
+        bool newX = !string.Equals(xTitle, _mainXTitle, StringComparison.Ordinal);
+        _mainXTitle = xTitle;
+        _mainXIsWavelength = string.Equals(xTitle, UnitConverter.WavelengthAxisTitle, StringComparison.Ordinal);
+        // A new X quantity or unit (Ctrl+W: nm, eV) resets the plot's zoom: on wavelength, a zoomed fit window shows again
+        // (in the new unit). Read first: the plot may report its reset range while it takes the series.
+        double fitMin = _session.VisibleRangeMin, fitMax = _session.VisibleRangeMax;
+        var shown = MainPlot.Series;
         MainPlot.SetSeriesAndRedraw(mainSeries, xTitle, dataTitle);
+        if (newX)
+        {
+            // While the plot's feed is held (a press on it) it takes the series, and resets its zoom, only later: the
+            // window is shown then (OnMainSeriesTaken), and until then the plot's range is not the fit window.
+            bool held = ReferenceEquals(MainPlot.Series, shown);
+            _fitWindowOnSeries = _mainXIsWavelength && held ? (fitMin, fitMax) : null;
+            if (_mainXIsWavelength && !held) ShowFitWindow(fitMin, fitMax);
+        }
         UpdateVisibleRange();
 
         var (nkSeries, nkX, nkTitle) = _vm.BuildNkSeries();
@@ -568,13 +614,45 @@ public sealed partial class GraphsPanel : UserControl
         double lo = UnitConverter.WavelengthToDisplay(minNm);
         double hi = UnitConverter.WavelengthToDisplay(maxNm);
         if (hi < lo) (lo, hi) = (hi, lo);
-        MainPlot.SetVisibleXRange(lo, hi);
+        if (_mainXIsWavelength) MainPlot.SetVisibleXRange(lo, hi);   // an angle or channel axis has no wavelength window
         NkPlot.SetVisibleXRange(lo, hi);
+    }
+
+    /// <summary>True while the main plot's X axis is wavelength (or photon energy): only then is its X range the fit
+    /// window. Plot vs angle and trajectories plot other quantities; the System and Mueller views still plot wavelength.</summary>
+    private bool _mainXIsWavelength;
+
+    /// <summary>The X title last given to the main plot.</summary>
+    private string? _mainXTitle;
+
+    /// <summary>The fit window (nm) to show once the main plot takes a series it holds back with a new X axis.</summary>
+    private (double Min, double Max)? _fitWindowOnSeries;
+
+    /// <summary>The main plot took a series: one it held back with a new wavelength axis shows the fit window again.</summary>
+    private void OnMainSeriesTaken()
+    {
+        if (_fitWindowOnSeries is not { } w) return;
+        _fitWindowOnSeries = null;
+        ShowFitWindow(w.Min, w.Max);
+    }
+
+    /// <summary>Zooms the main plot to a fit window (nm), when one is set and it leaves part of the shown data out. A
+    /// window over all of it is the unzoomed axis: that stays unzoomed (a zoom would hold when wider data opens). A scale
+    /// typed in Axis Options is held across the change in the old unit, so it is always set again (converted).</summary>
+    private void ShowFitWindow(double min, double max)
+    {
+        if (!(double.IsFinite(min) && double.IsFinite(max) && max > min)) return;
+        double a = UnitConverter.WavelengthToDisplay(min);
+        double b = UnitConverter.WavelengthToDisplay(max);
+        double lo = Math.Min(a, b), hi = Math.Max(a, b), tol = 1e-9 * (hi - lo);   // eV inverts the order
+        if (!MainPlot.UserXScaleActive
+            && MainPlot.Series?.SelectMany(s => s.X).Any(x => x < lo - tol || x > hi + tol) != true) return;
+        MainPlot.SetVisibleXRange(lo, hi);
     }
 
     private void UpdateVisibleRange()
     {
-        if (_vm.IsTrajectory) return;
+        if (!_mainXIsWavelength || _fitWindowOnSeries != null) return;   // (a held-back new axis: the old one is shown)
         var (min, max) = MainPlot.VisibleXRange;
         if (!double.IsNaN(min) && !double.IsNaN(max) && max > min)
         {
@@ -593,10 +671,16 @@ public sealed partial class GraphsPanel : UserControl
         bool dynamic = sender.SelectedItem == TabDynamic;
         bool map = sender.SelectedItem == TabMap;
         bool matrix = sender.SelectedItem == TabMatrix;
-        bool nk = !spectral && !dynamic && !map && !matrix;
+        bool mueller = sender.SelectedItem == TabMueller;
+        bool element = sender.SelectedItem == TabElement;
+        bool nk = !spectral && !dynamic && !map && !matrix && !mueller && !element;
 
         MatrixView.Visibility = matrix ? Visibility.Visible : Visibility.Collapsed;
-        DataParamCombo.Visibility = matrix ? Visibility.Collapsed : Visibility.Visible;   // the Matrix tab picks its LED itself
+        MuellerView.Visibility = mueller ? Visibility.Visible : Visibility.Collapsed;
+        ElementPlot.Visibility = element ? Visibility.Visible : Visibility.Collapsed;
+        ElementQuantityCombo.Visibility = element ? Visibility.Visible : Visibility.Collapsed;
+        ElementRawToggle.Visibility = element ? Visibility.Visible : Visibility.Collapsed;
+        DataParamCombo.Visibility = matrix || mueller || element ? Visibility.Collapsed : Visibility.Visible;   // the Matrix tab picks its LED itself
         MainPlot.Visibility = spectral ? Visibility.Visible : Visibility.Collapsed;
         NkPlot.Visibility = nk ? Visibility.Visible : Visibility.Collapsed;
         NkChannelCombo.Visibility = nk ? Visibility.Visible : Visibility.Collapsed;
@@ -626,6 +710,8 @@ public sealed partial class GraphsPanel : UserControl
             AppServices.Tutorials.NotifyNkTabSelected();
         if (spectral)
             AppServices.Tutorials.NotifySpectralTabSelected();
+        if (element)
+            RefreshElementPlot();
     }
 
     private void OnTutorialPrepare(object? sender, TutorialPrepareAction action)
@@ -667,14 +753,44 @@ public sealed partial class GraphsPanel : UserControl
             if (_session.CurrentMap.IsLive && _vm.DataParameters.Contains("Psi"))
                 _vm.SelectedDataParameter = "Psi";
             SyncMapCombos();
-            // Mapping data opens straight into the map view.
+            // Mapping data opens straight into the map view. No redraw here: the map view model's DisplayChanged (raised for
+            // every map change) and the tab switch draw it.
             PlotSelector.SelectedItem = TabMap;
-            RefreshMapPlot();
         }
         else if (PlotSelector.SelectedItem == TabMap)
         {
             PlotSelector.SelectedItem = TabSpectral;
         }
+    }
+
+    /// <summary>The Mueller tab is there while a Mueller matrix measurement is loaded, and opens when one loads.</summary>
+    private void OnMuellerChanged()
+    {
+        if (_session.CurrentMueller != null)
+        {
+            TabMueller.Visibility = Visibility.Visible;
+            PlotSelector.SelectedItem = TabMueller;
+        }
+        RefreshAll();   // SyncMuellerTab; the Spectral tab's Data Type and data menu
+    }
+
+    /// <summary>Keeps the Mueller tab in step with the session's Mueller measurement without switching tabs (as
+    /// <see cref="SyncMapTab"/> does for a map), so it can't go missing while one is loaded.</summary>
+    private void SyncMuellerTab()
+    {
+        bool has = _session.CurrentMueller != null;
+        TabMueller.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+        if (!has && PlotSelector.SelectedItem == TabMueller) PlotSelector.SelectedItem = TabSpectral;
+    }
+
+    private bool _syncingDataType;
+
+    /// <summary>The Spectral tab's Data Type for a Mueller matrix measurement: NCS or Mueller Matrix (its elements).</summary>
+    private void DataTypeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingDataType || !IsLoaded) return;   // not during InitializeComponent (XAML sets SelectedIndex)
+        _vm.MuellerElements = DataTypeCombo.SelectedIndex == 1;   // rebuilds the data menu and the plot
+        SyncSystemChrome();   // the trajectory toggle follows it
     }
 
     /// <summary>Keeps the Map tab in step with the session's map without switching tabs. <see cref="OnMapChanged"/>
@@ -709,8 +825,14 @@ public sealed partial class GraphsPanel : UserControl
 
             MapQuantityCombo.SelectedItem = results.Contains(_mapVm.SelectedQuantity) ? _mapVm.SelectedQuantity : null;
 
+            // By content, as above: another unit's map (or a recalibrated one) has as many LEDs at other wavelengths.
             var wls = _mapVm.WavelengthLabels;
-            if (MapWavelengthCombo.Items.Count != wls.Count)
+            bool sameWls = MapWavelengthCombo.Items.Count == wls.Count;
+            if (sameWls)
+                for (int i = 0; i < wls.Count; i++)
+                    if (!Equals(MapWavelengthCombo.Items[i], wls[i])) { sameWls = false; break; }
+
+            if (!sameWls)
             {
                 MapWavelengthCombo.Items.Clear();
                 foreach (var w in wls) MapWavelengthCombo.Items.Add(w);
@@ -874,14 +996,14 @@ public sealed partial class GraphsPanel : UserControl
         var p = e.GetCurrentPoint(LineScanPlot).Position;
         if (!LineScanPlot.TryGetDataAtControlPoint(p, out double dataX, out _)) return;
         int best = NearestLineScanIndex(dataX);
-        if (best >= 0) _mapVm.ApplySelection(new[] { best });
+        if (best >= 0 && !RefusedWhileBusy(LineScanPlot)) _mapVm.ApplySelection(new[] { best });
     }
 
     /// <summary>Ctrl+click on the line-scan plot toggles that point in the multi-select (MSA) set.</summary>
     private void LineScanPlot_PointSelected(object sender, (double DataX, bool AddToSelection) e)
     {
         int best = NearestLineScanIndex(e.DataX);
-        if (best < 0) return;
+        if (best < 0 || RefusedWhileBusy(LineScanPlot)) return;
         var sel = _session.SelectedMapPoints.ToList();
         if (sel.Contains(best))
         {
@@ -905,7 +1027,7 @@ public sealed partial class GraphsPanel : UserControl
         var sel = new System.Collections.Generic.List<int>();
         for (int i = 0; i < pos.Length; i++)
             if (pos[i] >= lo && pos[i] <= hi) sel.Add(i);
-        if (sel.Count > 0) _mapVm.ApplySelection(sel);
+        if (sel.Count > 0 && !RefusedWhileBusy(LineScanPlot)) _mapVm.ApplySelection(sel);
     }
 
     // While a dynamic acquisition is recording, plot the instrument's live per-point parameters.
@@ -960,9 +1082,9 @@ public sealed partial class GraphsPanel : UserControl
             RebuildSystemDynamicControls();
             return;
         }
+        // Only while the Dynamic tab shows (every caller checks): the tab selection owns IsDynamicMode.
         _vm.DynamicModelResultNames = DynamicResults?.Names
             ?? (System.Collections.Generic.IReadOnlyList<string>)System.Array.Empty<string>();
-        _vm.IsDynamicMode = true;
         _vm.RefreshDataParameters();
 
         _syncingDynamic = true;
@@ -1054,16 +1176,21 @@ public sealed partial class GraphsPanel : UserControl
         };
     }
 
-    /// <summary>The wavelengths (nm) the user picked for the dynamic plot; empty means "all overlaid".</summary>
+    /// <summary>The wavelengths (nm) the user picked for the dynamic plot; empty means "all overlaid". The list holds the
+    /// grid's wavelengths as rounded labels, in grid order, so a pick is the grid's own wavelength: a label read back (595
+    /// for 594.5 nm) matched nothing.</summary>
     private System.Collections.Generic.List<double> SelectedDynamicWavelengths()
     {
+        var system = _session.CurrentSystemModel;
+        System.Collections.Generic.IReadOnlyList<double> grid = system != null ? system.Data.Wavelengths : _vm.DynamicWavelengthGrid();
         var outp = new System.Collections.Generic.List<double>();
         foreach (var it in DynamicWavelengthList.SelectedItems)
-            if (it is string s)
-            {
-                double w = ParseWavelengthLabel(s);
-                if (!double.IsNaN(w)) outp.Add(w);
-            }
+        {
+            int i = DynamicWavelengthList.Items.IndexOf(it);
+            if (i < 0 || i >= grid.Count) continue;
+            // The System Model's LED filter matches each LED by Math.Round(λ) (BuildSystemDynamicSeries): give it that.
+            outp.Add(system != null ? Math.Round(grid[i]) : grid[i]);
+        }
 
         return outp;
     }
@@ -1071,6 +1198,13 @@ public sealed partial class GraphsPanel : UserControl
     private void DynamicPointSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
         if (_syncingDynamic) return;   // programmatic (playback / restore) — not a manual scrub
+        if (RefusedWhileBusy(DynamicPointSlider))
+        {
+            _syncingDynamic = true;   // back to the point (record) the session keeps
+            try { DynamicPointSlider.Value = _session.CurrentSystemModel?.RecordIndex ?? _session.SelectedDynamicIndex; }
+            finally { _syncingDynamic = false; }
+            return;
+        }
         if (_session.IsSystemMode)
         {
             _session.SetSystemRecord((int)Math.Round(e.NewValue));
@@ -1101,7 +1235,7 @@ public sealed partial class GraphsPanel : UserControl
         var times = _session.CurrentDynamic?.DynamicTimes;
         if (times is not { Length: > 1 }) return;
         var pos = e.GetCurrentPoint(DynamicPlot).Position;
-        if (!DynamicPlot.TryGetDataAtControlPoint(pos, out double dataX, out _)) return;
+        if (!DynamicPlot.TryGetDataAtControlPoint(pos, out double dataX, out _) || RefusedWhileBusy(DynamicPlot)) return;
 
         int best = NearestTimeIndex(times, dataX);
         _dynamicSelection.Clear();
@@ -1115,7 +1249,7 @@ public sealed partial class GraphsPanel : UserControl
     {
         if (LiveDynamic) return;
         var times = _session.CurrentDynamic?.DynamicTimes;
-        if (times is not { Length: > 1 }) return;
+        if (times is not { Length: > 1 } || RefusedWhileBusy(DynamicPlot)) return;
 
         var inRange = new System.Collections.Generic.List<int>();
         for (int i = 0; i < times.Length; i++)
@@ -1173,7 +1307,7 @@ public sealed partial class GraphsPanel : UserControl
     /// <summary>Routes a chosen set of time-point indices into the session (>1 = MSA, overlaid).</summary>
     private void ApplyDynamicSelection(System.Collections.Generic.List<int> idx)
     {
-        if (idx == null || idx.Count == 0) return;
+        if (idx == null || idx.Count == 0 || RefusedWhileBusy(DynamicPlot)) return;   // (a fit may have started while asking)
         _dynamicSelection.Clear();
         foreach (var i in idx) _dynamicSelection.Add(i);
         if (idx.Count > 1) _vm.GraphAllSamples = true; // overlay all selected, like multi-point map select
@@ -1185,7 +1319,7 @@ public sealed partial class GraphsPanel : UserControl
     {
         if (LiveDynamic) return;
         var times = _session.CurrentDynamic?.DynamicTimes;
-        if (times is not { Length: > 1 }) return;
+        if (times is not { Length: > 1 } || RefusedWhileBusy(DynamicPlot)) return;
 
         int best = NearestTimeIndex(times, e.DataX);
         if (_dynamicSelection.Count == 0) _dynamicSelection.Add(_session.SelectedDynamicIndex);
@@ -1221,6 +1355,7 @@ public sealed partial class GraphsPanel : UserControl
         var select = new MenuFlyoutItem { Text = $"Select {what}" };
         select.Click += (_, _) =>
         {
+            if (RefusedWhileBusy(DynamicPlot)) return;
             if (system != null) { _session.SetSystemRecord(i); return; }
             _dynamicSelection.Clear();
             _dynamicSelection.Add(i);
@@ -1235,6 +1370,7 @@ public sealed partial class GraphsPanel : UserControl
         };
         delete.Click += (_, _) =>
         {
+            if (RefusedWhileBusy(DynamicPlot)) return;
             if (system != null) { _session.DeleteSystemRecord(i); return; }
             var selection = _dynamicSelection.Count > 0 ? _dynamicSelection.ToList() : new System.Collections.Generic.List<int> { _session.SelectedDynamicIndex };
             _dynamicSelection.Clear();
@@ -1250,13 +1386,14 @@ public sealed partial class GraphsPanel : UserControl
     /// <summary>Right-click a sample chip -> remove that sample from the multi-sample set.</summary>
     private void RemoveSampleChip_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.Tag is Data.SampleEntry s)
+        if (sender is FrameworkElement fe && fe.Tag is Data.SampleEntry s && !RefusedWhileBusy(SampleChipsBar))   // not under a running fit
             _session.RemoveSample(s);
     }
 
     /// <summary>Right-click "All samples" -> leave multi-sample mode, collapsing to a single active point.</summary>
     private void ExitMsa_Click(object sender, RoutedEventArgs e)
     {
+        if (RefusedWhileBusy(SampleChipsBar)) return;   // a running fit works on these samples
         _dynamicSelection.Clear();
         if (_session.CurrentDynamic != null)
             _session.SetSelectedDynamicPoint(_session.SelectedDynamicIndex); // single time slice
@@ -1343,14 +1480,6 @@ public sealed partial class GraphsPanel : UserControl
         DynamicPlot.SetSeriesAndRedraw(series, xTitle, dataTitle);
     }
 
-    private static double ParseWavelengthLabel(string label)
-    {
-        if (string.IsNullOrEmpty(label)) return double.NaN;
-        var tok = label.Replace("nm", "", StringComparison.OrdinalIgnoreCase).Replace("λ", "").Trim();
-        return double.TryParse(tok, System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : double.NaN;
-    }
-
     /// <summary>Optical-properties channel filter: 0 = n + k, 1 = n only, 2 = k only.</summary>
     private void NkChannelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1358,17 +1487,20 @@ public sealed partial class GraphsPanel : UserControl
         _vm.NkChannelMode = NkChannelCombo.SelectedIndex;   // VM raises SeriesInvalidated -> RefreshPlots
     }
 
+    /// <summary>Zoom extents for the plot on screen only: the main plot's X range is the fit window, so a hidden main plot
+    /// keeps it.</summary>
     private void ZoomExtents_Click(object sender, RoutedEventArgs e)
     {
-        MainPlot.ZoomExtents();
-        NkPlot.ZoomExtents();
-        DynamicPlot.ZoomExtents();
-        WaferMapPlot.ResetView();
+        foreach (var plot in new[] { MainPlot, NkPlot, DynamicPlot, LineScanPlot, ElementPlot })
+            if (plot.Visibility == Visibility.Visible) plot.ZoomExtents();
+        if (WaferMapPlot.Visibility == Visibility.Visible) WaferMapPlot.ResetView();
     }
 
     private void SampleChip_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.Tag is not SampleEntry entry) return;
+        // A running fit works on these samples' models: a switch would write into them (structure and shared values).
+        if (RefusedWhileBusy(fe)) { entry.IsSelected = !entry.IsSelected; return; }   // the chip flipped itself: back
 
         var samples = _session.Store.Samples;
         bool ctrl = IsCtrlDown();
@@ -1395,6 +1527,8 @@ public sealed partial class GraphsPanel : UserControl
             if (idx >= 0) _session.SwitchActiveSample(idx);
         }
 
+        // Model curves are made for the selected samples: the new selection gets its own (a view change, not an edit).
+        _ = _session.GenerateAsync(recordUndo: false);
         RefreshPlots();
         SyncAllSamplesToggle();
     }
@@ -1403,6 +1537,21 @@ public sealed partial class GraphsPanel : UserControl
     {
         var state = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control);
         return (state & Windows.UI.Core.CoreVirtualKeyStates.Down) == Windows.UI.Core.CoreVirtualKeyStates.Down;
+    }
+
+    private Flyout? _busyNote;
+
+    /// <summary>True, with <see cref="AnalysisSession.BusyMessage"/> in a note at <paramref name="anchor"/>, while a fit or
+    /// another operation is changing the model: a sample switch, a point selection or a deletion would change the data and
+    /// samples under it.</summary>
+    private bool RefusedWhileBusy(FrameworkElement anchor)
+    {
+        if (!_session.IsBusy) return false;
+        // One note, shown after the click (or menu) is done with; showing it again (a slider drag refuses every step) only
+        // places it again.
+        var note = _busyNote ??= new Flyout { Content = new TextBlock { Text = AnalysisSession.BusyMessage, TextWrapping = TextWrapping.Wrap, MaxWidth = 320 } };
+        if (XamlRoot != null) _dispatcher.TryEnqueue(() => { if (anchor.XamlRoot != null) note.ShowAt(anchor); });
+        return true;
     }
 
     private void RunOnUi(System.Action action)

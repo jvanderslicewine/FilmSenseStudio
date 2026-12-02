@@ -97,7 +97,10 @@ public sealed class Instrument : IAsyncDisposable
     private readonly FilmModel? _simSample;
     private readonly SemaphoreSlim _busy = new(1, 1);
     private readonly Random _noise = new();
+    // Cancelled by Disconnect/Dispose and by a lost connection (nothing reconnects this object): ends a running operation.
+    private readonly CancellationTokenSource _life = new();
     private bool _connected = true;
+    private bool _disconnected;   // this program disconnected (rather than the connection being lost)
 
     private Instrument(IFsApiService fs, SimulatedFsApiService? sim, FilmModel? simSample)
     {
@@ -110,10 +113,14 @@ public sealed class Instrument : IAsyncDisposable
             if (_connected && state != FsConnectionState.Connected)
             {
                 _connected = false;
+                _ = _life.CancelAsync();   // not inline: this runs on the connection's failure path
                 Disconnected?.Invoke(this, EventArgs.Empty);
             }
         };
     }
+
+    /// <summary>Why an operation ended without the instrument's answer.</summary>
+    private string Lost => _disconnected ? "The instrument was disconnected." : "The connection to the instrument was lost.";
 
     /// <summary>Whether connecting takes control of the instrument (firmware 9.10 and later; default true): its web page is
     /// then locked and other programs are refused until this program disconnects. Set it before
@@ -169,7 +176,8 @@ public sealed class Instrument : IAsyncDisposable
 
     public bool IsConnected => _connected && _fs.ConnectionState == FsConnectionState.Connected;
 
-    /// <summary>Raised when the connection is lost.</summary>
+    /// <summary>Raised when the connection is lost; a running <see cref="MeasureAsync"/>, <see cref="AlignAsync"/> or
+    /// <see cref="CalibrateAsync"/> then ends with an <see cref="InstrumentException"/>.</summary>
     public event EventHandler? Disconnected;
 
     /// <summary>Who controls the instrument, as last read: on connecting (with or without <see cref="ClaimControl"/>), after
@@ -183,12 +191,15 @@ public sealed class Instrument : IAsyncDisposable
     /// <summary>Hands control of the instrument back while staying connected (disconnecting does it too).</summary>
     public Task ReleaseControlAsync() => _fs.ReleaseControlAsync();
 
-    /// <summary>Disconnects, handing control back. After a lost connection there is nothing to hand back: the instrument keeps
-    /// control for this program for its lease, and a new <see cref="ConnectAsync"/> to the same address within it still takes
-    /// it back.</summary>
+    /// <summary>Disconnects, handing control back; a running measurement, alignment or calibration ends with an
+    /// <see cref="InstrumentException"/>. After a lost connection there is nothing to hand back: the instrument keeps control
+    /// for this program for its lease, and a new <see cref="ConnectAsync"/> to the same address within it still takes it
+    /// back.</summary>
     public async Task DisconnectAsync()
     {
+        _disconnected = true;
         _connected = false;
+        _life.Cancel();
         await _fs.DisconnectAsync();
     }
 
@@ -213,21 +224,33 @@ public sealed class Instrument : IAsyncDisposable
 
     // ---- measuring ---------------------------------------------------------------------------------------------------
 
-    /// <summary>Measures the sample on the stage and returns the data (as a Film Sense data file holds it).</summary>
+    /// <summary>Measures the sample on the stage and returns the data (as a Film Sense data file holds it). Cancelling stops
+    /// the measurement on the instrument (firmware 9.x and later) and throws <see cref="OperationCanceledException"/> once the
+    /// instrument has stopped; older firmware can't stop a measurement, so it finishes first and its data is discarded.</summary>
     /// <param name="acquisitionSeconds">Acquisition time; 0 keeps the instrument's setting.</param>
     public async Task<Measurement> MeasureAsync(double acquisitionSeconds = 0, CancellationToken cancellationToken = default)
     {
         Guard.Enter();
+        EnsureConnected();
         await _busy.WaitAsync(cancellationToken);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             EnsureConnected();
-            if (acquisitionSeconds > 0) await _fs.SetAcquisitionTimeAsync((float)acquisitionSeconds, cancellationToken);
+            // A command once sent runs to its answer: a cancel in the middle would leave the answer on the connection.
+            var none = CancellationToken.None;
+            if (acquisitionSeconds > 0) await _fs.SetAcquisitionTimeAsync((float)acquisitionSeconds, none);
+            // With a scan pattern selected (on the instrument's web page) a measurement runs that whole map (FS Studio clears it too).
+            if (_fs.Api2Info?.SupportsStage == true && !await _fs.SetScanPatternAsync(0, none))
+                throw new InstrumentException(IsConnected ? "The instrument did not clear its scan pattern." : Lost);
             if (_sim != null && _simSample != null) _sim.SetNextSingle(SimulatedFile());
-            if (!await _fs.SingleMeasurementAsync(cancellationToken))
-                throw new InstrumentException(IsConnected ? "The instrument did not complete the measurement." : "The connection to the instrument was lost.");
-            var bytes = await _fs.SaveSingleMeasurementExternalAsync(cancellationToken);
-            if (bytes is not { Length: > 0 }) throw new InstrumentException("The instrument did not return the measured data.");
+            if (_fs.Api2Info?.Supports(102) == true) await MeasureStoppableAsync(acquisitionSeconds, cancellationToken);
+            else if (!await _fs.SingleMeasurementAsync(none))
+                throw new InstrumentException(IsConnected ? "The instrument did not complete the measurement." : Lost);
+            cancellationToken.ThrowIfCancellationRequested();   // older firmware has finished it: a cancel meanwhile discards it
+            var bytes = await _fs.SaveSingleMeasurementExternalAsync(none);
+            if (bytes is not { Length: > 0 }) throw new InstrumentException(IsConnected ? "The instrument did not return the measured data." : Lost);
+            if (bytes.AsSpan().StartsWith("Film_Sense_TranslationData"u8)) throw new InstrumentException(StaleMapMessage);
             var data = FsDataParser.OpenText(Encoding.UTF8.GetString(bytes));
             return Measurement.FromData(data, null);
         }
@@ -236,6 +259,49 @@ public sealed class Instrument : IAsyncDisposable
             _busy.Release();
         }
     }
+
+    /// <summary>A measurement a cancel can stop (firmware with Abort, cmd 102): started with cmd 38 and followed with cmd 39.
+    /// A cancel sends Abort and waits until the instrument is idle, then throws without reading the data (an aborted
+    /// measurement's file is partial, or the previous measurement's).</summary>
+    private async Task MeasureStoppableAsync(double acquisitionSeconds, CancellationToken cancellationToken)
+    {
+        var none = CancellationToken.None;
+        // cmd 13's limit: two acquisitions, twice that with Zone Average, and a minute, at least 2 minutes (an unknown
+        // acquisition time counts as 300 s, the instrument's longest)
+        double acq = acquisitionSeconds > 0 ? acquisitionSeconds : (await _fs.GetStateAsync(none))?.AcquisitionTime ?? 0;
+        var deadline = DateTime.UtcNow.AddSeconds(Math.Max(120, 4 * (acq is > 0 and <= 300 ? acq : 300) + 60));
+        if (!await _fs.SingleMeasurementStartAsync(none))
+            throw new InstrumentException(IsConnected ? "The instrument is busy (measuring or calibrating)." : Lost);
+        using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _life.Token);
+        bool aborted = false;
+        while (true)
+        {
+            try { await Task.Delay(300, aborted ? none : wake.Token); }
+            catch (OperationCanceledException) { /* a cancel: stop it now */ }
+            if (!aborted && wake.IsCancellationRequested)
+            {
+                aborted = true;
+                await _fs.AbortAsync(none);
+            }
+            bool measuring = await _fs.SingleMeasurementInProgressAsync(none);
+            if (!IsConnected) throw new InstrumentException(Lost);   // a failed poll reads as "not measuring"
+            if (!measuring) break;
+            if (DateTime.UtcNow > deadline)
+            {
+                if (!aborted) await _fs.AbortAsync(none);
+                throw new InstrumentException(aborted ? "The instrument did not stop the measurement." : "The instrument did not finish the measurement in time.");
+            }
+        }
+        // Disconnect and a lost connection end above (not connected), so an abort here is the caller's cancel
+        if (aborted) throw new OperationCanceledException(cancellationToken);
+    }
+
+    /// <summary>FS Studio's wording: the instrument's data file is the map it still holds (4.x firmware keeps it through
+    /// the API's own measurements).</summary>
+    private const string StaleMapMessage =
+        "The instrument sent back the map from its own last scan instead of this measurement (it keeps that map until its " +
+        "own Measure button is pressed). On the instrument's web page, set Scan Pattern to (none) and press Measure once, " +
+        "then measure again.";
 
     /// <summary>The simulated instrument's next data file: the sample model at its LEDs and angle, with noise ~0.001.</summary>
     private string SimulatedFile()
@@ -253,12 +319,14 @@ public sealed class Instrument : IAsyncDisposable
 
     /// <summary>
     /// Live alignment readings (several a second) until you stop enumerating or cancel; the instrument measures
-    /// continuously meanwhile. Show them while the user adjusts the stage.
+    /// continuously meanwhile. Show them while the user adjusts the stage. The readings end when the connection is lost;
+    /// <see cref="InstrumentException"/> when the instrument stops its alignment itself.
     /// </summary>
     public async IAsyncEnumerable<AlignmentReading> WatchAlignmentAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         Guard.Enter();
         if (!Info.CanAlign) throw new NotSupportedException("Live alignment needs instrument firmware 9.x or later.");
+        EnsureConnected();
         await _busy.WaitAsync(cancellationToken);
         try
         {
@@ -273,6 +341,8 @@ public sealed class Instrument : IAsyncDisposable
                 {
                     await Task.Delay(120, CancellationToken.None);
                     var a = await _fs.GetAlignAsync(CancellationToken.None);
+                    // StartAlign runs the loop before it answers: not aligning now means the instrument ended it (an Abort, …)
+                    if (a is { Aligning: false } && IsConnected) throw new InstrumentException("Live alignment stopped on the instrument.");
                     if (a is not { Aligning: true } || a.Sequence == 0 || a.Sequence == lastSequence) continue;
                     lastSequence = a.Sequence;
                     yield return new AlignmentReading(a.AlignX, a.AlignY, a.Intensity);
@@ -305,7 +375,7 @@ public sealed class Instrument : IAsyncDisposable
             if ((DateTime.UtcNow - alignedSince.Value).TotalSeconds >= steadySeconds) return r;
         }
         cancellationToken.ThrowIfCancellationRequested();
-        throw new InstrumentException("Alignment stopped: the connection to the instrument was lost.");
+        throw new InstrumentException("Alignment stopped. " + Lost);
     }
 
     // ---- calibration -------------------------------------------------------------------------------------------------
@@ -320,7 +390,8 @@ public sealed class Instrument : IAsyncDisposable
     /// <summary>
     /// System Calibration as one action, as FS Studio runs it: asks the user to load the calibration wafer, guides the
     /// alignment (live readings; it goes on once the wafer is aligned), then calibrates on the instrument with progress
-    /// (about a minute). Cancel at any point; a running calibration is stopped on the instrument.
+    /// (about a minute). Cancel at any point; a running calibration is stopped on the instrument. A connection lost during
+    /// the calibration throws <see cref="InstrumentException"/>: the instrument may carry on with it.
     /// </summary>
     public async Task<CalibrationResult> CalibrateAsync(ICalibrationGuide guide, CancellationToken cancellationToken = default)
     {
@@ -340,12 +411,36 @@ public sealed class Instrument : IAsyncDisposable
             return new CalibrationResult(false, true, "Calibration cancelled during alignment.");
         }
 
+        EnsureConnected();
         await _busy.WaitAsync(cancellationToken);
         try
         {
-            var outcome = await SystemCalRunner.RunAsync(_fs,
-                new Callback<SystemCalProgress>(p => guide.ShowProgress(new CalibrationProgress(p.Maximum > 0 ? Math.Clamp(p.Value / p.Maximum, 0, 1) : 0, p.Text))),
-                cancellationToken);
+            EnsureConnected();
+            // A lost connection or a Disconnect cancels the runner (it would otherwise poll for the status for good) and ends the
+            // wait for it at once: nothing reconnects this object, so no answer can come.
+            using var run = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _life.Token);
+            InstrumentException CalibrationLost() => new((_disconnected ? "The instrument was disconnected" : "The connection to the instrument was lost") +
+                " during the System Calibration: the instrument may carry on with it and keep the new calibration if it " +
+                "passes. Connect again before measuring.");
+            SystemCalOutcome outcome;
+            try
+            {
+                outcome = await SystemCalRunner.RunAsync(_fs,
+                    new Callback<SystemCalProgress>(p =>
+                    {
+                        if (IsConnected) guide.ShowProgress(new CalibrationProgress(p.Maximum > 0 ? Math.Clamp(p.Value / p.Maximum, 0, 1) : 0, p.Text));
+                    }),
+                    run.Token).WaitAsync(_life.Token);
+            }
+            catch (OperationCanceledException) when (_life.IsCancellationRequested)
+            {
+                run.Cancel();   // this can run inside _life's own cancel, before its link to run (disposed on leaving) has fired
+                throw CalibrationLost();
+            }
+            // Without the connection there is no outcome to report (only one the instrument sent before it was lost), nor after
+            // minutes without an answer (ContactLost: the instrument carries on by itself).
+            if (outcome.ContactLost || (!IsConnected && outcome.State is not (FsSystemCalState.Succeeded or FsSystemCalState.Failed)))
+                throw CalibrationLost();
             var values = new Dictionary<string, double>();
             if (outcome.Values is { } c)
             {

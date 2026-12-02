@@ -162,6 +162,17 @@
                         <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Thermal Oxide on Si" />
                         <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Tauc-Lorentz on Si" />
                         <MenuFlyoutSeparator />
+                        <MenuFlyoutItem
+                            Click="ElementModel_Click"
+                            Tag="Retarder"
+                            Text="Retarder (Mueller matrix)"
+                            ToolTipService.ToolTip="An ideal retarder with a rotary power, fitted to a Mueller matrix measurement: retardance, fast axis and rotary power per LED, smooth in wavelength, or as fringes" />
+                        <MenuFlyoutItem
+                            Click="ElementModel_Click"
+                            Tag="Polarizer"
+                            Text="Polarizer (Mueller matrix)"
+                            ToolTipService.ToolTip="A polarizer fitted to a Mueller matrix measurement, with one non-ideality: Hauge γ, a leaky polarizer, the general (px, py) polarizer, or a retarder before or after it" />
+                        <MenuFlyoutSeparator />
                         <MenuFlyoutItem Click="OpenModel_Click" Text="Open model from file...">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xED25;" />
@@ -755,6 +766,7 @@
                 <Grid>
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <NumberBox
+                            x:Name="NonUniformityBox"
                             MinWidth="150"
                             Header="Non-uniformity (%)"
                             LargeChange="5"
@@ -787,6 +799,7 @@
                 <Grid>
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <NumberBox
+                            x:Name="AngleSpreadBox"
                             MinWidth="150"
                             Header="Angle spread (deg)"
                             LargeChange="1"
@@ -813,6 +826,7 @@
                     <StackPanel Spacing="6">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <NumberBox
+                                x:Name="BacksidePercentBox"
                                 MinWidth="150"
                                 Header="Backside collected (%)"
                                 LargeChange="10"
@@ -885,6 +899,7 @@
                 <Grid>
                     <StackPanel Orientation="Horizontal" Spacing="10">
                         <NumberBox
+                            x:Name="DeltaOffset1Box"
                             MinWidth="150"
                             Header="δΔ 1/λ (deg)"
                             LargeChange="1"
@@ -908,6 +923,7 @@
                             ToolTipService.ToolTip="Multi-sample: fit a separate 1/λ coefficient per sample instead of one shared value."
                             Visibility="{Binding ShowMsa, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
                         <NumberBox
+                            x:Name="DeltaOffset2Box"
                             MinWidth="150"
                             Header="δΔ 1/λ² (deg)"
                             LargeChange="1"
@@ -944,6 +960,7 @@
                 Visibility="{Binding HasIntensityData, Converter={StaticResource BoolToVisibilityConverter}}" />
 
             <NumberBox
+                x:Name="IntensityFitWeightBox"
                 MinWidth="150"
                 HorizontalAlignment="Left"
                 Header="Intensity fit weight (%)"
@@ -958,6 +975,15 @@
 
           </StackPanel>
         </ScrollViewer>
+
+        <!-- A Mueller element model (retarder, polarizer): its editor takes the place of the layer stack (built in code:
+             ElementEditorView). -->
+        <ContentControl
+            x:Name="ElementPanelHost"
+            Grid.Row="1"
+            HorizontalContentAlignment="Stretch"
+            VerticalContentAlignment="Stretch"
+            Visibility="Collapsed" />
 
         <!-- System Model mode with the System chip selected: the system-parameter editor takes the place of the
              layer stack and its property region (a beam-splitter chip uses the normal layer editor).
@@ -1068,7 +1094,8 @@
                                         MinWidth="0"
                                         Content="{x:Bind Name}"
                                         FontSize="12"
-                                        IsChecked="{x:Bind Included, Mode=TwoWay}" />
+                                        IsChecked="{x:Bind Included, Mode=TwoWay}"
+                                        IsEnabled="{x:Bind CanEdit, Mode=OneWay}" />
                                     <TextBlock
                                         VerticalAlignment="Center"
                                         FontFamily="{StaticResource FsMonoFontFamily}"
@@ -1112,6 +1139,7 @@
                                                         Grid.Column="1"
                                                         MinWidth="160"
                                                         FontSize="12"
+                                                        IsEnabled="{x:Bind CanEdit, Mode=OneWay}"
                                                         ItemsSource="{x:Bind ModeOptions}"
                                                         SelectedIndex="{x:Bind ModeIndex, Mode=TwoWay}"
                                                         ToolTipService.ToolTip="Per LED: an independent value at each LED (FS-1). Same for all LEDs: one value. λ-dependent: a short series in 500/λ." />
@@ -1120,6 +1148,7 @@
                                                     MinWidth="160"
                                                     HorizontalAlignment="Right"
                                                     FontSize="12"
+                                                    IsEnabled="{x:Bind CanEdit, Mode=OneWay}"
                                                     ItemsSource="{x:Bind OrderOptions}"
                                                     SelectedIndex="{x:Bind OrderIndex, Mode=TwoWay}"
                                                     Visibility="{x:Bind IsSeries, Mode=OneWay, Converter={StaticResource BoolToVisibilityConverter}}" />

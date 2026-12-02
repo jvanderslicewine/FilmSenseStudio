@@ -21,11 +21,15 @@ public enum SystemCalStep
 /// <summary>
 /// Guided System Calibration (FS-API v2, firmware 9.x and later):
 /// 1. load a clean calibration wafer (warning only); 2. forced live alignment, and Continue only once AlignX and
-/// AlignY are both within ±<see cref="AlignTolerance"/>; 3. the instrument's System Calibration with
+/// AlignY are both within ±<see cref="AlignTolerance"/> (on a mapping stage the instrument aligns and checks it itself:
+/// <see cref="StageAlignText"/>); 3. the instrument's System Calibration with
 /// progress (Cancel aborts it; <see cref="SystemCalRunner"/>); 4. pass/fail. Alignment uses the measurement
 /// panel's live align through the shared <see cref="AlignmentGateViewModel"/> (the same bullseye and
-/// ±0.02 gate as the pre-measurement alignment pop-up). A success clears "Calibration Required"; in Factory
-/// Setup mode every run is logged in the production history.
+/// ±0.02 gate as the pre-measurement alignment pop-up). A success clears "Calibration Required" (not one with the source
+/// waveplate, which leaves the normal calibration as it was); in Factory
+/// Setup mode every run is logged in the production history. With the source waveplate rotator and firmware that
+/// calibrates with it (9.16, <see cref="SystemCalRunner.CalibratesWithWaveplate"/>) it is the System Calibration with the
+/// source waveplate, which the dialog says, and which is saved separately from the normal one.
 /// </summary>
 public sealed partial class SystemCalibrationViewModel : ObservableObject
 {
@@ -38,12 +42,44 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
     public SystemCalibrationViewModel(MeasurementViewModel meas, DispatcherQueue dispatcher)
     {
         _meas = meas;
-        Gate = new AlignmentGateViewModel(meas, "Aligned. Press Continue to start the calibration.");
+        PlateMode = SystemCalRunner.CalibratesWithWaveplate(_fs.Api2Info);
+        // On a mapping stage (its tilt can't be adjusted) the instrument's own start check is the gate: it centers the stage,
+        // aligns Z and checks the alignment to its limits (AlignX ±0.2), and a refusal comes back here with the reason. The
+        // reading before that (perhaps at the load position) says nothing.
+        bool stage = _fs.Api2Info?.HasMappingStage == true;
+        Gate = new AlignmentGateViewModel(meas, "Aligned. Press Continue to start the calibration.", stage ? StageAlignText : null);
         Gate.Changed += (_, _) => OnPropertyChanged(nameof(CanPrimary));
+        AlignInstruction = stage
+            ? "Live alignment is on."
+            : "Live alignment is on. Adjust the sample stage until the dot sits inside the outer ring (AlignX and AlignY both within ±0.02).";
     }
+
+    /// <summary>The align step's instruction (a mapping stage is aligned by the instrument itself: <see cref="StageAlignText"/>).</summary>
+    public string AlignInstruction { get; }
+
+    /// <summary>The align step's status on a mapping stage.</summary>
+    private const string StageAlignText =
+        "The instrument moves the stage to the center, aligns Z and checks the alignment itself when the calibration starts. " +
+        "Press Continue.";
 
     /// <summary>True when the connected instrument can run System Calibration from FS Studio.</summary>
     public static bool IsAvailable(IFsApiService fs) => SystemCalRunner.IsAvailable(fs);
+
+    /// <summary>The source waveplate rotator is installed and the firmware calibrates with it: this is the System Calibration
+    /// with the source waveplate (saved separately from the normal one).</summary>
+    public bool PlateMode { get; }
+
+    public string DialogTitle => PlateMode ? SystemCalRunner.WaveplateName : "System Calibration";
+
+    /// <summary>What the System Calibration with the source waveplate is (shown on the first step).</summary>
+    public string PlateModeText => SystemCalRunner.WaveplateText;
+
+    public string CalibratingText => PlateMode
+        ? "Calibrating with the source waveplate (it turns through its 8 calibrated orientations). Don't touch the instrument or the wafer until it finishes."
+        : "Calibrating. Don't touch the instrument or the wafer until it finishes.";
+
+    /// <summary>Why the calibration can't start yet (first step; e.g. the source waveplate isn't calibrated); empty = none.</summary>
+    [ObservableProperty] private string _loadMessage = "";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsLoadStep), nameof(IsAlignStep), nameof(IsCalibrateStep), nameof(IsResultsStep),
@@ -100,6 +136,14 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
         switch (Step)
         {
             case SystemCalStep.LoadWafer:
+                // With the source waveplate the calibration uses the plate's calibrated orientations: say so before aligning
+                // when the plate can't be used (the instrument would refuse it).
+                if (PlateMode && await PlateNotReadyAsync() is { } why)
+                {
+                    LoadMessage = why;
+                    return false;
+                }
+                LoadMessage = "";
                 Step = SystemCalStep.Align;
                 AlignMessage = "";
                 _meas.IsAligning = true;   // live alignment (homes the polarizer first)
@@ -112,16 +156,40 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
         }
     }
 
-    private async Task CalibrateAsync()
+    /// <summary>Why the System Calibration with the source waveplate can't run (the plate isn't calibrated, or its position is
+    /// unknown: cmd 173), and what to do; null when it can, or when the instrument doesn't say (it checks again at the start).</summary>
+    private async Task<string?> PlateNotReadyAsync()
     {
+        if (_fs.Api2Info?.Supports(173) != true) return null;
         Busy = true;
         try
         {
+            var w = await _fs.GetWaveplateAsync();
+            return w is { Ready: false } ? WaveplateCalibrationRunner.NotReadyText(w, "the System Calibration with the source waveplate") : null;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"System Calibration: reading the source waveplate's state failed: {ex.Message}");
+            return null;
+        }
+        finally
+        {
+            Busy = false;
+        }
+    }
+
+    private async Task CalibrateAsync()
+    {
+        Busy = true;
+        // Made before the hand-off from alignment, so a Cancel or close during it reaches this run (CloseAsync cancels it).
+        var cts = _calCts = new CancellationTokenSource();
+        try
+        {
             await _meas.StopAlignmentIfActiveAsync();
+            if (cts.IsCancellationRequested) return;   // cancelled during the hand-off (the dialog is closing): never start it
             Step = SystemCalStep.Calibrate;
             ProgressValue = 0;
             ProgressMaximum = 10;
-            _calCts = new CancellationTokenSource();
             var progress = new Progress<SystemCalProgress>(p =>
             {
                 ProgressMaximum = p.Maximum;
@@ -129,10 +197,18 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
                 ProgressText = p.Text;
                 Busy = false;   // started: Cancel now aborts it
             });
-            var outcome = await SystemCalRunner.RunAsync(_fs, progress, _calCts.Token);
+            var outcome = await SystemCalRunner.RunAsync(_fs, progress, cts.Token);
             if (outcome.Started) AppServices.Measurement.ForgetInstrumentGrid();   // Real Time measures its grid again
             if (!outcome.Started)
             {
+                if (cts.IsCancellationRequested)
+                {
+                    // Cancelled while it was starting, and it didn't start: nothing changed on the instrument.
+                    ResultTitle = $"{DialogTitle} Cancelled";
+                    ResultDetail = "The previous calibration is unchanged.";
+                    Step = SystemCalStep.Results;
+                    return;
+                }
                 // Not started: back to alignment with the reason.
                 AlignMessage = outcome.StartFailure!;
                 Step = SystemCalStep.Align;
@@ -155,33 +231,48 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Ends the run: the dialog shows Succeeded / Failed / Cancelled and the Calibration RMSE (×1000); the
-    /// instrument's messages and calibration values go to the production screens (Factory Setup ▸ Instrument via
-    /// <see cref="SystemCalibrationRecord"/>; in Factory Setup mode, the production history) and the log.
+    /// Ends the run: the dialog shows Succeeded / Failed / Cancelled (Interrupted: contact lost, outcome unknown) and the
+    /// Calibration RMSE (×1000); the instrument's messages and calibration values go to the production screens (Factory
+    /// Setup ▸ Instrument via <see cref="SystemCalibrationRecord"/>; in Factory Setup mode, the production history) and the log.
     /// </summary>
     private void ShowResults(SystemCalOutcome o)
     {
         Succeeded = o.Succeeded;
-        string outcome = o.State switch
+        string outcome = o.ContactLost ? "Interrupted" : o.State switch
         {
             FsSystemCalState.Succeeded => "Succeeded",
             FsSystemCalState.Failed => "Failed",
             FsSystemCalState.Cancelled => "Cancelled",
             _ => "Ended",
         };
-        ResultTitle = $"System Calibration {outcome}";
-        ResultDetail = o.State == FsSystemCalState.Cancelled ? "The previous calibration is unchanged."
-            : o.SystemFitDiff is { } fitDiff ? $"Calibration RMSE: {fitDiff * 1000:0.00}"
-            : "";
+        bool plate = o.PlateMode;
+        // After a cancelled normal System Calibration, instrument software without its fix homes the polarizer without the
+        // calibrated offset until it restarts, and FS Studio can't tell which software it has. The plate-mode one restores it.
+        // Cancelled once its system fit had passed (the polarizer offset step): that fit is saved and in use, with no offset.
+        string cancelled = plate ? "The previous calibration is unchanged."
+            : o.SystemResult?.Contains("SUCCESSFUL", StringComparison.Ordinal) == true
+            ? "The calibration fit was saved, but its polarizer offset step was cancelled. Run the System Calibration again " +
+              "to completion before measuring."
+            : "The saved calibration is unchanged. To be sure the instrument uses it, restart the instrument software " +
+              "(or run a System Calibration to completion) before measuring.";
+        ResultTitle = $"{(plate ? SystemCalRunner.WaveplateName : "System Calibration")} {outcome}";
+        ResultDetail = o.ContactLost ? SystemCalRunner.ContactLostText
+            : o.State == FsSystemCalState.Cancelled ? cancelled
+            : (o.SystemFitDiff is { } fitDiff ? $"Calibration RMSE: {fitDiff * 1000:0.00}" : "")
+              + (plate && o.Succeeded ? "\nSaved separately from the normal System Calibration, which is unchanged." : "");
 
-        string message = o.State == FsSystemCalState.Cancelled
-            ? "The calibration was cancelled; the previous calibration is unchanged."
+        string message = o.ContactLost ? SystemCalRunner.ContactLostText
+            : o.State == FsSystemCalState.Cancelled ? "The calibration was cancelled. " + cancelled
             : o.Report;
-        SystemCalibrationRecord.Record(new SystemCalibrationRun(DateTime.Now, outcome, message));
+        SystemCalibrationRecord.Record(new SystemCalibrationRun(DateTime.Now, plate ? $"{outcome} (with the source waveplate)" : outcome, message));
 
         bool simulated = AppServices.Instrument.UseSimulation;
-        if (o.Succeeded && !simulated) CalibrationRequired.Clear(ConnectedUnit.Name, "System Calibration succeeded");
-        if (FactorySetupSettings.Current.ModeEnabled && o.State != FsSystemCalState.Cancelled) LogProduction(o);
+        // Not one with the source waveplate: saved apart, it leaves the normal calibration (measured without the rotator) as it was.
+        if (o.Succeeded && !o.PlateMode && !simulated) CalibrationRequired.Clear(ConnectedUnit.Name, "System Calibration succeeded");
+        // A System Calibration with the source waveplate is R&D work: never in the production history (user, 2026-11-25).
+        // Nor is one whose outcome is unknown (contact lost).
+        if (FactorySetupSettings.Current.ModeEnabled && o.State != FsSystemCalState.Cancelled && !o.ContactLost && !o.PlateMode)
+            LogProduction(o);
         Step = SystemCalStep.Results;
     }
 
@@ -203,8 +294,8 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
                 {
                     new()
                     {
-                        Kind = CalStageKind.SystemCal, Time = DateTime.Now, Values = o.StageValues(), Report = o.Report,
-                        Failed = !o.Succeeded,
+                        Kind = CalStageKind.SystemCal, Time = DateTime.Now,
+                        Values = o.StageValues(), Report = o.Report, Failed = !o.Succeeded,
                     },
                 },
             });
@@ -221,7 +312,7 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
     {
         if (Step == SystemCalStep.Calibrate)
         {
-            if (Busy) return false;   // still starting; let that finish
+            // Also while it is still starting: the run then aborts it as soon as the start returns.
             ProgressText = "Cancelling…";
             _calCts?.Cancel();
             return false;             // the run reports Cancelled and moves to the results

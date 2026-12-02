@@ -106,13 +106,17 @@ internal sealed class Fs8V2Result
 /// FS-8 AI fit v2 (preview): the PHYSICS-trained experts exported by pytorch-fs8-workspace/export_v2_experts.py
 /// (Assets\ML\fs8v2_experts_&lt;substrate&gt;.onnx + .json). Without a router the app runs every exported expert and picks
 /// by physics:
-///  1. BASE models, no complexities: each expert's top-K thicknesses built with the TRAINING's own builder
-///     (<see cref="TrainingRecipeSampler.BuildModel"/>: substrate, the FIXED 2 nm native oxide on Si, the film), a 1-D
-///     thickness scan (the fringe phase), a short LM fit of the best, lowest N,C,S MSE x 1.2^class level wins.
-///  2. COMPLEXITIES are earned, never on by default (DecideComplexities): the network's predictions only GUIDE (which
-///     to try first, the seed); each eligible complexity is added and LM-fitted, kept only when it cuts the variance
-///     (MSE^2) by 25 % with its fitted value above the detection floor and off its bounds; then an Occam pass removes
-///     any whose absence costs under 5 %.
+///  1. BASE models, no complexities (a backside the network predicts stays on): each expert's top-K thicknesses and
+///     its global thickness-scan minima, built with the TRAINING's own builder (<see cref="TrainingRecipeSampler.BuildModel"/>:
+///     substrate, the FIXED 2 nm native oxide on Si, the film; stacks: both films), a thickness scan (2-D for a stack), a
+///     short LM fit of the best few; each class's best on (RMSE + 1) x occam_step^class level is its base model.
+///  2. COMPLEXITIES are earned, never on by default (DecideComplexities), on EVERY class's base model: the network's
+///     predictions only GUIDE (which to try first, the seed); each eligible complexity is added and LM-fitted, kept only
+///     when it cuts the RMSE by 25 % (roughness + grading together: 50 %) with its fitted value above the detection floor,
+///     off its bounds and determined by the data; then an Occam pass removes any whose absence costs under 5 %, and a
+///     Cauchy tries the D term (SiO2-like, 10 %) and the C term (20 %).
+///  3. The PICK: a class the fit turned into something else is not eligible; the simplest class stands unless a more
+///     complex one's RMSE + 1 is at least 35 % lower per level climbed. Then the second-layer and stack-order checks.
 /// </summary>
 internal static class Fs8V2InferenceService
 {
@@ -192,9 +196,52 @@ internal static class Fs8V2InferenceService
         lock (_lock)
         {
             if (!_nets.TryGetValue(name, out var net))
+            {
                 _nets[name] = net = new Net(new InferenceSession(AssetFiles.ReadAllBytes(AssetPath(name + ".onnx"))), JObject.Parse(AssetFiles.ReadAllText(AssetPath(name + ".json"))));
+                CheckRecipe(name, net.Meta);
+            }
             return net;
         }
+    }
+
+    /// <summary>Logs where an export was trained on other film ranges than the recipe's (or another recipe_version): the
+    /// builder clips the network's values to the recipe's (Sanitize), so a range changed for the next retrain would move
+    /// the shipped experts' base models with no other sign.</summary>
+    private static void CheckRecipe(string name, JObject meta)
+    {
+        try
+        {
+            var recipe = TrainingRecipe.Load();
+            var issues = new List<string>();
+            if (meta["recipe_version"]?.Value<int>() is int v && v != recipe.Version)
+                issues.Add($"recipe_version {v}, the recipe's {recipe.Version}");
+            if (meta["targets"] is JObject targets)
+                foreach (var (cls, specs) in targets)
+                    foreach (var t in specs as JArray ?? new JArray())
+                    {
+                        string n = t["name"]?.Value<string>();
+                        if (n == null || FilmRange(recipe, cls, n) is not { IsFixed: false } r) continue;
+                        double lo = t["lo"].Value<double>(), hi = t["hi"].Value<double>();
+                        string dist = t["dist"]?.Value<string>() ?? "uniform";
+                        double tol = 1e-6 * Math.Max(1, Math.Abs(r.Hi - r.Lo));
+                        if (Math.Abs(lo - r.Lo) > tol || Math.Abs(hi - r.Hi) > tol || dist != r.Dist)
+                            issues.Add($"{cls} {n}: trained {lo:G4}-{hi:G4} {dist}, recipe {r.Lo:G4}-{r.Hi:G4} {r.Dist}");
+                    }
+            if (issues.Count > 0) AppLog.Warn($"AI export {name} does not match the training recipe: {string.Join("; ", issues)}.");
+        }
+        catch (Exception ex) { AppLog.Warn($"AI export {name}: recipe check failed: {ex.Message}"); }
+    }
+
+    /// <summary>The recipe range a target's value is clipped to: a class parameter, or a stack layer's (top_/bot_/sub_);
+    /// null for complexities and switches (not clipped).</summary>
+    private static RecipeRange FilmRange(TrainingRecipe recipe, string cls, string name)
+    {
+        if (recipe.Classes.TryGetValue(cls, out var c)) return c.Params.GetValueOrDefault(name);
+        if (!recipe.Stacks.TryGetValue(cls, out var st)) return null;
+        foreach (var (prefix, layer) in new[] { ("top_", st.Top), ("bot_", st.Bottom), ("sub_", st.Bulk) })
+            if (name.StartsWith(prefix, StringComparison.Ordinal) && layer?.Class is { } lc && recipe.Classes.TryGetValue(lc, out var lcls))
+                return lcls.Params.GetValueOrDefault(name[prefix.Length..]);
+        return null;
     }
 
     private static Net Experts(string substrate) => Load($"fs8v2_experts_{substrate}");
@@ -305,11 +352,12 @@ internal static class Fs8V2InferenceService
 
             outs = results.ToDictionary(r => r.Name, r => r.AsEnumerable<float>().ToArray());
 
-        // the training's own builder for this substrate (same substrate/oxide files, same recipe)
+        // the training's own builder for this substrate (same substrate/oxide files, same recipe); a missing library file
+        // throws (silently a default Cauchy, it would give confidently wrong results)
         var recipe = TrainingRecipe.Load();
         string layersDir = Path.Combine(FilmSenseStudio.Services.AppPaths.ResourceFolder, "layers");
-        var (subMat, subLabel) = substrateOverride ?? MaterialFileLoader.Load(Path.Combine(layersDir, SubstrateMaterial[substrate]));
-        var (oxide, _) = MaterialFileLoader.Load(Path.Combine(layersDir, NativeOxideMaterial));
+        var (subMat, subLabel) = substrateOverride ?? TrainingRecipe.LoadLibraryFile(layersDir, SubstrateMaterial[substrate]);
+        var (oxide, _) = TrainingRecipe.LoadLibraryFile(layersDir, NativeOxideMaterial);
         var floor = meta["complexity_floor"]?.ToObject<Dictionary<string, double>>() ?? new();
         var complexityNames = meta["complexities"].ToObject<string[]>();
         double occam = meta["occam_step"]?.Value<double>() ?? 1.2;
@@ -558,6 +606,13 @@ internal static class Fs8V2InferenceService
             {
                 flipped.Trail.AddRange(pick.Trail);
                 flipped.Ladder.AddRange(pick.Ladder);
+                // the flip refits without roughness: a roughness the stack's ladder kept is gone (a pair's other member stays)
+                foreach (var s in KeptSteps(pick.Ladder).Where(s => s.Split(" + ").Contains(Label("roughnessNm"))))
+                {
+                    flipped.Ladder.Add(new Fs8V2LadderStep { Step = s, MseBefore = pick.MseFinal, MseAfter = flipped.MseFinal, Decision = "REMOVED (the flipped stack has no roughness)" });
+                    foreach (var rest in s.Split(" + ").Where(x => x != Label("roughnessNm")))
+                        flipped.Ladder.Add(new Fs8V2LadderStep { Step = rest, Decision = "ADDED (kept in the flipped stack)" });
+                }
                 flipped.Level = pick.Level;
                 flipped.Score = (flipped.MseFinal + ScoreFloor) * Math.Pow(occam, Level(pick.Class));
                 stackLevels[flipped.Class] = Level(pick.Class);
@@ -597,19 +652,25 @@ internal static class Fs8V2InferenceService
         // Stack order: the same two films in the other order (Cauchy on Tauc-Lorentz vs Tauc-Lorentz on Cauchy). Each path
         // holds its under-layer's optics at the network's estimate, so which order fits better comes down to whose
         // estimate is less off -- a coin toss on a SiO2/SiNx stack. Both are refitted with the under-layer's optics free
-        // too and the better order is picked (the paths themselves are unchanged: the under-layer flow still applies).
+        // too and the better order is picked (the pick keeps its model; a mirror taken goes on from its freed refit, which
+        // must still be the stack -- the under-layer flow still applies to either).
         if (pick.Base.IsStack && OrderMirror(pick.Class) is { } mirrorCls
             && paths.FirstOrDefault(p => p.Class == mirrorCls && p != pick && p.NotClass == null) is { } mirror && !ct.IsCancellationRequested)
         {
             progress?.Invoke("Checking the stack order...");
-            double fp = FreeUnderlayerMse(data, pick.Final, lmIterations, ct), fm = FreeUnderlayerMse(data, mirror.Final, lmIterations, ct);
-            bool swap = fm < fp;
+            var (fp, _) = FreeUnderlayerFit(data, pick.Final, lmIterations, ct);
+            var (fm, freed) = FreeUnderlayerFit(data, mirror.Final, lmIterations, ct);
+            string broken = fm < fp ? StackViolation(mirror.Class, freed, recipe) : null;
+            bool swap = fm < fp && broken == null;
             string line = $"Stack order (under-layer optics freed for the comparison): {ClassName(pick.Class)} RMSE {fp:0.00}, " +
-                          $"{ClassName(mirror.Class)} {fm:0.00} -- {(swap ? $"{ClassName(mirror.Class)} taken" : "kept")}.";
+                          $"{ClassName(mirror.Class)} {fm:0.00} -- " + (swap ? $"{ClassName(mirror.Class)} taken"
+                              : broken != null ? $"kept (that refit is no longer a two-layer stack: {broken})" : "kept") + ".";
             pick.Trail.Add(line);
             if (swap)
             {
                 mirror.Trail.Add(line);
+                TakeFreedOrder(data, mirror, freed, fm, lmIterations, ct);
+                mirror.Score = (mirror.MseFinal + ScoreFloor) * Math.Pow(occam, Level(mirror.Class));
                 pick = mirror;
             }
         }
@@ -683,7 +744,8 @@ internal static class Fs8V2InferenceService
                 // the free under-layer can take over and collapse the top (low-index film on fused silica: a 0.06 nm
                 // "metal" on 8.9 nm Cauchy) -- still has to be a real stack
                 if (StackViolation(s.Path.Class, m, recipe) != null) mse = double.MaxValue;
-                return mse < s.Path.MseFinal ? (s.Path, Mse: mse, Model: m) : (s.Path, Mse: s.Path.MseFinal, Model: s.Path.Final);
+                return mse < s.Path.MseFinal ? (s.Path, Mse: mse, Model: m, Fresh: !ReferenceEquals(s.Start, s.Path.Final))
+                    : (s.Path, Mse: s.Path.MseFinal, Model: s.Path.Final, Fresh: false);
             }).ToList();
         var best = detect.OrderBy(x => x.Mse).FirstOrDefault();
         var stack = best.Path;
@@ -706,6 +768,11 @@ internal static class Fs8V2InferenceService
         if (!replace) return pick;
         // the stack goes on from the detection fit: its thicknesses, and the under-layer's optics as refined
         // there -- FIXED from here (only its thickness fits; the prompt lets the user define them instead)
+        bool refined = !ReferenceEquals(best.Model, stack.Final);
+        // a fresh candidate won: none of the complexities the stack's ladder kept are in it
+        var lost = best.Fresh ? KeptSteps(stack.Ladder) : new List<string>();
+        foreach (var s in lost)
+            stack.Ladder.Add(new Fs8V2LadderStep { Step = s, MseBefore = stack.MseFinal, MseAfter = best.Mse, Decision = "REMOVED (the second-layer fit started without it)" });
         var under = StackLayers(best.Model).Bottom;
         LayerFactory.DisableFits(under.Material);
         under.Thickness.Fit = true;
@@ -719,12 +786,15 @@ internal static class Fs8V2InferenceService
             lmIterations, stack.Trail, stack.Ladder, ct);
         rescore(stack);
         stack.Trail.Add(line);
-        stack.Trail.Add("The under-layer's optical constants: the AI's estimate refined in that detection fit, now fixed.");
+        if (lost.Count > 0) stack.Trail.Add($"That fit started from a fresh candidate, without {string.Join(", ", lost)} (the ladder's above).");
+        stack.Trail.Add(refined ? "The under-layer's optical constants: the AI's estimate refined in that detection fit, now fixed."
+            : "The under-layer's optical constants: the AI's estimate (the detection fit did not improve on it), fixed.");
         return stack;
     }
 
     /// <summary>The stack class with the same two films in the other order ("cauchyOnTL" -> "tlOnCauchy"; on a given
-    /// substrate "cauchyOnTLOnMetal" -> "tlOnCauchyOnMetal"), or null (one film on a substrate, "cauchyOnMetal", has none).</summary>
+    /// substrate "cauchyOnTLOnMetal" -> "tlOnCauchyOnMetal"), or null (one film on a substrate, "cauchyOnMetal", has none;
+    /// nor has a metal film or the library SiO2: "metalOnCauchy" would read as the film-on-bulk-metal class).</summary>
     public static string OrderMirror(string cls)
     {
         const string OnSub = "OnMetal";
@@ -733,18 +803,21 @@ internal static class Fs8V2InferenceService
         var m = System.Text.RegularExpressions.Regex.Match(cls ?? "", "^([a-z]+)On([A-Z][A-Za-z0-9]*)$");
         if (!m.Success) return null;
         string top = m.Groups[1].Value, bot = m.Groups[2].Value;
+        if (top == "metal" || bot is "Metal" or "SiO2") return null;
         string Lower(string x) => x.Equals("TL", StringComparison.Ordinal) ? "tl" : char.ToLowerInvariant(x[0]) + x[1..];
         string Upper(string x) => x == "tl" ? "TL" : char.ToUpperInvariant(x[0]) + x[1..];
         return $"{Lower(bot)}On{Upper(top)}";
     }
 
-    /// <summary>RMSE of a stack refitted to steady state with its under-layer's optical parameters free too (Cauchy
-    /// A/B/C, oscillator Einf/Amp/En/Br/Eg) -- for comparing the two stack orders on equal terms.</summary>
-    private static double FreeUnderlayerMse(EllipsometryData data, ModelObject final, int lmIterations, CancellationToken ct)
+    /// <summary>A stack refitted to steady state with its under-layer's optical parameters free too (Cauchy A/B/C,
+    /// oscillator Einf/Amp/En/Br/Eg) -- for comparing the two stack orders on equal terms: its RMSE and the best refit
+    /// (null when none ran).</summary>
+    private static (double Mse, ModelObject Model) FreeUnderlayerFit(EllipsometryData data, ModelObject final, int lmIterations, CancellationToken ct)
     {
         // multi-start (each thickness ×0.97 / 1 / 1.03): with the under-layer's optics free a single refit can stall in a
         // local minimum (Cauchy on Tauc-Lorentz at 4.7-10 where a nudged start reaches ~1)
         double best = double.PositiveInfinity;
+        ModelObject bestModel = null;
         var starts = new[] { 0.97, 1.0, 1.03 }.SelectMany(a => new[] { 0.97, 1.0, 1.03 }.Select(b => (a, b))).ToList();
         System.Threading.Tasks.Parallel.ForEach(starts, new ParallelOptions { CancellationToken = ct }, st =>
         {
@@ -760,9 +833,26 @@ internal static class Fs8V2InferenceService
             FitSteady(data, m, lmIterations, ct);
             FitSteady(data, m, lmIterations, ct);
             double mse = NcsMse(data, m);
-            lock (starts) if (mse < best) best = mse;
+            lock (starts) if (mse < best) (best, bestModel) = (mse, m);
         });
-        return best;
+        return (best, bestModel);
+    }
+
+    /// <summary>The stack-order check took <paramref name="mirror"/>: its own final holds the under-layer at the network's
+    /// estimate, which is what made it lose, so it goes on from its freed refit <paramref name="freed"/> -- the under-layer's
+    /// optics as refined there, FIXED from here (only its thickness fits), and the ladder's end checks again (the refit moved
+    /// the top's oscillators too), as the second-layer step's stack does.</summary>
+    private static void TakeFreedOrder(EllipsometryData data, Fs8V2Path mirror, ModelObject freed, double mse, int lmIterations,
+        CancellationToken ct)
+    {
+        var under = StackLayers(freed).Bottom;
+        LayerFactory.DisableFits(under.Material);
+        under.Thickness.Fit = true;
+        (mirror.Final, mirror.MseFinal) = PinSubSpectrumEg(data, freed, mse, lmIterations, mirror.Trail, mirror.Ladder, ct);
+        (mirror.Final, mirror.MseFinal) = PruneUnphysicalOscillators(data, mirror.Final, mirror.MseFinal, lmIterations, mirror.Trail, mirror.Ladder, ct);
+        (mirror.Final, mirror.MseFinal) = PruneInsensitiveOscillators(data, mirror.Final, mirror.MseFinal, lmIterations, mirror.Trail, mirror.Ladder, ct);
+        (mirror.Final, mirror.MseFinal) = PinSubSpectrumEg(data, mirror.Final, mirror.MseFinal, lmIterations, mirror.Trail, mirror.Ladder, ct);
+        mirror.Trail.Add("The under-layer's optical constants: the AI's estimate refined in the stack-order check, now fixed.");
     }
 
     /// <summary>
@@ -966,7 +1056,7 @@ internal static class Fs8V2InferenceService
             using (var res = KnownSub().Session.Run(new[] { NamedOnnxValue.CreateFromTensor("ncsd01", input), NamedOnnxValue.CreateFromTensor("sub_nk", nk) }))
                 so = res.ToDictionary(r => r.Name, r => r.AsEnumerable<float>().ToArray());
             string layersDir = Path.Combine(FilmSenseStudio.Services.AppPaths.ResourceFolder, "layers");
-            var (oxide, _) = MaterialFileLoader.Load(Path.Combine(layersDir, NativeOxideMaterial));
+            var (oxide, _) = TrainingRecipe.LoadLibraryFile(layersDir, NativeOxideMaterial);
             var subLayer = LayerFactory.CreateSubstrate(subMat.DeepClone<IMaterialModel>(), label);
             foreach (var st in km["stacks"].ToObject<string[]>())
             {
@@ -1095,14 +1185,19 @@ internal static class Fs8V2InferenceService
             && eligible.FirstOrDefault(p => p.Class == mirrorCls && p != pick) is { } mirror && !ct.IsCancellationRequested)
         {
             progress?.Invoke("Checking the stack order...");
-            double fp = FreeUnderlayerMse(data, pick.Final, lmIterations, ct), fm = FreeUnderlayerMse(data, mirror.Final, lmIterations, ct);
-            bool swap = fm < fp;
+            var (fp, _) = FreeUnderlayerFit(data, pick.Final, lmIterations, ct);
+            var (fm, freed) = FreeUnderlayerFit(data, mirror.Final, lmIterations, ct);
+            string broken = fm < fp ? StackViolation(mirror.Class, freed, recipe) : null;
+            bool swap = fm < fp && broken == null;
             string line = $"Stack order (under-layer optics freed for the comparison): {ClassName(pick.Class)} RMSE {fp:0.00}, " +
-                          $"{ClassName(mirror.Class)} {fm:0.00} -- {(swap ? $"{ClassName(mirror.Class)} taken" : "kept")}.";
+                          $"{ClassName(mirror.Class)} {fm:0.00} -- " + (swap ? $"{ClassName(mirror.Class)} taken"
+                              : broken != null ? $"kept (that refit is no longer a two-layer stack: {broken})" : "kept") + ".";
             pick.Trail.Add(line);
             if (swap)
             {
                 mirror.Trail.Add(line);
+                TakeFreedOrder(data, mirror, freed, fm, lmIterations, ct);
+                mirror.Score = mirror.MseFinal;
                 pick = mirror;
             }
         }
@@ -1137,12 +1232,14 @@ internal static class Fs8V2InferenceService
     /// single step that cuts the RMSE by 25 % (fitted value above the floor, not at a bound) is kept, and the rest
     /// are tried again on top of it. Then each kept one is removed again: if the fit is less
     /// than 5 % worse without it, it goes (Occam). Every decision is written to the trail. Backside reflection is tried
-    /// the same way but only on (at <see cref="BacksideOnPct"/>) or off: its % is never fitted.
+    /// the same way but only on (at <see cref="BacksideOnPct"/>) or off: its % is never fitted. <paramref name="inherited"/>:
+    /// complexity keys <paramref name="baseModel"/> already holds (a single film refitted on an under-layer): not tried
+    /// again, only Occam's removal test.
     /// </summary>
     private static (ModelObject Model, double MseBase, double MseFinal) DecideComplexities(EllipsometryData data,
         ModelObject baseModel, Dictionary<string, double> predicted, Dictionary<string, double> floor, string substrate,
         double[] depol, int lmIterations, List<string> trail, List<Fs8V2LadderStep> ladder, CancellationToken ct,
-        string grade = "top")
+        string grade = "top", IReadOnlyCollection<string> inherited = null)
     {
         const double AddGate = 0.25, PairGate = 0.50, RemoveGate = 0.05;   // RMSE reductions
         // the standard model, fitted to steady state: every step is judged against a converged baseline
@@ -1164,6 +1261,8 @@ internal static class Fs8V2InferenceService
             if (nudged.Mse < curMse * 0.95) (cur, curMse) = nudged;
         }
         double baseMse = curMse;
+        // the Urbach slope before the ladder (Occam's "without it"); an inherited fitted slope: the default one
+        double exp0 = inherited?.Contains("urbachExp") == true ? new CauchyParameters().Exp.Value : FilmCauchy(cur)?.Params.Exp.Value ?? 0;
         // FIRST the dispersion: a fitted Drude + one-Lorentz metal (the network's L2_on said off) tries a second Lorentz
         // before any complexity is judged -- the right optical model before roughness/grading soak up its misfit
         (cur, curMse) = TrySecondLorentz(data, cur, curMse, lmIterations, trail, ladder, ct);
@@ -1276,7 +1375,7 @@ internal static class Fs8V2InferenceService
         // guidance: the network's predictions above their floor go first (strongest evidence first), then physics order
         eligible = eligible.OrderByDescending(k => Math.Abs(Pred(k)) >= Floor(k) ? Math.Abs(Pred(k)) / Floor(k) : 0)
             .ThenBy(k => Array.IndexOf(PhysicsOrder, k)).ToList();
-        foreach (var k in eligible)
+        foreach (var k in eligible.Where(k => inherited?.Contains(k) != true))   // an inherited one is not tried: its line below
             trail.Add(k == "backsidePct" ? $"{Label(k)}: AI predicted {Fmt(k, Pred(k))}; tried on, at {Fmt(k, BacksideOnPct)} (the % is not fitted)."
                 : !predicted.ContainsKey(k) ? $"{Label(k)}: not predicted by the AI (default seed)."
                 : $"{Label(k)}: AI predicted {Fmt(k, Pred(k))}" +
@@ -1293,6 +1392,20 @@ internal static class Fs8V2InferenceService
                 Step = Label("backsidePct"), Seed = Fmt("backsidePct", Pred("backsidePct")) + " (AI)",
                 Fitted = Fmt("backsidePct", Value(cur, "backsidePct")), MseBefore = curMse, MseAfter = curMse,
                 Decision = "in the base model (AI predicted it)",
+            });
+        }
+        // complexities the base model already holds (a single film refitted on an under-layer): not tried again, kept
+        // unless Occam removes them
+        foreach (var k in inherited ?? Array.Empty<string>())
+        {
+            eligible.Remove(k);
+            accepted.Add(k);
+            string value = Fmt(k, Value(cur, k, grade));
+            trail.Add($"{Label(k)}: kept from the single film ({value}) unless Occam removes it.");
+            ladder.Add(new Fs8V2LadderStep
+            {
+                Step = Label(k), Seed = "from the single film", Fitted = value, MseBefore = curMse, MseAfter = curMse,
+                Decision = "ADDED (from the single film; Occam tests it)",
             });
         }
 
@@ -1392,12 +1505,9 @@ internal static class Fs8V2InferenceService
         {
             var passing = new List<(string[] Keys, ModelObject Model, double Mse, string Seed)>();
             var roundSteps = new List<Fs8V2LadderStep>();
-            // single steps (the Urbach slope only once the tail is in, kAmp non-zero) plus roughness + grading TOGETHER
+            // single steps (the Urbach slope only once the tail is in, kAmp non-zero); roughness and grading were decided above
             var steps = eligible.Where(k => !accepted.Contains(k) && (k != "urbachExp" || accepted.Contains("urbachTail")))
                 .Select(k => new[] { k }).ToList();
-            if (eligible.Contains("roughnessNm") && eligible.Contains("gradingPct") &&
-                !accepted.Contains("roughnessNm") && !accepted.Contains("gradingPct"))
-                steps.Add(new[] { "roughnessNm", "gradingPct" });
             foreach (var keys in steps)
             {
                 // every combination of the members' seeds (grading tries both signs)
@@ -1439,9 +1549,8 @@ internal static class Fs8V2InferenceService
                     if (cut >= gate && real) passing.Add((keys, m, mse, seedText));
                 }
             }
-            // the step with the lowest RMSE; roughness + grading only counts when neither one passed alone
-            var bestTry = passing.Where(x => x.Keys.Length == 1 || !x.Keys.Any(k => passing.Any(y => y.Keys.Length == 1 && y.Keys[0] == k)))
-                .OrderBy(x => x.Mse).Cast<(string[] Keys, ModelObject Model, double Mse, string Seed)?>().FirstOrDefault();
+            // the step with the lowest RMSE
+            var bestTry = passing.OrderBy(x => x.Mse).Cast<(string[] Keys, ModelObject Model, double Mse, string Seed)?>().FirstOrDefault();
             if (bestTry == null)
             {
                 ladder.AddRange(roundSteps);
@@ -1463,8 +1572,11 @@ internal static class Fs8V2InferenceService
         // Occam: each accepted complexity must still earn its place with the others present
         foreach (var k in accepted.ToList())
         {
+            if (!accepted.Contains(k)) continue;   // the slope, gone with its tail
             var m = cur.DeepClone<ModelObject>();
             Remove(m, k, grade);
+            // without the slope = at the slope it started from (Fit off alone keeps the fitted one: no test at all)
+            if (k == "urbachExp" && FilmCauchy(m) is { } um) um.Params.Exp.Value = exp0;
             if (k == "urbachTail" && accepted.Contains("urbachExp")) Remove(m, "urbachExp");   // no slope without the tail
             FitSteady(data, m, lmIterations, ct);
             double mse = NcsMse(data, m);
@@ -1473,7 +1585,9 @@ internal static class Fs8V2InferenceService
                 trail.Add($"REMOVED {Label(k)}: without it MSE {mse:0.0} vs {curMse:0.0} (not needed with the others).");
                 ladder.Add(new Fs8V2LadderStep { Step = Label(k), MseBefore = curMse, MseAfter = mse, Decision = "REMOVED (Occam: not needed with the others)" });
                 accepted.Remove(k);
-                if (k == "urbachTail") accepted.Remove("urbachExp");
+                // the slope goes with its tail: its own row, or the path title would still list it
+                if (k == "urbachTail" && accepted.Remove("urbachExp"))
+                    ladder.Add(new Fs8V2LadderStep { Step = Label("urbachExp"), MseBefore = curMse, MseAfter = mse, Decision = "REMOVED (with the tail)" });
                 cur = m;
                 curMse = mse;
             }
@@ -1516,6 +1630,7 @@ internal static class Fs8V2InferenceService
                 });
                 if (keep)
                 {
+                    p.D.Max = 0;   // and stays there: the refits below (C term, the tail's Occam, the final fit) must not turn D positive
                     cur = m;
                     curMse = mse;
                     if (accepted.Contains("urbachTail"))
@@ -1529,7 +1644,9 @@ internal static class Fs8V2InferenceService
                         {
                             trail.Add($"REMOVED {Label("urbachTail")}: with D in, without it RMSE {rm:0.00} vs {curMse:0.00} (not needed).");
                             ladder.Add(new Fs8V2LadderStep { Step = Label("urbachTail"), MseBefore = curMse, MseAfter = rm, Decision = "REMOVED (Occam: not needed with D)" });
-                            accepted.Remove("urbachTail"); accepted.Remove("urbachExp");
+                            accepted.Remove("urbachTail");
+                            if (accepted.Remove("urbachExp"))
+                                ladder.Add(new Fs8V2LadderStep { Step = Label("urbachExp"), MseBefore = curMse, MseAfter = rm, Decision = "REMOVED (with the tail)" });
                             cur = r;
                             curMse = rm;
                         }
@@ -2110,6 +2227,19 @@ internal static class Fs8V2InferenceService
                 : rl.DMax < double.MaxValue ? rl.DMax : Math.Max(recipe.Thickness.UniHi, recipe.Thickness.LogHi);
             if (LayerIdentity(rl.Class, layer, dMax, recipe) is { } why) return $"{pos} layer: {why}";
         }
+        return TwoLayerViolation(m);
+    }
+
+    /// <summary>The class-free part of <see cref="StackViolation"/> (also for a film refitted on the user's under-layer):
+    /// both layers there, each 1 nm or more, and no roughness thicker than the top. Null = still two layers.</summary>
+    private static string TwoLayerViolation(ModelObject m)
+    {
+        var (top, bot) = StackLayers(m);
+        foreach (var (layer, pos) in new[] { (top, "top"), (bot, "bottom") })
+        {
+            if (layer == null) return $"no {pos} layer";
+            if (layer.Thickness.Value < 1.0) return $"{pos} layer {layer.Thickness.Value:0.00} nm: a single film, not a stack";
+        }
         // roughness thicker than the top layer: the "top layer" is really the single film's surface (HfO2 on Al2O3 with
         // the user's Al2O3: a 3.3 nm top under 9.5 nm roughness, true 12.3 + 2.3)
         if (m.Layers.FirstOrDefault(l => l.Material is EMAModel { IsRoughness: true }) is { } rough
@@ -2147,9 +2277,10 @@ internal static class Fs8V2InferenceService
         IMaterialModel underlayer, string label, int lmIterations = 25, int lmCandidates = 6,
         Action<string> progress = null, CancellationToken ct = default)
     {
-        if (!path.Base.IsStack) throw new ArgumentException("The path is not a two-layer stack.", nameof(path));
+        // (a film refitted on the user's under-layer is two layers too, but no trained stack)
+        if (!path.Base.IsStack || !TrainingRecipe.Load().Stacks.TryGetValue(path.Class, out var rs))
+            throw new ArgumentException("The path is not a two-layer stack.", nameof(path));
         var meta = Experts(result.Substrate).Meta;
-        var rs = TrainingRecipe.Load().Stacks[path.Class];
         var floor = meta["complexity_floor"]?.ToObject<Dictionary<string, double>>() ?? new();
         double aoi = meta["aoi_deg"].Value<double>();
         int aIdx = 0;
@@ -2206,7 +2337,7 @@ internal static class Fs8V2InferenceService
         var best = cands.OrderBy(c => double.IsNaN(c.MseFit) ? c.MseScan : Math.Min(c.MseScan, c.MseFit)).First();
 
         progress?.Invoke("Checking complexities with your under-layer...");
-        var p = new Fs8V2Path { Class = path.Class, Base = best };
+        var p = new Fs8V2Path { Class = path.Class, Base = best, Level = path.Level };
         p.Trail.Add(best.BottomNote);
         string grade = rs.GradeLayer == "top" ? "top" : null;
         (p.Final, p.MseBase, p.MseFinal) = DecideComplexities(data, best.Model, result.Predicted[path.Class], floor,
@@ -2229,7 +2360,9 @@ internal static class Fs8V2InferenceService
         var stackMeta = result.Levels == null ? Stacks(result.Substrate).Meta : null;
         int Level(string st) => result.Levels != null && result.Levels.TryGetValue(st, out var l) ? l
             : stackMeta?["class_levels"]?[st]?.Value<int>() ?? 2;
-        var refits = result.Paths.Where(p => p.Base.IsStack).GroupBy(p => p.Class).Select(g => g.First())
+        // trained stacks only: a film already refitted on an under-layer (RefitFilmOnUnderlayer) is no stack class
+        var stackClasses = TrainingRecipe.Load().Stacks;
+        var refits = result.Paths.Where(p => p.Base.IsStack && stackClasses.ContainsKey(p.Class)).GroupBy(p => p.Class).Select(g => g.First())
             .Select(p => RefitStackWithUnderlayer(data, result, p, underlayer, label, progress: progress, ct: ct)).ToList();
         if (refits.Count == 0) throw new InvalidOperationException("The AI fit has no two-layer stack to refit.");
         var eligible = refits.Where(p => p.NotClass == null).ToList();
@@ -2269,7 +2402,8 @@ internal static class Fs8V2InferenceService
     /// <summary>
     /// A picked single film refitted as two layers on the USER's under-layer (the app's prompt when the film's grading
     /// changes its index by <see cref="SecondLayerDeltaN"/> or more). The film's grading goes (it stood in for the second
-    /// layer), <paramref name="underlayer"/> goes under the film with its optical constants FIXED and its thickness fitted,
+    /// layer); its roughness, non-uniformity and Urbach tail stay, each tested again by the ladder's Occam pass,
+    /// <paramref name="underlayer"/> goes under the film with its optical constants FIXED and its thickness fitted,
     /// and the film's thickness is split between the two: every split is scanned in 2-D, from the film's own optics and from
     /// its top interface's (the part above the under-layer), the best few LM-fitted to steady state, then the complexity
     /// ladder runs on the top film. Works on any substrate, the user's metal included (no stack experts needed).
@@ -2306,13 +2440,35 @@ internal static class Fs8V2InferenceService
             optics.Add(scaled);
         }
 
+        // the single film's roughness, non-uniformity and Urbach tail stay in the start model, and the ladder's Occam pass
+        // tests each (left out of its list, they would never be judged). From a complexity-free start the ladder fitted
+        // worse: 2L-32 Ta2O5 on SiO2 on Al 61.7 / 75.6 nm at 2.06 became 65.0 / 71.2 nm at 2.26 (a 7.5 % grading taken
+        // before the C term), 2L-05 Si3N4 on SiO2 9.65 became 18.63. A Cauchy's C and D start at 0 (the ladder's last
+        // steps judge them); a backside stays, the ladder tests it as part of the base model
+        var inherited = new List<string>();
+        if (source.Layers.Any(l => l.Material is EMAModel { IsRoughness: true })) inherited.Add("roughnessNm");
+        if (source.ThicknessNonUniformityEnabled) inherited.Add("nonUniformityPct");
+        if (FilmCauchy(source)?.Params is { } sp)
+        {
+            if (sp.kAmp.Fit) inherited.Add("urbachTail");
+            if (sp.Exp.Fit) inherited.Add("urbachExp");
+        }
         ModelObject Build(IMaterialModel top, double dTop, double dBot)
         {
             var m = source.DeepClone<ModelObject>();
             var film = Film(m);
             film.Material = top.DeepClone<IMaterialModel>();
+            if (film.Material is CauchyModel { Params: var cp })
+            {
+                cp.C.Value = 0; cp.C.Fit = false;
+                cp.D.Value = 0; cp.D.Fit = false;
+                cp.CauchyX = false;
+            }
             film.Thickness.Value = dTop;
             film.Thickness.Fit = true;
+            // the kept roughness gets the stack top's cap, as one the ladder adds (Add)
+            if (m.Layers.FirstOrDefault(l => l.Material is EMAModel { IsRoughness: true }) is { } rough)
+                SetBounded(rough.Thickness, rough.Thickness.Value, 0, Math.Clamp(StackRoughnessFrac * dTop, 0.5, 25));
             var mat = underlayer.DeepClone<IMaterialModel>();
             LayerFactory.DisableFits(mat);
             var bot = LayerFactory.CreateFilm(mat, 1, label, dBot);
@@ -2349,13 +2505,20 @@ internal static class Fs8V2InferenceService
         var best = cands.OrderBy(c => double.IsNaN(c.MseFit) ? c.MseScan : Math.Min(c.MseScan, c.MseFit)).First();
 
         progress?.Invoke("Checking complexities with your under-layer...");
-        var p = new Fs8V2Path { Class = path.Class, Base = best, Level = path.Level };
+        // two layers: the film's level + 2, as a stack's is its layers' + 2 (the class stays the film's: the app matches
+        // other samples' films by it)
+        var p = new Fs8V2Path { Class = path.Class, Base = best, Level = path.Level + 2 };
         p.Trail.Add($"One {ClassName(path.Class)} {ThicknessText(source)} whose index changed by {GradingDeltaN(path):0.00} from top " +
                     $"to bottom (RMSE {path.MseFinal:0.00}), refitted as two layers on your under-layer.");
         p.Trail.Add(best.BottomNote);
         (p.Final, p.MseBase, p.MseFinal) = DecideComplexities(data, best.Model, result.Predicted[path.Class], floor,
-            substrateKey, depol, lmIterations, p.Trail, p.Ladder, ct, "top");
+            substrateKey, depol, lmIterations, p.Trail, p.Ladder, ct, "top", inherited);
         p.Score = p.MseFinal;
+        if (TwoLayerViolation(p.Final) is { } why)
+        {
+            p.NotClass = why;
+            p.Trail.Add($"Not two layers after the fit: {why}.");
+        }
         return p;
     }
 
@@ -2426,7 +2589,7 @@ internal static class Fs8V2InferenceService
     /// note says how they compared, for the trail.</summary>
     private static (IMaterialModel Sio2, Sio2Match Match, string Note) MatchThermalSio2(IMaterialModel predicted, double[] wls, string layersDir)
     {
-        var (sio2, _) = MaterialFileLoader.Load(Path.Combine(layersDir, ThermalSio2File));
+        var (sio2, _) = TrainingRecipe.LoadLibraryFile(layersDir, ThermalSio2File);
         var (nP, kP, _) = predicted.CalculateOpticalConstants(wls);
         var (nS, _, _) = sio2.CalculateOpticalConstants(wls);
         double dn = nP.Zip(nS, (a, b) => Math.Abs(a - b)).Max(), kMax = kP.Max();
@@ -2489,6 +2652,16 @@ internal static class Fs8V2InferenceService
         _ => k,
     };
 
+    /// <summary>The ladder steps a path still has, as the app's path title reads them: ADDED and not REMOVED since.</summary>
+    private static List<string> KeptSteps(IEnumerable<Fs8V2LadderStep> ladder)
+    {
+        var kept = new List<string>();
+        foreach (var s in ladder)
+            if (s.Decision?.StartsWith("ADDED", StringComparison.Ordinal) == true) kept.Add(s.Step);
+            else if (s.Decision?.StartsWith("REMOVED", StringComparison.Ordinal) == true) kept.Remove(s.Step);
+        return kept;
+    }
+
     public static string Fmt(string k, double v) => k switch
     {
         "roughnessNm" => $"{v:0.00} nm",
@@ -2525,8 +2698,9 @@ internal static class Fs8V2InferenceService
                 break;
             case "roughnessNm":
                 // a stack's top layer: roughness capped at StackRoughnessFrac of it -- on a thin top the two trade almost
-                // 1:1 (HfO2 12.3 nm + 2.3 nm roughness on Al2O3 slid to 5 nm + 7.7 nm at the same RMSE)
-                double roughMax = Film(m) is { } topFilm && topFilm.Name?.Contains("(top, ") == true
+                // 1:1 (HfO2 12.3 nm + 2.3 nm roughness on Al2O3 slid to 5 nm + 7.7 nm at the same RMSE). A stack top is
+                // the film over a fitted-thickness layer (a single film's under-layer is the fixed native oxide)
+                double roughMax = StackLayers(m) is ({ } topFilm, { Thickness.Fit: true })
                     ? Math.Clamp(StackRoughnessFrac * topFilm.Thickness.Value, 0.5, 25) : 25;
                 LayerFactory.AddRoughness(m, Math.Min(seed, roughMax));
                 SetBounded(m.Layers.First(l => l.Material is EMAModel { IsRoughness: true }).Thickness, Math.Min(seed, roughMax), 0, roughMax);
@@ -2667,9 +2841,9 @@ internal static class Fs8V2InferenceService
         ct.ThrowIfCancellationRequested();
         var m = (pick?.Final ?? throw new InvalidOperationException("The AI fit found no model for this measurement."))
             .DeepClone<ModelObject>();
-        if (pick.Base?.IsStack == true)
+        // a trained stack: a film refitted on the user's under-layer (two layers, a film class) has the user's optics there
+        if (pick.Base?.IsStack == true && TrainingRecipe.Load() is var recipe && !recipe.Classes.ContainsKey(pick.Class ?? ""))
         {
-            var recipe = TrainingRecipe.Load();
             if (!recipe.Stacks.TryGetValue(pick.Class ?? "", out var rs) || rs.Bottom == null || rs.Bottom.AsSubstrate
                 || StackLayers(m).Bottom is not { } bottom)
                 throw new InvalidOperationException("The AI fit's two-layer result could not be completed.");
@@ -2682,6 +2856,7 @@ internal static class Fs8V2InferenceService
         FitSteady(data, m, Math.Max(lmIterations, 100), ct);
         double fitted = NcsMse(data, m);
         var (chk, rmse) = PinSubSpectrumEg(data, m, fitted, lmIterations, noTrail, noLadder, ct);
+        (chk, rmse) = FixLosslessDrude(data, chk, rmse, lmIterations, noTrail, noLadder, ct);   // the longer fit can drive Br to ~0
         (chk, rmse) = PruneUnphysicalOscillators(data, chk, rmse, lmIterations, noTrail, noLadder, ct);
         (chk, rmse) = PinSubSpectrumEg(data, chk, rmse, lmIterations, noTrail, noLadder, ct);
         ct.ThrowIfCancellationRequested();   // the fits above stop early on a cancel: never return a part-finished model
@@ -2695,9 +2870,10 @@ internal static class Fs8V2InferenceService
 
     /// <summary>
     /// Every parameter's limits back to those of a fresh model of the same structure (each material, oscillator, layer
-    /// and option as created new), widened only to hold its value. Limits the engine set on the way -- a roughness cap
-    /// from an intermediate thickness, a second Lorentz's search range, the IR pole's room from an intermediate Drude, an
-    /// under-layer's trained ranges -- are not part of an SDK result. Values are not changed.
+    /// and option as created new). A value outside a default limit keeps the engine's limit on that side (it holds the
+    /// value, with the room the engine gave it: a bound right at the value would stop a refit there). Limits the engine set
+    /// on the way -- a roughness cap from an intermediate thickness, a second Lorentz's search range, the IR pole's room
+    /// from an intermediate Drude, an under-layer's trained ranges -- are not part of an SDK result. Values are not changed.
     /// </summary>
     private static void ResetBoundsToDefaults(ModelObject m)
     {
@@ -2709,8 +2885,8 @@ internal static class Fs8V2InferenceService
         {
             if (!defaults.TryGetValue(key, out var d)) continue;
             double v = fp.Ref.Value;
-            fp.Ref.Min = double.IsFinite(v) ? Math.Min(d.Ref.Min, v) : d.Ref.Min;
-            fp.Ref.Max = double.IsFinite(v) ? Math.Max(d.Ref.Max, v) : d.Ref.Max;
+            fp.Ref.Min = !double.IsFinite(v) || v >= d.Ref.Min ? d.Ref.Min : Math.Min(fp.Ref.Min, v);
+            fp.Ref.Max = !double.IsFinite(v) || v <= d.Ref.Max ? d.Ref.Max : Math.Max(fp.Ref.Max, v);
         }
     }
 
@@ -2731,6 +2907,11 @@ internal static class Fs8V2InferenceService
         }
 
         LayerFactory.RecalculateLayerIndices(t);
+        // the options switched on as in m: their parameters (non-uniformity, backside...) exist only while on
+        t.ThicknessNonUniformityEnabled = m.ThicknessNonUniformityEnabled;
+        t.IncludeBacksideReflection = m.IncludeBacksideReflection;
+        t.AngleSpreadEnabled = m.AngleSpreadEnabled;
+        t.DeltaOffsetEnabled = m.DeltaOffsetEnabled;
         return t;
     }
 

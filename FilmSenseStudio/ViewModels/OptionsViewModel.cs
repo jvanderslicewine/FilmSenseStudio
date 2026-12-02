@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml;
 namespace FilmSenseStudio.ViewModels;
 
 /// <summary>
-/// Backs the Options page: appearance, significant digits, and display units. Writes through to
+/// Backs the Options page: appearance, decimal places, and display units. Writes through to
 /// <see cref="ThemeService"/> and <see cref="UnitSettings"/> (the canonical-units conversion layer).
 /// </summary>
 public sealed partial class OptionsViewModel : ObservableObject
@@ -15,8 +15,12 @@ public sealed partial class OptionsViewModel : ObservableObject
     [ObservableProperty]
     private int _themeIndex;
 
+    // The theme FS Studio started with (the first visit's: only this page changes it).
+    private static ElementTheme? _startupTheme;
+
     public OptionsViewModel()
     {
+        _startupTheme ??= ThemeService.CurrentTheme;
         _themeIndex = ThemeService.CurrentTheme switch
         {
             ElementTheme.Light => 0,
@@ -33,7 +37,17 @@ public sealed partial class OptionsViewModel : ObservableObject
             1 => ElementTheme.Dark,
             _ => ElementTheme.Default,
         });
+        OnPropertyChanged(nameof(OfferRestart));
     }
+
+    /// <summary>The theme changed since FS Studio started: text colored in code keeps the old theme's colors until a
+    /// restart, so the card offers one (Windows).</summary>
+    public bool OfferRestart =>
+#if HAS_UNO
+        false;
+#else
+        ThemeService.CurrentTheme != _startupTheme;
+#endif
 
     public int Decimals
     {
@@ -90,14 +104,44 @@ public sealed partial class OptionsViewModel : ObservableObject
         get => InstrumentSettings.Current.UseSimulation;
         set
         {
-            InstrumentSettings.Current.UseSimulation = value;
-            _ = AppServices.Instrument.SetUseSimulationAsync(value);
+            _ = SwitchSimulationAsync(value);   // saves it first (unless refused)
             OnPropertyChanged();
         }
     }
 
-    /// <summary>The measurement history's recycle bin: restore deleted measurements, or remove them for good.</summary>
-    public MeasurementLogViewModel RecycleBin { get; } = new();
+    /// <summary>Saved, then switched: it disconnects the instrument, so it is refused while a run goes on.</summary>
+    private async Task SwitchSimulationAsync(bool on)
+    {
+        try { await App.SwitchSimulationAsync(on); }
+        catch (System.Exception ex) { AppLog.Error("Switching the simulation failed", ex); }
+        await Task.Yield();   // after the toggle's own update, so a refused switch shows the saved choice again
+        OnPropertyChanged(nameof(UseSimulation));
+    }
+
+    /// <summary>Simulation can be switched now (nothing runs on the instrument: switching disconnects it).</summary>
+    public bool CanSwitchSimulation => App.CanSwitchSimulation;
+
+    /// <summary>Re-reads what a run ending (or the status bar's toggle) can change while the page shows.</summary>
+    public void RefreshSimulation()
+    {
+        OnPropertyChanged(nameof(CanSwitchSimulation));
+        OnPropertyChanged(nameof(UseSimulation));
+    }
+
+    /// <summary>The simulated instrument has the source waveplate rotator (from its next connect).</summary>
+    public bool SimulateSourceWaveplate
+    {
+        get => InstrumentSettings.Current.SimulateSourceWaveplate;
+        set
+        {
+            InstrumentSettings.Current.SimulateSourceWaveplate = value;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>The measurement history's recycle bin: restore deleted measurements, or remove them for good. The
+    /// app-lifetime history's (a view model per visit stayed subscribed to every history change for good).</summary>
+    public MeasurementLogViewModel RecycleBin => AppServices.MeasurementViewModel.Log;
 
     /// <summary>Map mode's stage coordinates: 0 = X, Y (default), 1 = R, θ.</summary>
     public int StageCoordinatesIndex
@@ -142,10 +186,19 @@ public sealed partial class OptionsViewModel : ObservableObject
         set { InstrumentSettings.Current.Address = value; OnPropertyChanged(); }
     }
 
+    /// <summary>The Measurement panel's acquisition time, in seconds: set here, it changes there (the panel clamps it and
+    /// shows it in the s, ms or µs that reads best). A cleared box changes nothing.</summary>
     public double DefaultAcquisitionTime
     {
-        get => InstrumentSettings.Current.AcquisitionTimeSeconds;
-        set { InstrumentSettings.Current.AcquisitionTimeSeconds = value; OnPropertyChanged(); }
+        get => AppServices.MeasurementViewModel.AcquisitionTimeSeconds;
+        set
+        {
+            if (!double.IsFinite(value) || value <= 0) return;
+            var measurement = AppServices.MeasurementViewModel;
+            measurement.MeasTimeUnitIndex = 0;   // seconds, then the value
+            measurement.MeasTimeValue = value;
+            OnPropertyChanged();
+        }
     }
 
     public string DefaultModel
@@ -221,8 +274,6 @@ public sealed partial class OptionsViewModel : ObservableObject
         set { AiSettings.Current.LiveNarrationEnabled = value; OnPropertyChanged(); }
     }
 
-    /// <summary>Roughness-inclusive thickness accounting: the reported film thickness includes half the
-    /// roughness layer (the slab below the EMA contributes T − R/2).</summary>
     /// <summary>Default thickness approach for NEWLY opened data (0 Automatic by data kind,
     /// 1 Standard, 2 Stealing). Saved models/projects keep the approach they were saved with.</summary>
     public int RoughnessApproachIndex
@@ -245,7 +296,8 @@ public sealed partial class OptionsViewModel : ObservableObject
         }
     }
 
-    /// <summary>LED-lineshape quadrature density: 0 = high accuracy, 1 = average, 2 = sparse.</summary>
+    /// <summary>LED-lineshape quadrature density: 0 = high accuracy, 1 = average, 2 = sparse, 3 = Auto (FS-1's adaptive LED
+    /// integration, the default).</summary>
     public int LedQuadratureIndex
     {
         get => (int)AnalysisSettings.Current.LedQuadrature;

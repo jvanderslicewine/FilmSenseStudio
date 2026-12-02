@@ -54,17 +54,24 @@ public sealed partial class InstrumentApiViewModel : ObservableObject
 
     [ObservableProperty] private string _statusText = "";
 
+    /// <summary>The instrument has the source waveplate rotator (firmware 9.15): its card shows.</summary>
+    [ObservableProperty] private bool _hasWaveplate;
+
+    /// <summary>The source waveplate card: its state, calibration and moves (a singleton: a calibration under way survives
+    /// navigation).</summary>
+    public Calibration.WaveplateCalibrationSession Waveplate => Calibration.WaveplateCalibrationSession.Current;
+
     // System Calibration (shown here, not in the calibration dialog): last run + current values.
     [ObservableProperty] private string _calOutcomeText = "No System Calibration run this session.";
     [ObservableProperty] private string _calMessageText = "";
     [ObservableProperty] private string _calValuesText = "—";
     private int _calLoadedFor = -1;   // SystemCalibrationRecord.RunCount the card was loaded for
 
-    /// <summary>Angle for "Move to" (degrees).</summary>
+    /// <summary>Angle for "Move to" (degrees); NaN while the box is empty (Move to then asks for one, never moves to 0°).</summary>
     public double TargetAngle
     {
         get => _targetAngle;
-        set => SetProperty(ref _targetAngle, double.IsFinite(value) ? Math.Clamp(value, -360, 360) : 0);
+        set => SetProperty(ref _targetAngle, double.IsFinite(value) ? Math.Clamp(value, -360, 360) : double.NaN);
     }
 
     /// <summary>Reads API availability and, when available, the instrument's state.</summary>
@@ -86,9 +93,12 @@ public sealed partial class InstrumentApiViewModel : ObservableObject
         }
 
         ApiText = $"FS-API v{info.ApiVersion} · firmware {info.Firmware} · S/N {info.Serial} · " +
-                  $"{info.LedCount} LEDs · polarizer motor: {YesNo(info.HasPolarizerMotor)} · mapping stage: {YesNo(info.HasMappingStage)}";
+                  $"{info.LedCount} LEDs · polarizer motor: {YesNo(info.HasPolarizerMotor)} · mapping stage: {YesNo(info.HasMappingStage)}" +
+                  (info.HasSourceWaveplate ? " · source waveplate: yes" : "");
         ApiAvailable = true;
         HasPolarizer = info.HasPolarizerMotor;
+        HasWaveplate = info.HasSourceWaveplate && info.Supports(173);
+        if (HasWaveplate) await Waveplate.RefreshAsync();
 
         if (_calLoadedFor != SystemCalibrationRecord.RunCount)   // first refresh, or a run finished since
         {
@@ -124,7 +134,7 @@ public sealed partial class InstrumentApiViewModel : ObservableObject
         var c = await _fs.GetCalibrationResultsAsync();
         CalValuesText = c is null
             ? "The instrument didn't return calibration results."
-            : $"RMSE {c.FitDiff:0.0000}   ·   angle {c.Angle:0.000}°\n" +
+            : $"RMSE ×1000 {c.FitDiff * 1000:0.000}   ·   angle {c.Angle:0.000}°\n" +
               $"Source rotation {c.SrcRot:0.000}°   ·   detector rotation {c.DetRot:0.000}°\n" +
               $"Polarizer offset {c.PolOffset:0.000}° (±{c.PolOffsetErr:0.0000})\n" +
               $"Intensity {c.AveInt:0.0}   ·   AlignX {c.AlignX:+0.000;-0.000}   ·   AlignY {c.AlignY:+0.000;-0.000}";
@@ -135,6 +145,7 @@ public sealed partial class InstrumentApiViewModel : ObservableObject
         _calLoadedFor = -1;
         ApiAvailable = false;
         HasPolarizer = false;
+        HasWaveplate = false;
         InstrumentBusy = false;
         ModeText = ActivityText = TemperatureText = AcqTimeText = ModelText = LastErrorText = HardwareErrorText = "—";
         PolAngleText = PolPositionText = PolHomedText = HomeCheckText = "—";
@@ -226,6 +237,13 @@ public sealed partial class InstrumentApiViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanMove))]
     private Task MoveToAsync()
     {
+        // The button stays enabled: clicking it commits a number just typed into an emptied box (Value updates when the
+        // box loses focus), which a button disabled while the box was empty would never take.
+        if (!double.IsFinite(TargetAngle))
+        {
+            StatusText = "Type the angle to move to (−360° to 360°).";
+            return Task.CompletedTask;
+        }
         float target = (float)TargetAngle;
         return RunMoveAsync($"Moving to {target:0.#}°…", () => _fs.PolarizerMoveToAsync(target), "Moved");
     }

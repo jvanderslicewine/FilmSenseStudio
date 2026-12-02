@@ -30,6 +30,7 @@ public sealed partial class HardwareStatusViewModel : ObservableObject
     private bool _legacyAngleDetector;
     private float? _temperature;
     private FsPolarizerState? _polarizer;
+    private FsWaveplateState? _waveplate;
 
     public HardwareStatusViewModel(MeasurementViewModel meas, IFsApiService api)
     {
@@ -56,6 +57,13 @@ public sealed partial class HardwareStatusViewModel : ObservableObject
             if (e.PropertyName is nameof(MapMeasurementViewModel.Stage) or nameof(MapMeasurementViewModel.HasStage)
                 or nameof(MapMeasurementViewModel.HasCamera) or nameof(MapMeasurementViewModel.PolarCoordinates))
                 Rebuild();
+        };
+        // A source waveplate calibration started from this app just ended (the Instrument tool's card or the Wavelength
+        // Calibration procedure), the card moved the plate, or a System Calibration with the source waveplate ended: whether
+        // it is calibrated now, where, and whether that System Calibration is loaded.
+        Calibration.WaveplateCalibrationRunner.StateChanged += () =>
+        {
+            if (_shown && _meas.IsConnected) _ = ReadFactsAsync();
         };
         Rebuild();
     }
@@ -95,6 +103,7 @@ public sealed partial class HardwareStatusViewModel : ObservableObject
             _legacyAngleDetector = false;
             _temperature = null;
             _polarizer = null;
+            _waveplate = null;
         }
         else if (_shown && !_factsRead)
         {
@@ -139,6 +148,11 @@ public sealed partial class HardwareStatusViewModel : ObservableObject
                 && float.IsFinite(s.Temperature) && s.Temperature != 0)
                 _temperature = s.Temperature;
             await ReadPolarizerAsync();
+            // The source waveplate rotator (firmware 9.15, cmd 100 bit 5): present, calibrated, or its position unknown; with
+            // 9.16 also its park and the System Calibration made with it.
+            if (_api.Api2Info is { HasSourceWaveplate: true } wi && wi.Supports(173))
+                _waveplate = await _api.GetWaveplateAsync() ?? _waveplate;
+            else _waveplate = null;
             _factsRead = _meas.IsConnected;
         }
         catch (Exception ex)
@@ -199,6 +213,10 @@ public sealed partial class HardwareStatusViewModel : ObservableObject
             if (info?.HasMappingStage == true) rows.Add(new("Lens effects", "Enabled"));
             if (info is not null) rows.Add(new("High accuracy", info.HasPolarizerMotor && info.Supports(133) ? "Available (Zone Average)" : "Not available"));
             if (_polarizer is { } pol) rows.Add(new("Polarizer", PolarizerText(pol, c)));
+            // Firmware 9.16 adds where the plate parks for ordinary measurements and whether a System Calibration made with it
+            // is loaded (cmd 173's tail).
+            if (info?.HasSourceWaveplate == true)
+                rows.Add(new("Source waveplate", _waveplate is { } wp ? Calibration.WaveplateCalibrationRunner.StatusText(wp) : "Present"));
 
             if (map.HasStage)
             {

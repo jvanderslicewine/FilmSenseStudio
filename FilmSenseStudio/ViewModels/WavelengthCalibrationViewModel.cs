@@ -62,8 +62,8 @@ public sealed class LedCalRow
 /// the tool view (opened in InitializeAsync, disposed in CleanupAsync — the hardware never
 /// outlives the page), streams a live spectrum, and runs the per-LED calibration sequence over
 /// the instrument's legacy cal service (port 4010, via the shared IFsApiService):
-/// one dark for the whole run (dark state → 5 scans keep-last → off → 10 flush scans), then per
-/// LED: on → 2 scans keep-last → off → 10 flush scans → dark-subtract → lineshape fit.
+/// one dark for the whole run (dark state → 5 scans keep-last → all LEDs (state 10) → 10 flush scans), then per
+/// LED: on → 2 scans keep-last → all LEDs → 10 flush scans → dark-subtract → lineshape fit.
 /// An alternative Continuous mode (<see cref="CalModeIndex"/> = 1) keeps the same dark, then
 /// leaves the LEDs on in the normal operating state (cal state 10, every wavelength running),
 /// averages a configurable number of frames, and fits every LED from that mean spectrum.
@@ -319,8 +319,14 @@ public sealed partial class WavelengthCalibrationViewModel : ObservableObject
 
     public bool IsNotRunning => !IsRunning;
 
+    // Runs under way in any instance (Factory Setup builds a new one per visit): the Simulation switch waits for them, or the
+    // rest of a run's LED commands would go to the other backend (App.CanSwitchSimulation).
+    private static int _runsUnderWay;
+    internal static bool AnyRunning => _runsUnderWay > 0;
+
     partial void OnIsRunningChanged(bool value)
     {
+        _runsUnderWay += value ? 1 : -1;
         OnPropertyChanged(nameof(IsNotRunning));
         OnPropertyChanged(nameof(CanChoosePinhole));
         CaptureBackgroundCommand.NotifyCanExecuteChanged();
@@ -1079,9 +1085,13 @@ public sealed partial class WavelengthCalibrationViewModel : ObservableObject
             // Factory setup always targets REAL hardware: leave simulation mode app-wide and
             // PERSIST that (otherwise the next measurement-page auto-connect flips back to the
             // sim). The router is shared, so connecting here connects the whole app — one
-            // instrument connection, exactly like the legacy tool's single global socket.
-            InstrumentSettings.Current.UseSimulation = false;
-            await AppServices.Instrument.SetUseSimulationAsync(false);
+            // instrument connection, exactly like the legacy tool's single global socket. Not while
+            // a run goes on in the simulation: leaving it would cut the run off.
+            if (!await App.SwitchSimulationAsync(false))
+            {
+                StatusText = "A measurement or calibration is running in the simulation: stop it, then connect.";
+                return;
+            }
             await _fs.ConnectAsync(address);
         }
         catch (Exception ex)
@@ -1252,7 +1262,7 @@ public sealed partial class WavelengthCalibrationViewModel : ObservableObject
 
             // ONE dark for the entire run, replicating the legacy tool's sequence EXACTLY
             // (CDemo TimerProc, WCmode==0): dark state (LED 9) → 5 scans keeping the last as
-            // the dark → all-off (10) → 10 flush scans. (An earlier version took a fresh dark
+            // the dark → all LEDs (10) → 10 flush scans. (An earlier version took a fresh dark
             // per LED to ride out detector drift — the user requires the factory timing.)
             StatusText = "Dark reference (dark state)…";
             if (!await _fs.SetCalibrationLedAsync(null, dark: true, ct))
@@ -1262,7 +1272,7 @@ public sealed partial class WavelengthCalibrationViewModel : ObservableObject
             HasBackground = true;
 
             if (!await _fs.SetCalibrationLedAsync(null, cancellationToken: ct))
-                throw new InvalidOperationException(_fs.LastCalError ?? "The instrument refused the LEDs-off command.");
+                throw new InvalidOperationException(_fs.LastCalError ?? "The instrument refused the all-LEDs command.");
             await AcquireLastOfAsync(spec, 10, "Flush", ct);
 
             if (CalModeIndex == 1)
@@ -1358,14 +1368,14 @@ public sealed partial class WavelengthCalibrationViewModel : ObservableObject
                     var seed = leds[i];
 
                     // Per LED, again legacy-exact: LED on → 2 scans keeping the 2nd (the old
-                    // tool's capture tick took the second live scan after switching) → off →
+                    // tool's capture tick took the second live scan after switching) → all LEDs →
                     // 10 flush scans (LED afterglow / detector purge) before the next LED.
                     StatusText = $"LED {i + 1}/{leds.Count} ({seed.P:F0} nm): capturing…";
                     if (!await _fs.SetCalibrationLedAsync(i, cancellationToken: ct))
                         throw new InvalidOperationException(_fs.LastCalError ?? $"The instrument refused the LED {i} command.");
                     double[] raw = await AcquireLastOfAsync(spec, 2, $"LED {i + 1}", ct);
                     if (!await _fs.SetCalibrationLedAsync(null, cancellationToken: ct))
-                        throw new InvalidOperationException(_fs.LastCalError ?? "The instrument refused the LEDs-off command.");
+                        throw new InvalidOperationException(_fs.LastCalError ?? "The instrument refused the all-LEDs command.");
                     await AcquireLastOfAsync(spec, 10, "Flush", ct);
 
                     var measured = new double[raw.Length];

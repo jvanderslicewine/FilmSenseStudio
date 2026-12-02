@@ -41,8 +41,8 @@ public sealed partial class MapPreviewPanel : UserControl
             if (PreviewLine.Visibility == Visibility.Visible) RefreshPreview();
         });
         _mapVm.ShowStatisticsChanged += (_, _) => RunOnUi(() => PreviewMap.ShowStatistics = _mapVm.ShowStatistics);
-        PreviewMap.SelectionRequested += (_, sel) => _mapVm.ApplySelection(sel);
-        PreviewMap.PointDeleteRequested += (_, idx) => _session.DeleteMapPoint(idx);
+        PreviewMap.SelectionRequested += (_, sel) => { if (!RefusedWhileBusy(PreviewMap)) _mapVm.ApplySelection(sel); };
+        PreviewMap.PointDeleteRequested += (_, idx) => { if (!RefusedWhileBusy(PreviewMap)) _session.DeleteMapPoint(idx); };
         PreviewMap.ShowStatisticsChanged += (_, show) => _mapVm.SetShowStatistics(show);
 
         // Line-scan interaction: plain click = nearest point, Ctrl+click = toggle in the
@@ -155,13 +155,13 @@ public sealed partial class MapPreviewPanel : UserControl
         var p = e.GetCurrentPoint(PreviewLine).Position;
         if (!PreviewLine.TryGetDataAtControlPoint(p, out double dataX, out _)) return;
         int best = NearestLineIndex(dataX);
-        if (best >= 0) _mapVm.ApplySelection(new[] { best });
+        if (best >= 0 && !RefusedWhileBusy(PreviewLine)) _mapVm.ApplySelection(new[] { best });
     }
 
     private void PreviewLine_PointSelected(object sender, (double DataX, bool AddToSelection) e)
     {
         int best = NearestLineIndex(e.DataX);
-        if (best < 0) return;
+        if (best < 0 || RefusedWhileBusy(PreviewLine)) return;
         var sel = _session.SelectedMapPoints.ToList();
         if (sel.Contains(best))
         {
@@ -184,7 +184,20 @@ public sealed partial class MapPreviewPanel : UserControl
         var sel = new System.Collections.Generic.List<int>();
         for (int i = 0; i < pos.Length; i++)
             if (pos[i] >= lo && pos[i] <= hi) sel.Add(i);
-        if (sel.Count > 0) _mapVm.ApplySelection(sel);
+        if (sel.Count > 0 && !RefusedWhileBusy(PreviewLine)) _mapVm.ApplySelection(sel);
+    }
+
+    private Flyout? _busyNote;
+
+    /// <summary>True, with <see cref="AnalysisSession.BusyMessage"/> in a note at <paramref name="anchor"/>, while a fit or
+    /// another operation is changing the model: a point selection or deletion would change the data under it (as on the
+    /// Graphs panel).</summary>
+    private bool RefusedWhileBusy(FrameworkElement anchor)
+    {
+        if (!_session.IsBusy) return false;
+        var note = _busyNote ??= new Flyout { Content = new TextBlock { Text = AnalysisSession.BusyMessage, TextWrapping = TextWrapping.Wrap, MaxWidth = 320 } };
+        if (XamlRoot != null) _dispatcher.TryEnqueue(() => { if (anchor.XamlRoot != null) note.ShowAt(anchor); });
+        return true;
     }
 
     private void RunOnUi(System.Action action)

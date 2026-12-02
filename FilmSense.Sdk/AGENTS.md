@@ -76,8 +76,12 @@ var cal  = await fs.CalibrateAsync(myGuide);                          // System 
 `CalibrateAsync` asks the user to load the calibration wafer (`ICalibrationGuide.ConfirmAsync`), shows the live
 alignment while they adjust the stage (`ShowAlignment`; it goes on once aligned), then calibrates with progress
 (`ShowProgress`). Implement `ICalibrationGuide` in your UI (a dialog, the alignment display, a progress bar). Cancel with
-the token; a running calibration is stopped on the instrument. Develop without hardware with
-`ConnectSimulatedAsync(sample)`: FS Studio's software instrument measures your model with instrument-like noise.
+the token; a running calibration is stopped on the instrument. Cancelling `MeasureAsync` stops the measurement on the
+instrument (firmware 9.x and later) and throws `OperationCanceledException` once it has stopped; older firmware finishes
+the measurement first and its data is discarded. A lost connection, or `DisconnectAsync` / `DisposeAsync` from elsewhere,
+ends a running `MeasureAsync`, `AlignAsync` or `CalibrateAsync` with `InstrumentException`; nothing reconnects the
+`Instrument`, so connect again. Develop without hardware with `ConnectSimulatedAsync(sample)`: FS Studio's software
+instrument measures your model with instrument-like noise.
 
 With firmware 9.10 and later, connecting takes control of the instrument: its web page is locked and other programs
 (FS Studio included) are refused until you disconnect or dispose the `Instrument`, which hands control back. A program

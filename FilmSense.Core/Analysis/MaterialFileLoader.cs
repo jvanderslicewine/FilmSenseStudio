@@ -54,6 +54,10 @@ public static class MaterialFileLoader
         if (lines.Length >= 1 && lines[0].TrimStart().StartsWith("Film_Sense_Layer", StringComparison.OrdinalIgnoreCase))
             return (LoadFilmSenseLayer(lines), label);
 
+        // Any other Film Sense file (a measurement's LED rows would read as a wavelength / n / k table).
+        if (lines.Length >= 1 && lines[0].TrimStart().StartsWith("Film_Sense_", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("This is a Film Sense data or model file, not a material file.");
+
         // Anything else: a plain wavelength (nm) / n / k table; non-numeric lines (headers, comments) are skipped. A
         // table whose wavelengths can't be nanometres (all below 100, e.g. a µm or eV file) is refused rather than
         // loaded wrong.

@@ -56,7 +56,10 @@ public static class FsModelImporter
         IReadOnlyDictionary<string, string>? chosenFiles = null)
         => new Builder(FsModelFile.Parse(path), Path.GetDirectoryName(path) ?? "", libraryFolders, chosenFiles).Build();
 
-    /// <summary>The layer file for an FS-1 layer name: the user's choice, then next to the model, then the library.</summary>
+    /// <summary>The layer file for an FS-1 layer name: the user's choice, then next to the model, then the library
+    /// folders. The bundled library is searched with its category subfolders; any other folder (one the user added)
+    /// only at its top level, as the Material Library lists it, so adding a big folder such as Documents doesn't make
+    /// every lookup walk all of it.</summary>
     public static string? FindLayerFile(string name, string modelFolder, IReadOnlyList<string> libraryFolders,
         IReadOnlyDictionary<string, string>? chosenFiles = null)
     {
@@ -69,14 +72,45 @@ public static class FsModelImporter
         string libName = (RenamedLayers.TryGetValue(name, out var renamed) ? renamed : name) + ".txt";
         foreach (var folder in libraryFolders)
         {
-            if (!Directory.Exists(folder)) continue;
-            var hit = Directory.EnumerateFiles(folder, libName, SearchOption.AllDirectories).FirstOrDefault();
+            string top = Path.Combine(folder, libName);
+            string? hit = IsBundledLibrary(folder) ? FilesUnder(folder, libName).FirstOrDefault()
+                : File.Exists(top) ? top : null;
             if (hit != null) return hit;
         }
         return null;
     }
 
-    private static bool IsLayerFile(string path)
+    private static bool IsBundledLibrary(string folder)
+    {
+        try
+        {
+            return string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(MaterialLibrary.FolderPath)), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The files matching <paramref name="pattern"/> in <paramref name="folder"/> and its subfolders. A
+    /// subfolder that can't be read is skipped, and a missing or unreadable folder has none.</summary>
+    internal static List<string> FilesUnder(string folder, string pattern)
+    {
+        try
+        {
+            if (!Directory.Exists(folder)) return new List<string>();
+            return Directory.EnumerateFiles(folder, pattern,
+                new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).ToList();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return new List<string>();
+        }
+    }
+
+    /// <summary>True for an FS-1 layer file ("Film_Sense_Layer" on line 1).</summary>
+    internal static bool IsLayerFile(string path)
     {
         try
         {

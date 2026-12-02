@@ -53,15 +53,6 @@ public sealed partial class LayerStackViewModel : ObservableObject
 
     public bool IsRoughnessSelected => RoughnessRow != null && ReferenceEquals(SelectedRow, RoughnessRow);
 
-    /// <summary>The layer list's selection: <see cref="SelectedRow"/> when it is a list row, else null.
-    /// The list writes back through here, and its null (the roughness slot is selected, which is not
-    /// a list item) is ignored so it cannot clear that selection.</summary>
-    public LayerRowViewModel? ListSelectedRow
-    {
-        get => SelectedRow != null && Rows.Contains(SelectedRow) ? SelectedRow : null;
-        set { if (value != null) SelectedRow = value; }
-    }
-
     /// <summary>Selects the roughness layer (clicking the ambient slot).</summary>
     public void SelectRoughness()
     {
@@ -83,7 +74,6 @@ public sealed partial class LayerStackViewModel : ObservableObject
         _session.ModelChanged += (_, _) => RunOnUi(Rebuild);
         _session.MeasuredChanged += (_, _) => RunOnUi(() =>
         {
-            OnPropertyChanged(nameof(NominalAngle));
             // Opening data sets the LED-bandwidth default from the data kind (FS on, spectroscopic off).
             OnPropertyChanged(nameof(LedCorrection));
             // The active model changes on a sample switch; keep the toggle + substrate thickness in sync.
@@ -104,7 +94,6 @@ public sealed partial class LayerStackViewModel : ObservableObject
             OnPropertyChanged(nameof(DeltaOffset2Fit));
             OnPropertyChanged(nameof(DeltaOffset2IsMSA));
             foreach (var r in AllRows) r.RefreshThicknessVisibility();
-            RebuildMeasurementAngles();
             ScheduleGenerate();
         });
         _session.SamplesChanged += (_, _) => RunOnUi(() =>
@@ -124,9 +113,22 @@ public sealed partial class LayerStackViewModel : ObservableObject
         });
         _session.FitCompleted += (_, outcome) => RunOnUi(() =>
             FitStatus = outcome.Succeeded ? $"Fit complete. RMSE = {Services.UnitConverter.Format(outcome.Mse)}" : "Fit failed.");
+        // A fit started elsewhere (Auto-Fit, the report's Refit, Auto MSA): Fit waits for it, the status says so, and
+        // a run that ends without a result gives the previous status back.
+        _session.BusyChanged += (_, _) => RunOnUi(() =>
+        {
+            FitCommand.NotifyCanExecuteChanged();
+            if (IsBusy) return;   // this panel's own run keeps its status
+            if (_session.IsBusy) { _statusBeforeBusy = FitStatus; FitStatus = FittingText; }
+            else if (FitStatus == FittingText && _statusBeforeBusy != null) FitStatus = _statusBeforeBusy;
+        });
         // A new measurement: the last fit's status goes with its data (raised before leaving multi-sample mode, so
         // that note, below, still shows).
         _session.ClearedForNewMeasurement += (_, _) => RunOnUi(() => FitStatus = "No fit run yet.");
+        // Other data, or a project without a fit, was opened: the last fit's status goes too.
+        _session.LastFitCleared += (_, _) => RunOnUi(() => FitStatus = "No fit run yet.");
+        // A retarder or polarizer fit reports its search (Peaks…) here, from its worker: always set on the UI thread.
+        _session.ElementFitProgress = new Progress<string>(text => RunOnUi(() => FitStatus = text));
         _session.SharedParametersFixed += (_, n) => RunOnUi(() =>
         {
             OnPropertyChangedAll();   // model-level Fit toggles (angle offset, non-uniformity, ...)
@@ -271,6 +273,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
         get => _session.Model.BacksidePercent?.Value ?? 100.0;
         set
         {
+            if (!double.IsFinite(value)) { OnPropertyChanged(); return; }   // a cleared box: the last value comes back
             var p = _session.Model.BacksidePercent;
             if (p == null) return;
             double v = Math.Max(p.Min, Math.Min(p.Max, value));
@@ -324,6 +327,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
         get => _session.Model.NonUniformityPercent?.Value ?? 0.0;
         set
         {
+            if (!double.IsFinite(value)) { OnPropertyChanged(); return; }   // a cleared box: the last value comes back
             var p = _session.Model.NonUniformityPercent;
             if (p == null) return;
             double v = Math.Max(p.Min, Math.Min(p.Max, value));
@@ -397,6 +401,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
         get => _session.Model.AngleSpreadDeg?.Value ?? 0.0;
         set
         {
+            if (!double.IsFinite(value)) { OnPropertyChanged(); return; }   // a cleared box: the last value comes back
             var p = _session.Model.AngleSpreadDeg;
             if (p == null) return;
             double v = Math.Max(p.Min, Math.Min(p.Max, value));
@@ -454,6 +459,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
         get => _session.Model.DeltaOffset1?.Value ?? 0.0;
         set
         {
+            if (!double.IsFinite(value)) { OnPropertyChanged(); return; }   // a cleared box: the last value comes back
             var p = _session.Model.DeltaOffset1;
             if (p == null) return;
             double v = Math.Max(p.Min, Math.Min(p.Max, value));
@@ -481,6 +487,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
         get => _session.Model.DeltaOffset2?.Value ?? 0.0;
         set
         {
+            if (!double.IsFinite(value)) { OnPropertyChanged(); return; }   // a cleared box: the last value comes back
             var p = _session.Model.DeltaOffset2;
             if (p == null) return;
             double v = Math.Max(p.Min, Math.Min(p.Max, value));
@@ -527,6 +534,11 @@ public sealed partial class LayerStackViewModel : ObservableObject
         set
         {
             if (_session.Model.RoughnessEnabled == value) return;
+            if (RefuseWhileBusy())
+            {
+                _dispatcher.TryEnqueue(() => OnPropertyChanged(nameof(RoughnessEnabled)));   // the switch flips back
+                return;
+            }
 
             var before = CaptureStack(_session.Model);   // the roughness layer moves the backside films' combined index
             if (value) LayerFactory.AddRoughness(_session.Model);
@@ -559,8 +571,9 @@ public sealed partial class LayerStackViewModel : ObservableObject
         }
         set
         {
-            foreach (var s in _session.Store.Samples)
-                if (s.IsIntensity) s.FitWeightPercent = value;
+            if (double.IsFinite(value))   // a cleared box: the last value comes back (below)
+                foreach (var s in _session.Store.Samples)
+                    if (s.IsIntensity) s.FitWeightPercent = value;
             OnPropertyChanged();
         }
     }
@@ -592,27 +605,13 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>The intensity fit weight is only relevant (and shown) when intensity data is loaded AND its fit is enabled.</summary>
     public bool ShowIntensityFitWeight => HasIntensityData && EnableIntensityFit;
 
-    /// <summary>Nominal angle of incidence in degrees.</summary>
-    public double NominalAngle
-    {
-        get => _session.NominalAngle;
-        set
-        {
-            if (_session.NominalAngle != value)
-            {
-                _session.NominalAngle = value;
-                OnPropertyChanged();
-                ScheduleGenerate();
-            }
-        }
-    }
-
     /// <summary>A common offset (deg) added to every measured angle of incidence in the forward model.</summary>
     public double AngleOffset
     {
         get => _session.Model?.AngleOffsetDeg?.Value ?? 0.0;
         set
         {
+            if (!double.IsFinite(value)) { OnPropertyChanged(); return; }   // a cleared box: the last value comes back
             if (_session.Model?.AngleOffsetDeg is { } p && p.Value != value)
             {
                 p.Value = value;
@@ -682,40 +681,6 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>MSA (per-sample) designation is only meaningful when multiple samples are loaded.</summary>
     public bool ShowMsa => _session.IsMultiSample;
 
-    /// <summary>Measured angles of incidence, each toggleable for inclusion in the fit (multi-angle data).</summary>
-    public ObservableCollection<AngleIncludeViewModel> MeasurementAngles { get; } = new();
-
-    public bool HasMultipleAngles => MeasurementAngles.Count > 1;
-
-    private void RebuildMeasurementAngles()
-    {
-        MeasurementAngles.Clear();
-        var d = _session.MeasuredData;
-        if (d?.AnglesOfIncidence is { Count: > 0 } angles)
-        {
-            bool anySel = d.SelectedAngles.Count > 0;
-            foreach (var a in angles)
-                MeasurementAngles.Add(new AngleIncludeViewModel(a, !anySel || d.SelectedAngles.Contains(a), ApplyAngleSelection));
-        }
-
-        OnPropertyChanged(nameof(MeasurementAngles));
-        OnPropertyChanged(nameof(HasMultipleAngles));
-        OnPropertyChanged(nameof(AngleOffset));
-        OnPropertyChanged(nameof(FitAngleOffset));
-    }
-
-    /// <summary>Rebuilds the measured data's SelectedAngles from the angle checkboxes (all/none = use all).</summary>
-    private void ApplyAngleSelection()
-    {
-        var d = _session.MeasuredData;
-        if (d == null) return;
-        var included = MeasurementAngles.Where(x => x.Included).Select(x => x.Angle).ToList();
-        d.SelectedAngles = (included.Count == 0 || included.Count == MeasurementAngles.Count)
-            ? new System.Collections.Generic.List<double>()   // none or all -> use all
-            : included;
-        ScheduleGenerate();
-    }
-
     /// <summary>
     /// Adds a layer. The first layer added becomes the substrate. Subsequent layers are films
     /// inserted above (toward the ambient) or below the currently selected layer. The new layer
@@ -723,6 +688,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// </summary>
     public void AddLayer(IMaterialModel material, string label, bool above = true)
     {
+        if (RefuseWhileBusy()) return;
         var model = _session.Model;
         var before = CaptureStack(model);
         LayerModel added;
@@ -767,12 +733,11 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>Replaces a layer's material, preserving thickness for films.</summary>
     public void ReplaceLayerMaterial(LayerRowViewModel row, IMaterialModel material, string label)
     {
-        if (row?.Layer == null || material == null) return;
+        if (row?.Layer == null || material == null || RefuseWhileBusy()) return;
         // history entry first, so the model as it was (e.g. an AI result) is one pick away in the reset list
         _session.CaptureSnapshot($"Before loading {label}", _session.ComputeCurrentMse());
-        row.Layer.Material = material;
-        row.Layer.Name = LayerFactory.FormatName(row.Layer.IsSubstrate, label);
-        ResolvePlaceholder(row.Layer);
+        // Every sample's copy of the layer takes it too (multi-sample: one structure), each keeping its own thickness.
+        _session.SetLayerMaterial(row.Layer, material, LayerFactory.FormatName(row.Layer.IsSubstrate, label));
         // Rebuild the parameter editor from the new material so its rows (and their Fit checkboxes)
         // reflect it - in particular, oscillators that were marked to fit in the Edit-dispersion window
         // stay marked to fit in the analysis screen (the editor's Fit flags live on these parameters).
@@ -798,13 +763,18 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// </summary>
     public void CoupleLayerTo(LayerRowViewModel row, int targetListIndex)
     {
-        if (row?.Layer is not { } layer || _session.Model is not { } model) return;
+        if (row?.Layer is not { } layer || _session.Model is not { } model || RefuseWhileBusy()) return;
         var layers = model.Layers.Concat(model.BacksideLayers).ToList();
         int self = layers.IndexOf(layer);
         if (self < 0 || targetListIndex < 0 || targetListIndex >= layers.Count || targetListIndex == self) return;
 
-        layer.Material = new CoupledModel { TargetLayerIndex = targetListIndex };
-        layer.Name = $"Coupled: {layers[targetListIndex].Name}";
+        // A coupling inside the model is part of the shared structure: every sample's copy couples to its own target.
+        string name = $"Coupled: {layers[targetListIndex].Name}";
+        _session.EditLayerInEverySample(layer, l =>
+        {
+            l.Material = new CoupledModel { TargetLayerIndex = targetListIndex };
+            l.Name = name;
+        });
 
         AfterLayerCouplingChanged(layer);
     }
@@ -817,7 +787,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// </summary>
     public void CoupleLayerToSample(LayerRowViewModel row, int targetSampleIndex, int targetListIndex)
     {
-        if (row?.Layer is not { } layer) return;
+        if (row?.Layer is not { } layer || RefuseWhileBusy()) return;
         var samples = _session.Store.Samples;
         if (targetSampleIndex < 0 || targetSampleIndex >= samples.Count) return;
         var targetModel = samples[targetSampleIndex].Model;
@@ -854,12 +824,30 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// </summary>
     public void DetachCoupledLayer(LayerRowViewModel row)
     {
-        if (row?.Layer is not { } layer || layer.Material is not CoupledModel cm) return;
+        if (row?.Layer is not { } layer || layer.Material is not CoupledModel cm || RefuseWhileBusy()) return;
 
-        var targetLayers = cm.TargetSampleIndex >= 0 && cm.TargetSampleIndex < _session.Store.Samples.Count
-            ? _session.Store.Samples[cm.TargetSampleIndex].Model?.Layers
-            : _session.Model?.Layers.Concat(_session.Model.BacksideLayers).ToList();
-        if (targetLayers == null || cm.TargetLayerIndex < 0 || cm.TargetLayerIndex >= targetLayers.Count) return;
+        if (cm.TargetSampleIndex < 0)
+        {
+            // Coupled inside the model (shared structure): every sample's copy detaches from its own target.
+            _session.EditLayerInEverySample(layer, (m, l) =>
+            {
+                var own = m.Layers.Concat(m.BacksideLayers).ToList();
+                if (l.Material is not CoupledModel { TargetSampleIndex: < 0 } c || c.TargetLayerIndex < 0 || c.TargetLayerIndex >= own.Count) return;
+                l.Material = own[c.TargetLayerIndex].Material.DeepClone();
+                l.Name = own[c.TargetLayerIndex].Name;
+            });
+            AfterLayerCouplingChanged(layer);
+            return;
+        }
+
+        // Coupled to another sample: the copy comes from the model the coupling is bound to (it still holds the target's
+        // material when that sample has gone), never from this sample's own stack.
+        var targetLayers = cm.TargetModel?.Layers;
+        if (targetLayers == null || cm.TargetLayerIndex < 0 || cm.TargetLayerIndex >= targetLayers.Count)
+        {
+            FitStatus = "The coupled sample is no longer loaded: the layer stays as it is.";
+            return;
+        }
 
         var target = targetLayers[cm.TargetLayerIndex];
         layer.Material = target.Material.DeepClone();
@@ -891,20 +879,17 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// </summary>
     public void ToggleAnisotropy(LayerRowViewModel row)
     {
-        if (row?.Layer is not { } layer) return;
+        if (row?.Layer is not { } layer || RefuseWhileBusy()) return;
+        bool remove = layer.Material is UniaxialModel;
+        if (!remove && !row.CanAddAnisotropy) return;
 
-        if (layer.Material is UniaxialModel uni)
+        _session.EditLayerInEverySample(layer, l =>   // every sample's copy (multi-sample: one structure)
         {
-            layer.Material = uni.MaterialXY ?? uni.MaterialZ ?? layer.Material;
-        }
-        else if (row.CanAddAnisotropy)
-        {
-            layer.Material = new UniaxialModel(layer.Material, layer.Material.DeepClone());
-        }
-        else
-        {
-            return;
-        }
+            if (remove && l.Material is UniaxialModel uni)
+                l.Material = uni.MaterialXY ?? uni.MaterialZ ?? l.Material;
+            else if (!remove && l.Material is not UniaxialModel)
+                l.Material = new UniaxialModel(l.Material, l.Material.DeepClone());
+        });
 
         _session.NotifyModelChanged();
         SelectedRow = FindRow(layer) ?? SelectedRow;
@@ -918,23 +903,24 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// </summary>
     public void ToggleGradient(LayerRowViewModel row)
     {
-        if (row?.Layer is not { } layer) return;
+        if (row?.Layer is not { } layer || RefuseWhileBusy()) return;
+        bool remove = layer.Material is GradedModel;
+        if (!remove && !row.CanAddGradient) return;
 
-        if (layer.Material is GradedModel graded)
+        _session.EditLayerInEverySample(layer, l =>   // every sample's copy (multi-sample: one structure)
         {
-            layer.Material = graded.Inner ?? layer.Material;
-        }
-        else if (row.CanAddGradient)
-        {
-            // The gradient exists to be fitted: its amplitude starts fit-enabled.
-            var graded2 = new GradedModel(layer.Material);
-            graded2.Inhomogeneity.Fit = true;
-            layer.Material = graded2;
-        }
-        else
-        {
-            return;
-        }
+            if (remove && l.Material is GradedModel graded)
+            {
+                l.Material = graded.Inner ?? l.Material;
+            }
+            else if (!remove && l.Material is not GradedModel)
+            {
+                // The gradient exists to be fitted: its amplitude starts fit-enabled.
+                var graded2 = new GradedModel(l.Material);
+                graded2.Inhomogeneity.Fit = true;
+                l.Material = graded2;
+            }
+        });
 
         _session.NotifyModelChanged();
         SelectedRow = FindRow(layer) ?? SelectedRow;
@@ -948,40 +934,44 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// </summary>
     public void SetGradientType(LayerRowViewModel row, GradeType type)
     {
-        if (row?.Layer.Material is not GradedModel g || g.Type == type) return;
+        if (row?.Layer.Material is not GradedModel g0 || g0.Type == type || RefuseWhileBusy()) return;
 
-        g.Type = type;
-        if (type == GradeType.Standard)
+        _session.EditLayerInEverySample(row.Layer, l =>   // every sample's copy (multi-sample: one structure)
         {
-            // Seed an equivalent starting point from the linear gradient the first time over
-            // (Linear's +I/2 top / -I/2 bottom IS a Standard grade with a linear shape).
-            if (g.TopPercent.Value == 0 && g.BottomPercent.Value == 0
-                && Math.Abs(g.Inhomogeneity.Value) > 1e-12)
+            if (l.Material is not GradedModel g || g.Type == type) return;
+            g.Type = type;
+            if (type == GradeType.Standard)
             {
-                g.TopPercent.Value = g.Inhomogeneity.Value / 2.0;
-                g.BottomPercent.Value = -g.Inhomogeneity.Value / 2.0;
-            }
+                // Seed an equivalent starting point from the linear gradient the first time over
+                // (Linear's +I/2 top / -I/2 bottom IS a Standard grade with a linear shape).
+                if (g.TopPercent.Value == 0 && g.BottomPercent.Value == 0
+                    && Math.Abs(g.Inhomogeneity.Value) > 1e-12)
+                {
+                    g.TopPercent.Value = g.Inhomogeneity.Value / 2.0;
+                    g.BottomPercent.Value = -g.Inhomogeneity.Value / 2.0;
+                }
 
-            bool wasFit = g.Inhomogeneity.Fit || g.TopPercent.Fit || g.BottomPercent.Fit;
-            g.Inhomogeneity.Fit = false;
-            g.TopPercent.Fit = wasFit;
-            g.BottomPercent.Fit = wasFit;
-        }
-        else
-        {
-            // Preserve the SPAN when going back (Linear re-centers on the host index).
-            if (Math.Abs(g.Inhomogeneity.Value) < 1e-12
-                && Math.Abs(g.TopPercent.Value - g.BottomPercent.Value) > 1e-12)
+                bool wasFit = g.Inhomogeneity.Fit || g.TopPercent.Fit || g.BottomPercent.Fit;
+                g.Inhomogeneity.Fit = false;
+                g.TopPercent.Fit = wasFit;
+                g.BottomPercent.Fit = wasFit;
+            }
+            else
             {
-                g.Inhomogeneity.Value = Math.Clamp(
-                    g.TopPercent.Value - g.BottomPercent.Value, g.Inhomogeneity.Min, g.Inhomogeneity.Max);
-            }
+                // Preserve the SPAN when going back (Linear re-centers on the host index).
+                if (Math.Abs(g.Inhomogeneity.Value) < 1e-12
+                    && Math.Abs(g.TopPercent.Value - g.BottomPercent.Value) > 1e-12)
+                {
+                    g.Inhomogeneity.Value = Math.Clamp(
+                        g.TopPercent.Value - g.BottomPercent.Value, g.Inhomogeneity.Min, g.Inhomogeneity.Max);
+                }
 
-            bool wasFit = g.TopPercent.Fit || g.BottomPercent.Fit || g.Inhomogeneity.Fit;
-            g.TopPercent.Fit = false;
-            g.BottomPercent.Fit = false;
-            g.Inhomogeneity.Fit = wasFit;
-        }
+                bool wasFit = g.TopPercent.Fit || g.BottomPercent.Fit || g.Inhomogeneity.Fit;
+                g.TopPercent.Fit = false;
+                g.BottomPercent.Fit = false;
+                g.Inhomogeneity.Fit = wasFit;
+            }
+        });
 
         row.RebuildParameters();
         _session.NotifyModelChanged();
@@ -991,9 +981,9 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>Sets the Standard gradient's depth profile (how the void % moves from top to bottom).</summary>
     public void SetGradientProfile(LayerRowViewModel row, GradeProfile profile)
     {
-        if (row?.Layer.Material is not GradedModel g || g.Profile == profile) return;
+        if (row?.Layer.Material is not GradedModel g || g.Profile == profile || RefuseWhileBusy()) return;
 
-        g.Profile = profile;
+        _session.EditLayerInEverySample(row.Layer, l => { if (l.Material is GradedModel gl) gl.Profile = profile; });   // every sample's copy
         row.RebuildParameters();   // the section header shows the profile name
         _session.NotifyModelChanged();
         ScheduleGenerate();
@@ -1005,9 +995,14 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// </summary>
     public void SetUniaxialDirectionMaterial(LayerRowViewModel row, IMaterialModel material, bool isZ)
     {
-        if (row?.Layer?.Material is not UniaxialModel uni || material == null) return;
-        if (isZ) uni.MaterialZ = material;
-        else uni.MaterialXY = material;
+        if (row?.Layer?.Material is not UniaxialModel || material == null || RefuseWhileBusy()) return;
+        _session.EditLayerInEverySample(row.Layer, l =>   // every sample's copy gets its own copy of the material
+        {
+            if (l.Material is not UniaxialModel uni) return;
+            var mat = ReferenceEquals(l, row.Layer) ? material : material.DeepClone();
+            if (isZ) uni.MaterialZ = mat;
+            else uni.MaterialXY = mat;
+        });
         _session.NotifyModelChanged();
         ScheduleGenerate();
     }
@@ -1016,13 +1011,19 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// material kind works - the EMA wraps the standard material calculation.</summary>
     public void SetEmaConstituentMaterial(LayerRowViewModel row, IMaterialModel material, int index, string label = null)
     {
-        if (row?.Layer?.Material is not EMAModel ema || material is null or EMAModel) return;
+        if (row?.Layer?.Material is not EMAModel ema || material is null or EMAModel || RefuseWhileBusy()) return;
         if (index < 0 || index >= ema.Params.Constituents.Count) return;
-        ema.Params.Constituents[index].Material = material;
-        ema.Params.Constituents[index].IsVoid = false;
-        ema.Params.Constituents[index].CoupledLayerIndex = -1;   // a real material replaces any coupling
-        ema.Params.Constituents[index].DisplayLabel = string.IsNullOrWhiteSpace(label) ? null : label;
-        DisableConstituentFits(material);
+        _session.EditLayerInEverySample(row.Layer, l =>   // every sample's copy gets its own copy of the material
+        {
+            if (l.Material is not EMAModel e || index >= e.Params.Constituents.Count) return;
+            var mat = ReferenceEquals(l, row.Layer) ? material : material.DeepClone();
+            var c = e.Params.Constituents[index];
+            c.Material = mat;
+            c.IsVoid = false;
+            c.CoupledLayerIndex = -1;   // a real material replaces any coupling
+            c.DisplayLabel = string.IsNullOrWhiteSpace(label) ? null : label;
+            DisableConstituentFits(mat);
+        });
         row.RebuildParameters();
         _session.NotifyModelChanged();
         ScheduleGenerate();
@@ -1031,13 +1032,17 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>Makes an EMA constituent VOID (n = 1) — e.g. a porosity mix.</summary>
     public void SetEmaConstituentVoid(LayerRowViewModel row, int index)
     {
-        if (row?.Layer?.Material is not EMAModel ema) return;
+        if (row?.Layer?.Material is not EMAModel ema || RefuseWhileBusy()) return;
         if (index < 0 || index >= ema.Params.Constituents.Count) return;
-        var c = ema.Params.Constituents[index];
-        c.Material = null;
-        c.IsVoid = true;
-        c.CoupledLayerIndex = -1;
-        c.DisplayLabel = "Void";
+        _session.EditLayerInEverySample(row.Layer, l =>   // every sample's copy
+        {
+            if (l.Material is not EMAModel e || index >= e.Params.Constituents.Count) return;
+            var c = e.Params.Constituents[index];
+            c.Material = null;
+            c.IsVoid = true;
+            c.CoupledLayerIndex = -1;
+            c.DisplayLabel = "Void";
+        });
         _session.NotifyModelChanged();
         ScheduleGenerate();
     }
@@ -1046,16 +1051,21 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// the forward model computes the target first).</summary>
     public void SetEmaConstituentCoupled(LayerRowViewModel row, int index, int targetLayerIndex)
     {
-        if (row?.Layer?.Material is not EMAModel ema) return;
+        if (row?.Layer?.Material is not EMAModel ema || RefuseWhileBusy()) return;
         if (index < 0 || index >= ema.Params.Constituents.Count) return;
         var layers = _session.Model.Layers.Concat(_session.Model.BacksideLayers).ToList();   // combined index
         if (targetLayerIndex < 0 || targetLayerIndex >= layers.Count || targetLayerIndex == layers.IndexOf(row.Layer)) return;
 
-        var c = ema.Params.Constituents[index];
-        c.Material = null;
-        c.IsVoid = false;
-        c.CoupledLayerIndex = targetLayerIndex;
-        c.DisplayLabel = $"= {layers[targetLayerIndex].Name}";
+        string label = $"= {layers[targetLayerIndex].Name}";
+        _session.EditLayerInEverySample(row.Layer, l =>   // every sample's copy couples to its own target
+        {
+            if (l.Material is not EMAModel e || index >= e.Params.Constituents.Count) return;
+            var c = e.Params.Constituents[index];
+            c.Material = null;
+            c.IsVoid = false;
+            c.CoupledLayerIndex = targetLayerIndex;
+            c.DisplayLabel = label;
+        });
         _session.NotifyModelChanged();
         ScheduleGenerate();
     }
@@ -1065,14 +1075,18 @@ public sealed partial class LayerStackViewModel : ObservableObject
     public void WrapLayerInEma(LayerRowViewModel row)
     {
         if (row?.Layer is not { } layer) return;
-        if (layer.Material is EMAModel or VoidModel or UniaxialModel or GradedModel or CoupledModel) return;
+        if (layer.Material is EMAModel or VoidModel or UniaxialModel or GradedModel or CoupledModel || RefuseWhileBusy()) return;
 
-        var ema = LayerFactory.CreateEmaFilm();
-        ema.Params.Constituents[0].Material = layer.Material;
-        ema.Params.Constituents[0].DisplayLabel = MaterialLabelFor(layer);
-        DisableConstituentFits(layer.Material);
-        layer.Material = ema;
-        layer.Name = LayerFactory.FormatName(layer.IsSubstrate, "EMA");
+        _session.EditLayerInEverySample(layer, l =>   // every sample's copy (multi-sample: one structure)
+        {
+            if (l.Material is EMAModel or VoidModel or UniaxialModel or GradedModel or CoupledModel) return;
+            var ema = LayerFactory.CreateEmaFilm();
+            ema.Params.Constituents[0].Material = l.Material;
+            ema.Params.Constituents[0].DisplayLabel = MaterialLabelFor(l);
+            DisableConstituentFits(l.Material);
+            l.Material = ema;
+            l.Name = LayerFactory.FormatName(l.IsSubstrate, "EMA");
+        });
         _session.NotifyModelChanged();
         ScheduleGenerate();
     }
@@ -1080,11 +1094,15 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>"Remove EMA": restores constituent 1 as the layer's material.</summary>
     public void UnwrapEma(LayerRowViewModel row)
     {
-        if (row?.Layer is not { } layer || layer.Material is not EMAModel ema || ema.IsRoughness) return;
-        var first = ema.Params.Constituents.Count > 0 ? ema.Params.Constituents[0] : null;
-        layer.Material = first?.Material ?? new CauchyModel(new CauchyParameters());
-        string label = !string.IsNullOrWhiteSpace(first?.DisplayLabel) ? first.DisplayLabel : layer.Material.DisplayName;
-        layer.Name = LayerFactory.FormatName(layer.IsSubstrate, label);
+        if (row?.Layer is not { } layer || layer.Material is not EMAModel { IsRoughness: false } || RefuseWhileBusy()) return;
+        _session.EditLayerInEverySample(layer, l =>   // every sample's copy (multi-sample: one structure)
+        {
+            if (l.Material is not EMAModel ema || ema.IsRoughness) return;
+            var first = ema.Params.Constituents.Count > 0 ? ema.Params.Constituents[0] : null;
+            l.Material = first?.Material ?? new CauchyModel(new CauchyParameters());
+            string label = !string.IsNullOrWhiteSpace(first?.DisplayLabel) ? first.DisplayLabel : l.Material.DisplayName;
+            l.Name = LayerFactory.FormatName(l.IsSubstrate, label);
+        });
         _session.NotifyModelChanged();
         ScheduleGenerate();
     }
@@ -1111,8 +1129,8 @@ public sealed partial class LayerStackViewModel : ObservableObject
 
     public void SetEmaMethod(LayerRowViewModel row, EMAMethod method)
     {
-        if (row?.Layer?.Material is not EMAModel ema || ema.Method == method) return;
-        ema.Method = method;
+        if (row?.Layer?.Material is not EMAModel ema || ema.Method == method || RefuseWhileBusy()) return;
+        _session.EditLayerInEverySample(row.Layer, l => { if (l.Material is EMAModel e) e.Method = method; });   // every sample's copy
         row.RebuildParameters();
         _session.NotifyModelChanged();
         ScheduleGenerate();
@@ -1121,7 +1139,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     [RelayCommand]
     private void RemoveSelectedLayer()
     {
-        if (SelectedRow == null || SelectedRow.IsSubstrate) return;
+        if (SelectedRow == null || SelectedRow.IsSubstrate || RefuseWhileBusy()) return;
 
         // Deleting the roughness layer by hand is the same intent as switching Roughness off —
         // keep the toggle in sync (Rebuild re-raises RoughnessEnabled for the switch).
@@ -1138,7 +1156,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Applies a drag-and-drop of a layer row after the ListView has already reordered
+    /// Applies a drag-and-drop of a layer row after the Analysis panel has already reordered
     /// <see cref="Rows"/> (top row = topmost film, substrate below the films, backside films last):
     ///  - a film dropped among the films simply reorders the stack;
     ///  - a film dropped BELOW the substrate becomes the NEW substrate — the old substrate turns
@@ -1154,7 +1172,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     {
         var model = _session.Model;
         var layer = dragged?.Layer;
-        if (layer == null || model?.Layers == null) { Rebuild(); return; }
+        if (layer == null || model?.Layers == null || RefuseWhileBusy()) { Rebuild(); return; }   // the rows go back
 
         int subRow = -1;
         for (int i = 0; i < Rows.Count; i++)
@@ -1260,7 +1278,8 @@ public sealed partial class LayerStackViewModel : ObservableObject
     private static StackCouplings.Before CaptureStack(ModelObject m) => StackCouplings.Capture(m);
 
     /// <summary>After a structure change: layer and parameter couplings keep pointing at the same layers, including the
-    /// other beam splitters' (System Model) or samples' (multi-sample) couplings to this model.</summary>
+    /// other beam splitters' (System Model) or samples' (multi-sample) couplings to this model. In multi-sample mode the
+    /// other samples take the same change first, each moving its own layers (so per-sample values stay with them).</summary>
     private void FollowStructureChange(StackCouplings.Before before, ModelObject m)
     {
         if (_session.CurrentSystemModel is { } sys && _session.SystemActiveChip >= 0)
@@ -1268,10 +1287,9 @@ public sealed partial class LayerStackViewModel : ObservableObject
             int chip = _session.SystemActiveChip;
             StackCouplings.Follow(before, m, chip, sys.BeamSplitters.Where((_, i) => i != chip).Select(c => c.Model));
         }
-        else if (_session.IsMultiSample)
+        else if (_session.IsMultiSample && ReferenceEquals(m, _session.Model))
         {
-            int active = _session.Store.ActiveSampleIndex;
-            StackCouplings.Follow(before, m, active, _session.Store.Samples.Where((s, i) => i != active && s.Model != null).Select(s => s.Model));
+            _session.FollowStructureInEverySample(before);
         }
         else
         {
@@ -1285,7 +1303,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     {
         var model = _session.Model;
         if (row?.Layer is not { IsSubstrate: false } layer || layer.Material is EMAModel { IsRoughness: true }
-            || !model.Layers.Contains(layer)) return;
+            || !model.Layers.Contains(layer) || RefuseWhileBusy()) return;
         var before = CaptureStack(model);
         model.Layers.Remove(layer);
         model.BacksideLayers.Add(layer);
@@ -1297,7 +1315,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     public void MoveLayerToFront(LayerRowViewModel row)
     {
         var model = _session.Model;
-        if (row?.Layer is not { } layer || !model.BacksideLayers.Contains(layer)) return;
+        if (row?.Layer is not { } layer || !model.BacksideLayers.Contains(layer) || RefuseWhileBusy()) return;
         var before = CaptureStack(model);
         model.BacksideLayers.Remove(layer);
         int sub = model.Layers.FindIndex(l => l.IsSubstrate);
@@ -1315,11 +1333,12 @@ public sealed partial class LayerStackViewModel : ObservableObject
     }
 
     /// <summary>True when the model currently has no layers (nothing to clear).</summary>
-    public bool IsModelEmpty => _session.Model == null || _session.Model.Layers.Count == 0;
+    public bool IsModelEmpty => _session.Model == null || (_session.Model.Layers.Count == 0 && _session.Model.Element == null);
 
-    /// <summary>Removes every layer from the model (keeps loaded data). Bound to right-click on the remove button.</summary>
+    /// <summary>Removes every layer from the model (keeps loaded data). Clear model, in the Model button's right-click menu.</summary>
     public void ClearModel()
     {
+        if (RefuseWhileBusy()) return;
         _session.ClearModel();          // clears layers + n/k comparisons, raises ModelChanged (rebuilds rows)
         SelectedRow = null;
         _lastSelectedLayerIndex = -1;
@@ -1357,7 +1376,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// Oscillator, possibly graded and/or under a roughness layer.</summary>
     public async Task RunBSplineExtractionAsync(LayerRowViewModel row, double spacingEv)
     {
-        if (IsBusy || row?.Layer == null) return;
+        if (row?.Layer == null || RefuseWhileBusy()) return;
         int idx = _session.Model.Layers.IndexOf(row.Layer);
         if (idx < 0) return;
 
@@ -1390,7 +1409,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// -> auto-oscillator -> fit. Ends as a fitted Oscillator.</summary>
     public async Task RunMultiStepExtractionAsync(LayerRowViewModel row, double spacingEv, bool smoothNk)
     {
-        if (IsBusy || row?.Layer == null) return;
+        if (row?.Layer == null || RefuseWhileBusy()) return;
         int idx = _session.Model.Layers.IndexOf(row.Layer);
         if (idx < 0) return;
 
@@ -1422,7 +1441,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>Misfit-guided oscillator refinement: add Gaussians where the model misses the data, refit.</summary>
     public async Task RefineByMisfitAsync(LayerRowViewModel row, double spacingEv)
     {
-        if (IsBusy || row?.Layer == null) return;
+        if (row?.Layer == null || RefuseWhileBusy()) return;
         int idx = _session.Model.Layers.IndexOf(row.Layer);
         if (idx < 0) return;
 
@@ -1452,7 +1471,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>Converts the layer's material to a KK B-spline seeded from its current dispersion (e.g. a Cauchy fit).</summary>
     public async Task ConvertToBSplineAsync(LayerRowViewModel row, double nodeSpacingEv)
     {
-        if (IsBusy || row?.Layer == null) return;
+        if (row?.Layer == null || RefuseWhileBusy()) return;
         int idx = _session.Model.Layers.IndexOf(row.Layer);
         if (idx < 0) return;
 
@@ -1480,7 +1499,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
 
     private async Task RunExtractionAsync(LayerRowViewModel row, AnalysisSession.ExtractMethod method, double spacingEv)
     {
-        if (IsBusy || row?.Layer == null) return;
+        if (row?.Layer == null || RefuseWhileBusy()) return;
         int idx = _session.Model.Layers.IndexOf(row.Layer);
         if (idx < 0) return;
 
@@ -1517,15 +1536,45 @@ public sealed partial class LayerStackViewModel : ObservableObject
     private async Task FitAsync()
     {
         IsBusy = true;
-        FitStatus = "Fitting...";
+        FitStatus = FittingText;
+        IsElementFitting = _session.IsElementMode;
         try
         {
-            await _session.FitAsync(_session.VisibleRangeMin, _session.VisibleRangeMax);
+            var outcome = await _session.FitAsync(_session.VisibleRangeMin, _session.VisibleRangeMax);
+            // A retarder or polarizer model says how its fit went (or why it couldn't run: no Mueller measurement).
+            if (_session.IsElementMode && _session.ElementFitMessage is { Length: > 0 } message) FitStatus = message;
+            else if (outcome is { Succeeded: false, Message: { Length: > 0 } why }) FitStatus = why;   // why nothing was fitted
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Fit failed", ex);
+            FitStatus = $"Fit failed: {ex.Message}";
         }
         finally
         {
+            IsElementFitting = false;
             IsBusy = false;
         }
+    }
+
+    /// <summary>Replaces the model with a new Mueller element model (a retarder or a polarizer) for the current Mueller matrix
+    /// measurement, in one undo step: the Analysis panel then shows its editor in place of the layer stack.</summary>
+    public void LoadElementModel(FilmSenseStudio.Model.Elements.ElementKind kind)
+    {
+        // A beam splitter's plate is a layer model: a retarder or polarizer there breaks the System fit and the Matrix tab.
+        if (_session.IsSystemMode)
+        {
+            FitStatus = "Mueller element models are not available in System Model mode.";
+            return;
+        }
+        if (RefuseWhileBusy()) return;
+
+        _session.NewElementModel(kind);
+        _lastSelectedLayerIndex = -1;
+        FitStatus = _session.CurrentMueller is null
+            ? "Open or measure a Mueller matrix measurement to fit the model to."
+            : "Set what to fit (right-click a value), then Fit.";
+        ScheduleGenerate();
     }
 
     private System.Threading.CancellationTokenSource? _mapFitCts;
@@ -1540,7 +1589,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// </summary>
     public async Task FitMapDataAsync()
     {
-        if (IsBusy) return;
+        if (RefuseWhileBusy()) return;
         if (_session.CurrentMap == null)
         {
             FitStatus = "No mapping data loaded.";
@@ -1589,7 +1638,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// </summary>
     public async Task FitDynamicDataAsync(bool backwards)
     {
-        if (IsBusy) return;
+        if (RefuseWhileBusy()) return;
         if (!_session.HasDynamicData)
         {
             FitStatus = "No dynamic time series loaded.";
@@ -1622,7 +1671,13 @@ public sealed partial class LayerStackViewModel : ObservableObject
     }
 
     /// <summary>True while a cancellable long operation (map/dynamic fit or extraction) is running.</summary>
-    public bool IsCancellable => IsMapFitting || IsExtracting || IsDynamicFitting;
+    public bool IsCancellable => IsMapFitting || IsExtracting || IsDynamicFitting || IsElementFitting;
+
+    /// <summary>A retarder or polarizer fit is running (its Peaks search can take seconds): Cancel stops it.</summary>
+    [ObservableProperty]
+    private bool _isElementFitting;
+
+    partial void OnIsElementFittingChanged(bool value) => OnPropertyChanged(nameof(IsCancellable));
 
     partial void OnIsMapFittingChanged(bool value) => OnPropertyChanged(nameof(IsCancellable));
 
@@ -1634,17 +1689,29 @@ public sealed partial class LayerStackViewModel : ObservableObject
     {
         _mapFitCts?.Cancel();
         _extractCts?.Cancel();
+        _session.CancelElementFit();
     }
 
-    private bool CanFit() => !IsBusy;
+    private bool CanFit() => !IsBusy && !_session.IsBusy;
 
     partial void OnIsBusyChanged(bool value) => FitCommand.NotifyCanExecuteChanged();
+
+    private const string FittingText = "Fitting...";
+    private string? _statusBeforeBusy;
+
+    /// <summary>True, with a note in the status line, while a fit or another long operation is changing the model:
+    /// the structure stays as it is until it ends (the operation would go on fitting the old one).</summary>
+    private bool RefuseWhileBusy()
+    {
+        if (!IsBusy && !_session.IsBusy) return false;
+        FitStatus = AnalysisSession.BusyMessage;
+        return true;
+    }
 
     // Selecting a layer points the optical-properties (n/k) plot at that layer.
     partial void OnSelectedRowChanged(LayerRowViewModel? value)
     {
         foreach (var r in AllRows) r.IsSelected = ReferenceEquals(r, value);   // its parameters open under it
-        OnPropertyChanged(nameof(ListSelectedRow));
         OnPropertyChanged(nameof(IsRoughnessSelected));
         if (value?.Layer == null || _session.Model == null) return;
         int idx = _session.Model.Layers.IndexOf(value.Layer);
@@ -1714,7 +1781,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>The eye on an oscillator group: switches that oscillator off or back on.</summary>
     public void ToggleOscillator(ParamGroupViewModel group)
     {
-        if (group?.Oscillator is not { } osc || group.Owner is not { } row) return;
+        if (group?.Oscillator is not { } osc || group.Owner is not { } row || RefuseWhileBusy()) return;
         bool enabled = !osc.Enabled;
         int layer = _session.Model.Layers.IndexOf(row.Layer);
         if (layer >= 0)
@@ -1734,7 +1801,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>The trash can on an oscillator group: deletes that oscillator.</summary>
     public void DeleteOscillator(ParamGroupViewModel group)
     {
-        if (group?.Oscillator is null || group.Owner is not { } row) return;
+        if (group?.Oscillator is null || group.Owner is not { } row || RefuseWhileBusy()) return;
         int layer = _session.Model.Layers.IndexOf(row.Layer);
         if (layer >= 0)
         {
@@ -1753,7 +1820,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>The ε₂ header's Add: a new oscillator of <paramref name="kind"/> at the end of the layer's list.</summary>
     public void AddOscillator(LayerRowViewModel row, Model.Oscillators.OscillatorType kind)
     {
-        if (row?.Layer.Material is not OscillatorModel g) return;
+        if (row?.Layer.Material is not OscillatorModel g || RefuseWhileBusy()) return;
         int layer = _session.Model.Layers.IndexOf(row.Layer);
         if (layer >= 0)
         {
@@ -1838,7 +1905,6 @@ public sealed partial class LayerStackViewModel : ObservableObject
         OnPropertyChanged(nameof(IncludeDepolarization));
         OnPropertyChanged(nameof(RoughnessEnabled));
         OnPropertyChanged(nameof(HasSubstrate));
-        OnPropertyChanged(nameof(NominalAngle));
         OnPropertyChanged(nameof(AngleOffset));
         OnPropertyChanged(nameof(FitAngleOffset));
         // Delta offsets: a fit writes their values straight into the model (and raises ModelChanged), so the

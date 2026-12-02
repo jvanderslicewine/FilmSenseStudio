@@ -6,7 +6,7 @@ namespace FilmSenseStudio.Services;
 /// <summary>
 /// Display-only conversion + formatting layer. The app stores thickness/wavelength in nm,
 /// length in mm, time in ms, and optical constants as n/k; this converts those canonical values
-/// to the user's chosen display units and formats them with the configured significant digits.
+/// to the user's chosen display units and formats them with the configured number of decimal places.
 /// </summary>
 public static class UnitConverter
 {

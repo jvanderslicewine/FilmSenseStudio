@@ -64,7 +64,6 @@ public partial class Optimize
     private const int WAVELENGTH_PARALLEL_THRESHOLD = 256;
 
     public static bool EnableDebugOutput { get; set; } = true;
-    public static bool IsFitting { get; set; } = false;
 
     /// <summary>Iterations of the most recent <see cref="RunFit"/> (diagnostics).</summary>
     public int LastIterations { get; private set; }
@@ -608,13 +607,6 @@ public partial class Optimize
         m.LedCorrectionEnabled && ledLineshapes != null && ledLineshapes.Count == wavelengths.Length && quadWls != null;
 
     /// <summary>
-    /// Computes every layer's complex optical constants on the measurement grid (and, when LED correction
-    /// is active, the LED-quadrature grid), reusing the cached arrays for layers below
-    /// <paramref name="recomputeFrom"/>. Each layer's dispersion may read any other layer's constants through the
-    /// shared <see cref="LayerChain"/> (which computes them first). Reusing the cache below the perturbed layer is
-    /// exact only when no layer reads a later one: callers pass 0 otherwise (<see cref="HasForwardLayerReferences"/>).
-    /// </summary>
-    /// <summary>
     /// Backside films are computed AFTER the front stack in every optical-constant array, so front
     /// indices (couplings, EMA constituents, the Jacobian layer cache) are unaffected: combined
     /// index i maps to Layers[i] for i &lt; Layers.Count, else BacksideLayers[i - Layers.Count].
@@ -624,6 +616,13 @@ public partial class Optimize
     internal static LayerModel LayerAt(ModelObject m, int i)
         => i < m.Layers.Count ? m.Layers[i] : m.BacksideLayers[i - m.Layers.Count];
 
+    /// <summary>
+    /// Computes every layer's complex optical constants on the measurement grid (and, when LED correction
+    /// is active, the LED-quadrature grid), reusing the cached arrays for layers below
+    /// <paramref name="recomputeFrom"/>. Each layer's dispersion may read any other layer's constants through the
+    /// shared <see cref="LayerChain"/> (which computes them first). Reusing the cache below the perturbed layer is
+    /// exact only when no layer reads a later one: callers pass 0 otherwise (<see cref="HasForwardLayerReferences"/>).
+    /// </summary>
     internal (Complex[][] n, Complex[][] ne, Complex[][] nQuad, Complex[][] neQuad) ComputeLayerConstants(
         ModelObject m, bool doLedCorrection,
         Complex[][] cachedN, Complex[][] cachedNe, Complex[][] cachedNQuad, Complex[][] cachedNeQuad, int recomputeFrom)

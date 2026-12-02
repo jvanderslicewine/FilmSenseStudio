@@ -568,12 +568,15 @@ class Instrument(_Handle):
     def calibrate(self, confirm: Optional[Callable[[str, str], bool]] = None,
                   verbose: Optional[Callable[[str], None]] = None) -> dict:
         """System Calibration: confirm(title, message) asks the user to load the calibration wafer (None: go on),
-        then alignment and calibration (about a minute). Returns {succeeded, cancelled, message, rmse, ...}."""
+        then alignment and calibration (about a minute). Returns its outcome, {succeeded, cancelled, message, rmse, ...},
+        also when it failed or was cancelled (confirm returned False, or cancel()). Raises FilmSenseError when the call
+        fails without an outcome: no license, not connected, the instrument busy at the alignment, the connection lost."""
         cc = _CONFIRM() if confirm is None else _CONFIRM(lambda t, m: int(bool(confirm(t.decode("utf-8"), m.decode("utf-8")))))
         cb = _verbose(verbose)
         buf = C.create_string_buffer(1 << 16)
         ok = _lib.fs_instrument_calibrate(self._h, cc, cb, buf, len(buf))
         result = json.loads(buf.value.decode("utf-8")) if buf.value else {}
-        if not ok and not result:
+        # the call failed without an outcome: "error" in the JSON, or no JSON (a library older than that field)
+        if not ok and (not result or result.get("error")):
             raise _error()
         return result

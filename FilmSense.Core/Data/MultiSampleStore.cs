@@ -154,6 +154,10 @@ public class SampleEntry : INotifyPropertyChanged
     /// <summary>This sample's own model. Non-MSA params stay in sync with siblings; MSA params are independent.</summary>
     public ModelObject? Model { get; set; }
 
+    /// <summary>The map point or dynamic time point this sample was made from (its index), or -1 for a dataset of its
+    /// own. Deleting a point removes its sample and moves the later points' indices down.</summary>
+    public int PointIndex { get; set; } = -1;
+
     /// <summary>True for reflectance/transmittance samples.</summary>
     public bool IsIntensity => DataType is SampleDataType.Reflection or SampleDataType.Transmission;
 
@@ -206,7 +210,11 @@ public class SampleEntry : INotifyPropertyChanged
     public double FitWeightPercent
     {
         get => _fitWeightPercent;
-        set { _fitWeightPercent = value < 0 ? 0 : value; OnPropertyChanged(); }
+        set
+        {
+            if (double.IsFinite(value)) _fitWeightPercent = value < 0 ? 0 : value;   // a cleared box (NaN) keeps the weight
+            OnPropertyChanged();
+        }
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

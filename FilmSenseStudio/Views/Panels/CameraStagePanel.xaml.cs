@@ -72,7 +72,7 @@ public sealed partial class CameraStagePanel : UserControl
         StatusLine.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
             _vm?.Status is { Length: > 0 } ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush"];
         NoCameraText.Visibility = _vm?.HasCameraPreview == true || _vm?.ShowingPointImage == true ? Visibility.Collapsed : Visibility.Visible;
-        View.Visibility = _vm?.HasCameraPreview == true ? Visibility.Visible : Visibility.Collapsed;
+        View.Visibility = _vm?.HasCameraPreview == true || _vm?.ShowingPointImage == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void Live_Click(object sender, RoutedEventArgs e) => _vm?.ShowLiveCameraCommand.Execute(null);

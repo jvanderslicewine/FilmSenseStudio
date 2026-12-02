@@ -14,6 +14,8 @@ public sealed partial class ShellPage : Page
     private readonly NavigationService _navigation;
     private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherTimer _clockTimer;
+    private object? _simHeader;     // the flyout's Simulation header (from the XAML), shown while it can switch
+    private bool _fillingFlyout;    // ConnFlyout_Opening sets the toggles: their Toggled isn't the user's
 
     public ShellPage()
     {
@@ -25,6 +27,13 @@ public sealed partial class ShellPage : Page
 
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         _navigation = new NavigationService(ContentFrame);
+        // A page that fails to open: the log gets the cause, not an opaque COMException out of Navigate (which then
+        // returns false, and NavView_SelectionChanged puts the rail back on the page still showing).
+        ContentFrame.NavigationFailed += (_, e) =>
+        {
+            AppLog.Error($"Navigation to {e.SourcePageType?.FullName} failed", e.Exception);
+            e.Handled = true;
+        };
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _clockTimer.Tick += (_, _) => ClockText.Text = DateTime.Now.ToString("HH:mm:ss");
@@ -91,19 +100,12 @@ public sealed partial class ShellPage : Page
     {
         address = (address ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(address)) return;
-        // The address is the one the app shows and reconnects to while connecting; if it doesn't connect, the previous
-        // one comes back, so the remembered (persisted) address is the last instrument that connected. Not when another
-        // program's claim refused it: the app tries that instrument again once the claim expires. Nor when a newer connect
-        // replaced this one (still connecting or connected): the address is that one's.
-        string previous = InstrumentSettings.Current.Address;
+        // The typed address is kept, whether it connects or not: the next Connect, here or on the Measure panel, and
+        // the next start dial it again (the status line names the instrument dialed).
         InstrumentSettings.Current.Address = address;
-        UpdateConnectionStatus(FsConnectionState.Connecting);
-        bool connected = false;
-        try { connected = await AppServices.FsApi.ConnectAsync(address); }
+        UpdateConnectionStatus(FsConnectionState.Connecting, host: address);
+        try { await AppServices.FsApi.ConnectAsync(address); }
         catch { /* state-change event drives the UI; ConnectAsync logs the detail */ }
-        if (!connected && AppServices.FsApi.ClaimRefusedUntil is null && !string.IsNullOrWhiteSpace(previous)
-            && AppServices.FsApi.ConnectionState is FsConnectionState.Error or FsConnectionState.Disconnected)
-            InstrumentSettings.Current.Address = previous;
     }
 
     private void ConnectButton_Click(object sender, RoutedEventArgs e)
@@ -118,24 +120,54 @@ public sealed partial class ShellPage : Page
     private async void GearDisconnect_Click(object sender, RoutedEventArgs e)
     {
         ConnFlyout?.Hide();
-        try { await AppServices.FsApi.DisconnectAsync(); } catch { }
+        // A Real Time run stops through its own Stop (its points are fetched and logged), live alignment stops, then
+        // the connection closes: the instrument isn't left acquiring with no client.
+        try { await App.DisconnectInstrumentAsync(); }
+        catch (Exception ex) { AppLog.Error("Disconnect failed", ex); }
     }
 
     private void AutoConnectToggle_Toggled(object sender, RoutedEventArgs e)
-        => InstrumentSettings.Current.AutoConnect = AutoConnectToggle.IsOn;
+    {
+        if (_fillingFlyout) return;
+        InstrumentSettings.Current.AutoConnect = AutoConnectToggle.IsOn;
+    }
 
     private async void SimToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        try { await AppServices.Instrument.SetUseSimulationAsync(SimToggle.IsOn); } catch { }
+        if (_fillingFlyout) return;
+        try
+        {
+            // Saved, then switched (it disconnects the instrument); refused if a run started since the flyout opened.
+            if (!await App.SwitchSimulationAsync(SimToggle.IsOn))
+            {
+                _fillingFlyout = true;
+                try { SimToggle.IsOn = AppServices.Instrument.UseSimulation; }
+                finally { _fillingFlyout = false; }
+            }
+        }
+        catch (Exception ex) { AppLog.Error("Switching the simulation failed", ex); }
         UpdateConnectionStatus(AppServices.FsApi.ConnectionState);
     }
 
-    // Populate the flyout from current settings each time it opens (the address: the last instrument that connected).
+    // Filled each time the flyout opens: the address (the last one typed), and the backend that is live, not the saved
+    // choice. The fill isn't a user's flip: a saved choice that differed used to switch the backend here, disconnecting
+    // the instrument in the middle of a run.
     private void ConnFlyout_Opening(object? sender, object e)
     {
-        AddressBox.Text = InstrumentSettings.Current.Address;
-        AutoConnectToggle.IsOn = InstrumentSettings.Current.AutoConnect;
-        SimToggle.IsOn = InstrumentSettings.Current.UseSimulation;
+        _fillingFlyout = true;
+        try
+        {
+            AddressBox.Text = InstrumentSettings.Current.Address;
+            AutoConnectToggle.IsOn = InstrumentSettings.Current.AutoConnect;
+            SimToggle.IsOn = AppServices.Instrument.UseSimulation;
+        }
+        finally { _fillingFlyout = false; }
+        // Switching disconnects the instrument: not while it connects, nor while a measurement, map, Mueller run or calibration
+        // runs on it.
+        bool canSwitch = App.CanSwitchSimulation;
+        _simHeader ??= SimToggle.Header;
+        SimToggle.IsEnabled = canSwitch;
+        SimToggle.Header = canSwitch ? _simHeader : "Simulation mode: wait for the connection or stop the run to switch";
     }
 
     /// <summary>The address box has the keyboard, its text selected: type the IP, then Enter connects.</summary>
@@ -312,27 +344,28 @@ public sealed partial class ShellPage : Page
         QueueCompactItemFix();
 #endif
         // Settings merged into Options (the nav settings gear is hidden).
-        if (args.SelectedItem is NavigationViewItem item)
-        {
-            switch (item.Tag)
-            {
-                case "options":
-                    _navigation.Navigate(typeof(OptionsPage));
-                    break;
-                case "plotstudio":
-                    _navigation.Navigate(typeof(PlotStudioPage));
-                    break;
-                case "factorysetup":
-                    _navigation.Navigate(typeof(FactorySetupPage));
-                    break;
-                case "license":
-                    _navigation.Navigate(typeof(LicensePage));
-                    break;
-                default:
-                    _navigation.Navigate(typeof(DashboardPage));
-                    break;
-            }
-        }
+        if (args.SelectedItem is not NavigationViewItem item) return;
+        var page = PageFor(item.Tag);
+        // A page that failed to open (logged) leaves the rail on the page still showing, not on the item clicked.
+        if (!_navigation.Navigate(page) && ContentFrame.Content is { } shown && shown.GetType() != page)
+            _dispatcher.TryEnqueue(() => SelectNavItemFor(shown.GetType()));
+    }
+
+    private static Type PageFor(object? tag) => tag switch
+    {
+        "options" => typeof(OptionsPage),
+        "plotstudio" => typeof(PlotStudioPage),
+        "factorysetup" => typeof(FactorySetupPage),
+        "license" => typeof(LicensePage),
+        _ => typeof(DashboardPage),
+    };
+
+    /// <summary>Selects the rail item of <paramref name="page"/> (a page without one, such as the setup wizard, selects none).</summary>
+    private void SelectNavItemFor(Type page)
+    {
+        var item = NavView.MenuItems.Concat(NavView.FooterMenuItems).OfType<NavigationViewItem>()
+            .FirstOrDefault(i => PageFor(i.Tag) == page);
+        if (item != null && !ReferenceEquals(NavView.SelectedItem, item)) NavView.SelectedItem = item;
     }
 
     // A new state comes before the connect handshake has settled control: control shows once it has (ControlStateChanged).
@@ -351,19 +384,23 @@ public sealed partial class ShellPage : Page
     private void OnControlStateChanged(object? sender, EventArgs e)
         => _dispatcher.TryEnqueue(() => UpdateConnectionStatus(AppServices.FsApi.ConnectionState));
 
-    private void UpdateConnectionStatus(FsConnectionState state, bool showControl = true)
+    /// <param name="host">The instrument being dialed, before the client has taken it on; else the client's own (a
+    /// reconnect dials the one that dropped, which the saved address may not name).</param>
+    private void UpdateConnectionStatus(FsConnectionState state, bool showControl = true, string? host = null)
     {
         var api = AppServices.FsApi;
         bool simulation = AppServices.Instrument.UseSimulation;
         var orange = Color.FromArgb(255, 230, 145, 56);
 
-        string addr = InstrumentSettings.Current.Address;
+        string addr = host ?? api.Host;
         (string text, Color color) = state switch
         {
             FsConnectionState.Connected when simulation => ("Simulation", orange),
             FsConnectionState.Connected => (string.IsNullOrWhiteSpace(addr) ? "Connected" : $"Connected · {addr}", Color.FromArgb(255, 63, 185, 80)),
-            FsConnectionState.Connecting => ("Connecting…", Color.FromArgb(255, 227, 179, 65)),
-            FsConnectionState.Error => (string.IsNullOrEmpty(api.LastConnectError) ? "Connection error" : api.LastConnectError!, Color.FromArgb(255, 248, 81, 73)),
+            FsConnectionState.Connecting when simulation || string.IsNullOrWhiteSpace(addr) => ("Connecting…", Color.FromArgb(255, 227, 179, 65)),
+            FsConnectionState.Connecting => ($"Connecting to {addr}…", Color.FromArgb(255, 227, 179, 65)),
+            FsConnectionState.Error => (string.IsNullOrEmpty(api.LastConnectError) ? $"Connection error · {addr}" : $"{addr}: {api.LastConnectError}",
+                Color.FromArgb(255, 248, 81, 73)),
             _ => ("Disconnected", Color.FromArgb(255, 139, 148, 158)),
         };
 

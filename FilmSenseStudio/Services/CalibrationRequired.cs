@@ -3,10 +3,11 @@ using System;
 namespace FilmSenseStudio.Services;
 
 /// <summary>
-/// "Calibration Required": set for a unit when its factory Wavelength Calibration procedure is cancelled
-/// (the instrument may be left part-calibrated — e.g. after a straight-through calibration its reflection
-/// calibration is zeroed). While set, measuring is disabled and the status line above Measure says
-/// "Calibration Required". Cleared when the procedure completes or a System Calibration succeeds.
+/// "Calibration Required": set for a unit when a real run of its factory Wavelength Calibration procedure starts, and
+/// kept when it is cancelled or fails (the instrument may be left part-calibrated — e.g. after a straight-through
+/// calibration its reflection calibration is zeroed; a crash or a closed app leaves it set too). While set, measuring is
+/// disabled and the status line above Measure says "Calibration Required". Cleared when the procedure completes or a
+/// System Calibration (not one with the source waveplate) succeeds.
 /// Kept in the app settings per unit name, so restarting the software does not bypass it.
 /// </summary>
 public static class CalibrationRequired

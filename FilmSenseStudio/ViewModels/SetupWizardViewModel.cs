@@ -107,6 +107,12 @@ public sealed partial class SetupWizardViewModel : ObservableObject
     [ObservableProperty]
     private bool _isBusy;
 
+    // Steps under way in any wizard (the page builds a new view model per visit, and a step goes on after leaving it): the
+    // Simulation switch waits for them, as it disconnects the instrument (App.CanSwitchSimulation). Counted per step rather
+    // than from IsBusy, which the first of two overlapping steps clears (Connect pressed during the step-entry check).
+    private static int _stepsUnderWay;
+    internal static bool AnyStepRunning => _stepsUnderWay > 0;
+
     [ObservableProperty]
     private string _statusMessage = string.Empty;
 
@@ -431,6 +437,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
     {
         IsBusy = true;
         StatusMessage = allowDial ? "Connecting…" : "Checking connection…";
+        _stepsUnderWay++;
         try
         {
             bool ok = await _coordinator.VerifyConnectionAsync(allowDial);
@@ -462,6 +469,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
         }
         finally
         {
+            _stepsUnderWay--;
             IsBusy = false;
             NotifyNavigationChanged();
         }
@@ -475,6 +483,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
         StatusMessage = "Running auto calibration…";
         _stepCts?.Cancel();
         _stepCts = new CancellationTokenSource();
+        _stepsUnderWay++;
         try
         {
             bool ok = await _coordinator.RunAutoCalibrationAsync(_stepCts.Token);
@@ -498,6 +507,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
         }
         finally
         {
+            _stepsUnderWay--;
             IsBusy = false;
             NotifyNavigationChanged();
         }
@@ -507,6 +517,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
     private async Task RunVerificationMeasureAsync()
     {
         IsBusy = true;
+        _stepsUnderWay++;
         try
         {
             var parms = await _coordinator.MeasureWithModelAsync("SiO2 on Si");
@@ -523,6 +534,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
         }
         finally
         {
+            _stepsUnderWay--;
             IsBusy = false;
             NotifyNavigationChanged();
         }
@@ -537,6 +549,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
 
         var pad = pads[_currentPadIndex];
         IsBusy = true;
+        _stepsUnderWay++;
         try
         {
             if (!Measurement.IsAligning)
@@ -574,6 +587,7 @@ public sealed partial class SetupWizardViewModel : ObservableObject
         }
         finally
         {
+            _stepsUnderWay--;
             IsBusy = false;
             NotifyNavigationChanged();
         }

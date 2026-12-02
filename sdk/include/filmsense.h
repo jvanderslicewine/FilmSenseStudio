@@ -18,7 +18,8 @@
  *     full count.
  *   - Verbose: functions that take time accept a callback receiving one line of progress at a time (NULL for none).
  *     The latest line is also kept for fs_last_message(), for callers that poll from another thread (LabVIEW).
- *   - fs_cancel() stops whatever is running (AI fit, measurement, alignment, calibration).
+ *   - fs_cancel() stops whatever is running (AI fit, measurement, alignment, calibration): that call fails, an instrument
+ *     call once the instrument has stopped (firmware before 9.x can't stop a measurement: it finishes first, then fails).
  *   - RMSE is Film Sense's goodness-of-fit number: the root-mean-square difference between measured and modelled N, C
  *     and S, scaled x1000 (0.222 = an RMS difference of 0.000222). Lower is better.
  *   - Layer numbers: 0 the substrate, 1, 2, ... the films upward (the roughness layer last), -1, -2, ... the backside
@@ -67,10 +68,13 @@ FS_API int FS_CALL fs_last_error(char* buf, int len);
 FS_API int FS_CALL fs_last_failure(char* buf, int len);
 /* The latest progress line of any running operation (fit, AI fit, alignment, calibration). Returns the length. */
 FS_API int FS_CALL fs_last_message(char* buf, int len);
-/* Stops the running AI fit, measurement, alignment or calibration; that call fails with "Cancelled." (A fit, fs_fit,
-   and a connection attempt run to the end.) */
+/* Stops the running AI fit, measurement, alignment or calibration, and returns at once. The stopped call fails with
+   "Cancelled." (a calibration: "cancelled" in its result); an instrument call returns once the instrument has stopped.
+   Firmware before 9.x can't stop a measurement: it finishes first, and its data is discarded. (A fit, fs_fit, and a
+   connection attempt run to the end.) */
 FS_API void FS_CALL fs_cancel(void);
-/* Frees a handle (measurement, model, fit result, AI result, instrument: an instrument is disconnected). */
+/* Frees a handle (measurement, model, fit result, AI result, instrument: an instrument is disconnected, and a call still
+   running on it fails). */
 FS_API void FS_CALL fs_release(fs_handle handle);
 
 /* This computer's license. The SDK needs a license on the computer: activate it once with the license key (that needs the
@@ -236,12 +240,16 @@ FS_API fs_handle FS_CALL fs_instrument_measure(fs_handle instrument, double acqu
 /* Live alignment until the sample is aligned and steady (X and Y within +-0.02 with signal) or timeout_seconds
    (0 = 120) pass. on_reading receives each reading, or NULL (poll fs_instrument_alignment instead). */
 FS_API int FS_CALL fs_instrument_align(fs_handle instrument, double timeout_seconds, fs_alignment_fn on_reading);
-/* The latest alignment reading (during fs_instrument_align or fs_instrument_calibrate, from another thread).
-   Returns 1 aligned, 0 not aligned, -1 no reading yet. */
+/* The latest alignment reading of the running (or last) fs_instrument_align or fs_instrument_calibrate, for polling from
+   another thread; each of those calls starts with none. Returns 1 aligned, 0 not aligned, -1 no reading yet (not a
+   failure: fs_last_failure keeps its text). */
 FS_API int FS_CALL fs_instrument_alignment(fs_handle instrument, double* x, double* y, double* signal);
 /* System Calibration, as FS Studio runs it: confirm("Load the calibration wafer", ...) (NULL = go on: you have asked
    already), the alignment, then the calibration (about a minute). verbose receives alignment and progress lines.
-   result_json receives {succeeded, cancelled, message, rmse, offSampleRmse, report}. Returns 1 when it succeeded. */
+   result_json receives {succeeded, cancelled, message, rmse, offSampleRmse, report, error}, also when the call fails:
+   error is true when it failed without the calibration's outcome (no license, not connected, busy, connection lost), with
+   its error as the message; a cancel is an outcome (cancelled true, error false). Pass a buffer of 65536 bytes: a smaller
+   one cuts the JSON (the return value isn't its length). Returns 1 when it succeeded. */
 FS_API int FS_CALL fs_instrument_calibrate(fs_handle instrument, fs_confirm_fn confirm, fs_verbose_fn verbose,
                                            char* result_json, int len);
 

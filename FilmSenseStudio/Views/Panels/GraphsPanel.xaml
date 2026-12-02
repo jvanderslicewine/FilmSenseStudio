@@ -50,11 +50,35 @@
                         </MenuFlyout>
                     </Button.Flyout>
                 </Button>
+                <!-- A Mueller matrix measurement (reflection): its N, C, S (what the fit uses) or its matrix elements -->
+                <ComboBox
+                    x:Name="DataTypeCombo"
+                    MinWidth="120"
+                    SelectedIndex="0"
+                    SelectionChanged="DataTypeCombo_SelectionChanged"
+                    ToolTipService.ToolTip="Data Type: NCS, the measurement's N, C, S as High accuracy measures them (what the fit uses), or the Mueller matrix elements, with the model's (the one chosen on the Mueller Matrix tab: by default from the layer model's N, C, S)"
+                    Visibility="Collapsed">
+                    <ComboBoxItem Content="NCS" />
+                    <ComboBoxItem Content="Mueller Matrix" />
+                </ComboBox>
                 <ComboBox
                     x:Name="DataParamCombo"
                     MinWidth="130"
                     ItemsSource="{Binding DataParameters}"
                     SelectedItem="{Binding SelectedDataParameter, Mode=TwoWay}" />
+                <ComboBox
+                    x:Name="ElementQuantityCombo"
+                    MinWidth="150"
+                    SelectionChanged="ElementQuantityCombo_SelectionChanged"
+                    ToolTipService.ToolTip="What to plot against wavelength: the model as an LED at each wavelength reads it (line: averaged over the LED's band, as the measurement is) and each LED's own value from the measured matrix (markers, ±1σ)"
+                    Visibility="Collapsed" />
+                <CheckBox
+                    x:Name="ElementRawToggle"
+                    MinWidth="0"
+                    Click="ElementRawToggle_Click"
+                    Content="Without LED bands"
+                    ToolTipService.ToolTip="Also draw the model itself, at each single wavelength (dashed): the sample's own fringes, before any LED band averages them"
+                    Visibility="Collapsed" />
                 <ComboBox
                     x:Name="NkChannelCombo"
                     MinWidth="92"
@@ -322,6 +346,16 @@
                     x:Name="TabMatrix"
                     Text="Matrix"
                     Visibility="Collapsed" />
+                <!-- A Mueller matrix measurement: its matrix (no analysis) -->
+                <SelectorBarItem
+                    x:Name="TabMueller"
+                    Text="Mueller Matrix"
+                    Visibility="Collapsed" />
+                <!-- A retarder or polarizer model: its terms vs wavelength (GraphsPanel.Element.cs) -->
+                <SelectorBarItem
+                    x:Name="TabElement"
+                    Text="Retarder"
+                    Visibility="Collapsed" />
             </SelectorBar>
             <TextBlock
                 x:Name="FileNameText"
@@ -379,6 +413,18 @@
                 Visibility="Collapsed"
                 XAxisTitle="Position [mm]" />
             <controls:SystemMatrixView x:Name="MatrixView" Visibility="Collapsed" />
+            <controls:MuellerMatrixView
+                x:Name="MuellerView"
+                Margin="8,0,8,4"
+                Visibility="Collapsed" />
+            <controls:ScatterPlot
+                x:Name="ElementPlot"
+                Margin="8,0,8,4"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Stretch"
+                ShowLegend="True"
+                Visibility="Collapsed"
+                XAxisTitle="Wavelength [nm]" />
         </Grid>
     </Grid>
 </UserControl>

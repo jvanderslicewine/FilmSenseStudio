@@ -259,6 +259,10 @@ public static class MaterialLibrary
         }
     }
 
+    /// <summary>The folders that stand for the FS-1's own layer library in an FS-1 export: the bundled library only.
+    /// The user's added folders aren't on the instrument, so a layer from one of them is written next to the model.</summary>
+    public static IReadOnlyList<string> InstrumentLibraryFolders => new[] { FolderPath };
+
     /// <summary>Records the folder of a browsed file as a recent external folder (cap 3).</summary>
     public static void AddExternalFolderFromFile(string filePath)
     {

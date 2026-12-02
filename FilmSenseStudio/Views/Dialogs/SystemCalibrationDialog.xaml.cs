@@ -8,8 +8,8 @@ using Microsoft.UI.Xaml.Media;
 namespace FilmSenseStudio.Views.Dialogs;
 
 /// <summary>
-/// Guided System Calibration: load a clean calibration wafer, align (Continue only within ±0.02),
-/// calibrate on the instrument, results. Closing during the calibration aborts it on the instrument.
+/// Guided System Calibration: load a clean calibration wafer, align (Continue only within ±0.02; on a mapping stage the
+/// instrument checks it), calibrate on the instrument, results. Closing during the calibration aborts it on the instrument.
 /// </summary>
 public sealed partial class SystemCalibrationDialog : ContentDialog
 {
@@ -24,6 +24,11 @@ public sealed partial class SystemCalibrationDialog : ContentDialog
         Monitor.DataContext = measurement;
         _vm.PropertyChanged += (_, _) => UpdateColors();
         _vm.Gate.Changed += (_, _) => UpdateColors();
+        // The gate follows the live alignment only while the dialog shows: when it never opens (another dialog is open), nothing
+        // would detach it, and it would update this hidden dialog for the rest of the session.
+        _vm.Gate.Detach();
+        Opened += (_, _) => _vm.Gate.Attach();
+        Closed += (_, _) => _vm.Gate.Detach();
         PrimaryButtonClick += OnPrimary;
         Closing += OnClosing;
         UpdateColors();

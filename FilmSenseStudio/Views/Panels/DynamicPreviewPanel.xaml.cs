@@ -41,11 +41,13 @@ public sealed partial class DynamicPreviewPanel : UserControl
         Plot.PlotPointerPressed += Plot_PlotPointerPressed;
         Plot.ContextMenuOpening += Plot_ContextMenuOpening;
 
-        // New data / results rebuild the parameter list; a time-point (cursor) change only re-plots.
-        _session.MeasuredChanged += (_, _) => RunOnUi(RebuildAndRefresh);
+        // New data / results rebuild the parameter list; so does a time-point (cursor) change: a Real Time start or stop
+        // changes which list applies (live or loaded). A time point selected (each replay frame) raises both
+        // MeasuredChanged and DynamicSelectionChanged: one redraw for the two.
+        var selectionRedraw = new Controls.UiThrottle(_dispatcher, RebuildAndRefresh, intervalMs: 15);
+        _session.MeasuredChanged += (_, _) => selectionRedraw.Request();
         _session.DynamicResultsChanged += (_, _) => RunOnUi(RebuildAndRefresh);
-        // The list too, not just the plot: a Real Time start or stop changes which list applies (live or loaded).
-        _session.DynamicSelectionChanged += (_, _) => RunOnUi(RebuildAndRefresh);
+        _session.DynamicSelectionChanged += (_, _) => selectionRedraw.Request();
         // A live stream redraws a few times a second, not per point (a fast run queued redraws past Stop).
         var streamRedraw = new Controls.UiThrottle(_dispatcher, RebuildAndRefresh);
         AppServices.Measurement.Dynamic.Updated += (_, _) => streamRedraw.Request();
@@ -81,6 +83,8 @@ public sealed partial class DynamicPreviewPanel : UserControl
 
     private void RebuildAndRefresh()
     {
+        // The tile shows another view: nothing to draw (RefreshNow repaints when it switches back to this one).
+        if (Visibility != Visibility.Visible) return;
         RebuildParamList();
         Refresh();
     }
@@ -96,7 +100,7 @@ public sealed partial class DynamicPreviewPanel : UserControl
             // What the stream carries: per-LED Psi/Delta without an instrument model; with one, its fit parameters
             // instead. Plus the hardware values (alignment, intensity, temperature).
             var streamed = AppServices.Measurement.Dynamic.GetNames();
-            if (streamed.Count == 0 || streamed.Any(GraphsViewModel.IsLiveLedChannel)) names.AddRange(new[] { "Psi", "Delta" });
+            if (GraphsViewModel.StreamHasLedChannels(streamed)) names.AddRange(new[] { "Psi", "Delta" });
             foreach (var nm in streamed)
                 if (!GraphsViewModel.IsLiveLedChannel(nm) && nm is not ("n" or "Time") && !names.Contains(nm)) names.Add(nm);
         }
@@ -237,7 +241,7 @@ public sealed partial class DynamicPreviewPanel : UserControl
         var times = _session.CurrentDynamic?.DynamicTimes;
         if (times is not { Length: > 1 }) return;
         var pos = e.GetCurrentPoint(Plot).Position;
-        if (!Plot.TryGetDataAtControlPoint(pos, out double dataX, out _)) return;
+        if (!Plot.TryGetDataAtControlPoint(pos, out double dataX, out _) || RefusedWhileBusy()) return;
 
         int best = 0;
         double bd = double.MaxValue;
@@ -248,6 +252,18 @@ public sealed partial class DynamicPreviewPanel : UserControl
         }
 
         _session.SetSelectedDynamicPoint(best);   // fires the selection events → all views update
+    }
+
+    private Flyout? _busyNote;
+
+    /// <summary>True, with <see cref="AnalysisSession.BusyMessage"/> in a note on the plot, while a fit or another operation
+    /// is changing the model: a point selection or deletion would change the data under it (as on the Graphs panel).</summary>
+    private bool RefusedWhileBusy()
+    {
+        if (!_session.IsBusy) return false;
+        var note = _busyNote ??= new Flyout { Content = new TextBlock { Text = AnalysisSession.BusyMessage, TextWrapping = TextWrapping.Wrap, MaxWidth = 320 } };
+        if (XamlRoot != null) _dispatcher.TryEnqueue(() => { if (Plot.XamlRoot != null) note.ShowAt(Plot); });
+        return true;
     }
 
     /// <summary>Right-click: select or delete the time point nearest the click, as on the main Dynamic plot
@@ -269,14 +285,14 @@ public sealed partial class DynamicPreviewPanel : UserControl
 
         string what = $"point at t = {times[best]:0.##} s";
         var select = new MenuFlyoutItem { Text = $"Select {what}" };
-        select.Click += (_, _) => _session.SetSelectedDynamicPoint(best);
+        select.Click += (_, _) => { if (!RefusedWhileBusy()) _session.SetSelectedDynamicPoint(best); };
         var delete = new MenuFlyoutItem
         {
             Text = $"Delete {what}",
             Icon = new FontIcon { Glyph = "" },
             IsEnabled = times.Length > 2,   // a series keeps at least two points
         };
-        delete.Click += (_, _) => _session.DeleteDynamicPoint(best, new[] { _session.SelectedDynamicIndex });
+        delete.Click += (_, _) => { if (!RefusedWhileBusy()) _session.DeleteDynamicPoint(best, new[] { _session.SelectedDynamicIndex }); };
 
         e.Menu.Items.Insert(0, select);
         e.Menu.Items.Insert(1, delete);

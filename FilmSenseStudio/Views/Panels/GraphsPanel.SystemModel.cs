@@ -53,8 +53,20 @@ public sealed partial class GraphsPanel
         SystemChipsBar.Visibility = system ? Visibility.Visible : Visibility.Collapsed;
         TabMatrix.Visibility = system ? Visibility.Visible : Visibility.Collapsed;
         if (!system && PlotSelector.SelectedItem == TabMatrix) PlotSelector.SelectedItem = TabSpectral;
-        TrajectoryToggle.Visibility = system ? Visibility.Collapsed : Visibility.Visible;
-        if (system && _vm.IsTrajectory) _vm.IsTrajectory = false;
+        // A Mueller matrix measurement's Data Type (Spectral tab, reflection: it has N, C, S); its elements have no
+        // trajectory, its N, C, S do.
+        bool muellerType = _session.MeasuredIsMuellerNcs && PlotSelector.SelectedItem == TabSpectral;
+        DataTypeCombo.Visibility = muellerType ? Visibility.Visible : Visibility.Collapsed;
+        if (muellerType && DataTypeCombo.SelectedIndex != (_vm.MuellerElements ? 1 : 0))
+        {
+            _syncingDataType = true;
+            DataTypeCombo.SelectedIndex = _vm.MuellerElements ? 1 : 0;
+            _syncingDataType = false;
+        }
+        bool elements = _vm.ShowsMuellerElements;
+        bool noTrajectory = system || elements || _vm.MeasuredIsPsiOnly;   // Psi-only data: its Delta, C, S are placeholders
+        TrajectoryToggle.Visibility = noTrajectory ? Visibility.Collapsed : Visibility.Visible;
+        if (noTrajectory && _vm.IsTrajectory) _vm.IsTrajectory = false;
         SystemXAxisCombo.Visibility = system && PlotSelector.SelectedItem == TabDynamic ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -84,7 +96,7 @@ public sealed partial class GraphsPanel
                     : $"BS{chip + 1}: the beam splitter's plate (substrate and films), edited in the layer editor. Right-click for its Mueller form and LED averaging.");
                 b.Click += (_, _) =>
                 {
-                    _session.SelectSystemChip(chip);
+                    _session.SelectSystemChip(chip);   // ignored while a system fit runs: the checks go back to the active chip
                     SyncSystemChipChecks();
                 };
                 if (chip >= 0) b.ContextFlyout = MakeBeamSplitterMenu(chip);
@@ -126,7 +138,10 @@ public sealed partial class GraphsPanel
             fs1.IsChecked = c.Form == BeamSplitterForm.Fs1Compatible;
             full.IsChecked = c.Form == BeamSplitterForm.Full;
             average.IsChecked = c.AverageOverLed;
-            average.IsEnabled = _session.CurrentSystemModel?.Data.Lineshapes != null;
+            // A system fit under way uses the chip's form and plate until it ends.
+            bool idle = !_session.IsSystemFitRunning;
+            fs1.IsEnabled = full.IsEnabled = reset.IsEnabled = idle;
+            average.IsEnabled = idle && _session.CurrentSystemModel?.Data.Lineshapes != null;
         };
         return menu;
     }
@@ -167,8 +182,7 @@ public sealed partial class GraphsPanel
     {
         var s = _session.CurrentSystemModel;
         if (s == null) return;
-        _vm.IsDynamicMode = true;
-        _vm.RefreshDataParameters();
+        _vm.RefreshDataParameters();   // the Dynamic tab's menu: its selection set IsDynamicMode
 
         _syncingDynamic = true;
         try
@@ -215,7 +229,7 @@ public sealed partial class GraphsPanel
         var s = _session.CurrentSystemModel;
         if (s == null || _vm.SystemXAxis != 0 || s.Data.Records.Count < 2) return;
         var pos = e.GetCurrentPoint(DynamicPlot).Position;
-        if (!DynamicPlot.TryGetDataAtControlPoint(pos, out double dataX, out _)) return;
+        if (!DynamicPlot.TryGetDataAtControlPoint(pos, out double dataX, out _) || RefusedWhileBusy(DynamicPlot)) return;
         _session.SetSystemRecord(NearestTimeIndex(s.Data.Records.Select(rec => rec.TimeHours).ToArray(), dataX));
     }
 

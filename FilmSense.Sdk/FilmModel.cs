@@ -321,7 +321,7 @@ public sealed class FilmModel
     {
         Guard.Enter();
         string folder = Path.GetDirectoryName(Path.GetFullPath(path)) ?? ".";
-        var export = FsModelWriter.Build(Model, folder, MaterialLibrary.SearchFolders);
+        var export = FsModelWriter.Build(Model, folder, MaterialLibrary.InstrumentLibraryFolders);
         if (Attribution.FileStamp is { Length: > 0 } stamp)
             export.Text += (export.Text.EndsWith('\n') ? "" : "\r\n") + stamp + "\r\n";
         FsModelWriter.Save(export, path);

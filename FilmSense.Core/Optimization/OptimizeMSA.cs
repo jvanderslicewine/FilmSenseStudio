@@ -44,6 +44,13 @@ public sealed class OptimizeMSA
     /// the RMSE.</summary>
     public bool ComputeErrors { get; set; } = true;
 
+    /// <summary>Shared fit parameters the last <see cref="RunFit"/> left out because a sample's model has no such
+    /// parameter (its structure differs from the others'; a layer that mirrors another sample's layer is not missing
+    /// it): they were fitted on no sample. Empty normally.</summary>
+    public IReadOnlyList<string> DroppedSharedGroups => _droppedGroups;
+
+    private readonly List<string> _droppedGroups = new();
+
     public OptimizeMSA(List<EllipsometryData> datas, List<ModelObject> models, int maxIter = 100, bool useRangeFilter = false)
     {
         if (datas == null || models == null) throw new ArgumentNullException();
@@ -60,7 +67,11 @@ public sealed class OptimizeMSA
     }
 
     /// <summary>Mixed-modality MSA: each sample may be ellipsometry or reflectance/transmittance.</summary>
-    public OptimizeMSA(IReadOnlyList<SampleEntry> samples, int maxIter = 100, bool useRangeFilter = false)
+    /// <param name="inFit">The samples that are fitted (null: all). The others take no part in the cost: they are there so
+    /// cross-sample references ("@S{i}" couplings, coupled layers) resolve by position in <paramref name="samples"/> — the
+    /// store order they name.</param>
+    public OptimizeMSA(IReadOnlyList<SampleEntry> samples, int maxIter = 100, bool useRangeFilter = false,
+        ICollection<SampleEntry> inFit = null)
     {
         if (samples == null) throw new ArgumentNullException(nameof(samples));
         if (samples.Count == 0) throw new ArgumentException("At least one sample required.");
@@ -70,12 +81,15 @@ public sealed class OptimizeMSA
         _ellData = samples.Select(s => s.Data).ToList();
         _intData = samples.Select(s => s.Intensity).ToList();
         _labels = samples.Select((s, i) => string.IsNullOrWhiteSpace(s.Label) ? $"Sample{i}" : s.Label).ToList();
-        _weights = samples.Select(s => Math.Max(0.0, s.FitWeightPercent) / 100.0).ToList();
+        _weights = samples.Select(s => inFit != null && !inFit.Contains(s) ? 0.0 : Math.Max(0.0, s.FitWeightPercent) / 100.0).ToList();
         _maxIter = maxIter;
         _useRangeFilter = useRangeFilter;
     }
 
-    public Tuple<Dictionary<string, double>, double> RunFit()
+    /// <param name="gridSearchStart">Run the starting-value grid search first. Multi-pass fits pass false after the first
+    /// pass (as <see cref="Optimize.RunFit"/>): a later pass refines the previous solution instead of resetting the searched
+    /// parameters to the best grid point with the other parameters where the last pass left them.</param>
+    public Tuple<Dictionary<string, double>, double> RunFit(bool gridSearchStart = true)
     {
         _hasCross = HasCrossSampleCouplings();
 
@@ -84,6 +98,7 @@ public sealed class OptimizeMSA
         for (int i = 0; i < _models.Count; i++)
             msaParamsBySample.Add(new List<NamedParam>());
 
+        _droppedGroups.Clear();
         CollectParams(sharedGroups, msaParamsBySample);
 
         // Build the residual datasets (one per fittable sample) with row offsets and weight scaling.
@@ -142,7 +157,7 @@ public sealed class OptimizeMSA
         int nVars = vars.Count;
 
         // Grid search: choose starting values for any fit variable with a positive search Increment.
-        GridSearchStart(vars, datasets, totalRows);
+        if (gridSearchStart) GridSearchStart(vars, datasets, totalRows);
 
         var r0 = new double[totalRows];
         FillAll(datasets, r0);
@@ -891,9 +906,8 @@ public sealed class OptimizeMSA
     {
         if (SmoothLayerIndex < 0 || SmoothWeight <= 0 || _models.Count == 0) return;
 
-        var primary = _models[0];
-        if (SmoothLayerIndex >= primary.Layers.Count) return;
-        if (primary.Layers[SmoothLayerIndex].Material is not OscillatorModel g) return;
+        int owner = LayerOwner(SmoothLayerIndex);   // the oscillators the fit varies (CollectParams)
+        if (owner < 0 || _models[owner].Layers[SmoothLayerIndex].Material is not OscillatorModel g) return;
 
         var amps = g.Params.Oscillators.OfType<GaussianOscillator>().Select(o => o.Amp).ToList();
         if (amps.Count < 3) return;
@@ -1066,10 +1080,15 @@ public sealed class OptimizeMSA
                     if (string.IsNullOrEmpty(pS.CoupledTo)) grp.Instances.Add(pS);
                 }
 
-                if (ok && grp.Instances.Count > 0) sharedGroups.Add(grp);
+                if (!ok) Dropped(thickName);
+                else if (grp.Instances.Count > 0) sharedGroups.Add(grp);
             }
 
-            CollectMaterialParams(li, primary.Layers[li].Material, "", sharedGroups, msaParamsBySample);
+            // The layer's material parameters come from the first sample whose layer has optics of its own: a layer that
+            // mirrors another sample's layer has none (were it sample 0's, the layer's would be left out on every sample).
+            int owner = LayerOwner(li);
+            if (owner >= 0)
+                CollectMaterialParams(li, _models[owner].Layers[li].Material, "", sharedGroups, msaParamsBySample);
         }
 
         // Backside films: thickness-only fitting, same shared/MSA semantics as a model-level
@@ -1116,8 +1135,30 @@ public sealed class OptimizeMSA
                 if (string.IsNullOrEmpty(pS.CoupledTo)) grp.Instances.Add(pS);
             }
 
-            if (ok && grp.Instances.Count > 0) sharedGroups.Add(grp);
+            if (!ok) Dropped(name);
+            else if (grp.Instances.Count > 0) sharedGroups.Add(grp);
         }
+    }
+
+    /// <summary>A shared parameter a sample's model lacks: left out of the fit, and reported (DroppedSharedGroups).</summary>
+    private void Dropped(string name)
+    {
+        _droppedGroups.Add(name);
+        System.Diagnostics.Debug.WriteLine($"OptimizeMSA: shared parameter {name} left out (a sample's model has no such parameter).");
+    }
+
+    /// <summary>True when sample <paramref name="s"/>'s layer <paramref name="li"/> mirrors another sample's layer (a
+    /// cross-sample coupled layer): its optics are that layer's, and it has no material parameters of its own.</summary>
+    private bool MirrorsLayer(int s, int li) =>
+        li < _models[s].Layers.Count && _models[s].Layers[li].Material is CoupledModel { TargetSampleIndex: >= 0 };
+
+    /// <summary>The first sample whose layer <paramref name="li"/> has optics of its own (it does not mirror another
+    /// sample's layer), or -1.</summary>
+    private int LayerOwner(int li)
+    {
+        for (int s = 0; s < _models.Count; s++)
+            if (li < _models[s].Layers.Count && !MirrorsLayer(s, li)) return s;
+        return -1;
     }
 
     /// <summary>The first sample's copy of a parameter that is NOT coupled (its flags carry the
@@ -1164,12 +1205,14 @@ public sealed class OptimizeMSA
                 bool ok = true;
                 for (int s = 0; s < _models.Count; s++)
                 {
+                    if (MirrorsLayer(s, layerIdx)) continue;   // follows the layer it mirrors: not missing the parameter
                     var pS = AtSample(s);
                     if (pS == null) { ok = false; break; }
                     if (string.IsNullOrEmpty(pS.CoupledTo)) grp.Instances.Add(pS);
                 }
 
-                if (ok && grp.Instances.Count > 0) sharedGroups.Add(grp);
+                if (!ok) Dropped(full);
+                else if (grp.Instances.Count > 0) sharedGroups.Add(grp);
             }
         }
 

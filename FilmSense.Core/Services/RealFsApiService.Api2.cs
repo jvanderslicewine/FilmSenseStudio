@@ -69,7 +69,8 @@ public sealed partial class RealFsApiService
             for (int i = 0; i < n; i++) cmds.Add(r.U8());
             _api2Info = new FsApiInfo(api, firmware, serial, caps, maxPayload, gen2, leds, np, cmds);
             AppLog.Info($"FS-API v2 available: API {api}, firmware {firmware}, commands {string.Join(",", cmds)}, " +
-                        $"polarizer motor {_api2Info.HasPolarizerMotor}, mapping stage {_api2Info.HasMappingStage}.");
+                        $"polarizer motor {_api2Info.HasPolarizerMotor}, mapping stage {_api2Info.HasMappingStage}, " +
+                        $"source waveplate {_api2Info.HasSourceWaveplate}, plate-mode model {_api2Info.HasPlateModeModel}.");
         }
         catch (EndOfStreamException ex)
         {
@@ -132,8 +133,12 @@ public sealed partial class RealFsApiService
         return state is not null && r.HasMore ? state with { AtAlignPosition = r.U8() != 0 } : state;
     }
 
+    // 9.17's cmd 140 first waits for a loop told to stop (an Abort just before) to finish its measurement: up to AlignTime
+    // + 3 s, then up to 1 s for the worker. A timeout drops the connection.
+    private const int StartAlignTimeoutMs = 15000;
+
     public async Task<FsApiStatus> StartAlignAsync(CancellationToken ct = default)
-        => (await V2Async(140, null, ct)).Status;
+        => (await V2Async(140, null, ct, StartAlignTimeoutMs)).Status;
 
     /// <summary>Waits for the instrument's current alignment measurement to finish (up to ~3 s).</summary>
     public async Task<FsApiStatus> StopAlignAsync(CancellationToken ct = default)
@@ -187,10 +192,18 @@ public sealed partial class RealFsApiService
     public async Task<FsSystemCalStatus?> GetSystemCalibrationAsync(CancellationToken ct = default)
     {
         var (status, payload) = await V2Async(151, null, ct);
-        if (status != FsApiStatus.Ok) return null;
+        return status == FsApiStatus.Ok ? ParseSystemCal(payload) : null;
+    }
+
+    /// <summary>The "GetSystemCal" (cmd 151) reply; null when it is too short. Appended: 9.01 f32 sysCalFitDiff, f32
+    /// offSampleFitDiff; 9.16 u8 plateMode (the calibration is made with the source waveplate) [, u16 step, u16 steps: its
+    /// acquisitions].</summary>
+    internal static FsSystemCalStatus? ParseSystemCal(byte[] payload)
+    {
+        var r = new V2Reader(payload);
+        FsSystemCalStatus st;
         try
         {
-            var r = new V2Reader(payload);
             var state = (FsSystemCalState)r.U8();
             int step = r.I32();
             int positions = r.U8();
@@ -198,17 +211,50 @@ public sealed partial class RealFsApiService
             // Full-precision RMSEs: appended in firmware 9.01 (-1 = not fitted).
             float? sysFd = r.HasMore ? FitDiffOrNull(r.F32()) : null;
             float? offFd = r.HasMore ? FitDiffOrNull(r.F32()) : null;
-            return new FsSystemCalStatus(state, step, positions, stepText, system, offSample, sysFd, offFd);
+            st = new FsSystemCalStatus(state, step, positions, stepText, system, offSample, sysFd, offFd);
         }
         catch (EndOfStreamException ex)
         {
             AppLog.Error("FS-API v2: GetSystemCal response too short.", ex);
             return null;
         }
+        if (!r.HasMore) return st;
+        try
+        {
+            st = st with { PlateMode = r.U8() != 0 };
+            if (!r.HasMore) return st;
+            int done = r.U16(), all = r.U16();
+            return st with { PlateStep = done, PlateSteps = all };
+        }
+        catch (EndOfStreamException ex)
+        {
+            AppLog.Error("FS-API v2: GetSystemCal's plate-mode part is too short; its progress is left out.", ex);
+            return st;
+        }
     }
 
     public async Task<FsApiStatus> StartStraightThroughCalibrationAsync(CancellationToken ct = default)
         => (await V2Async(155, null, ct)).Status;
+
+    /// <summary>"StartSTCal" mode 1 (cmd 155: u8 mode, f32 seconds per position). Sent only to firmware that reports the source
+    /// waveplate (cmd 100 bit 5, 9.15): older firmware takes cmd 155 without a payload and would start the standard
+    /// calibration, waiting for the waveplate knob. A refusal's payload, when it is one string, is returned as the reason.</summary>
+    public async Task<FsApiResult<string>> StartWaveplateCalibrationAsync(double secondsPerPosition = 0, CancellationToken ct = default)
+    {
+        if (_api2Info is not { HasSourceWaveplate: true }) return new(FsApiStatus.NotAvailable, null);
+        // The reply comes once the calibration's worker is started (after stopping an alignment loop: up to ~3 s).
+        var (status, payload) = await V2Async(155, WaveplateCalibrationRequest(secondsPerPosition), ct, MotorTimeoutMs);
+        return new(status, status == FsApiStatus.Ok ? null : ReasonText(payload));
+    }
+
+    /// <summary>cmd 155's mode-1 payload: u8 mode (1), f32 seconds per position (0 = the standard time).</summary>
+    internal static byte[] WaveplateCalibrationRequest(double secondsPerPosition)
+    {
+        var body = new byte[5];
+        body[0] = 1;
+        BitConverter.GetBytes((float)(secondsPerPosition > 0 && double.IsFinite(secondsPerPosition) ? secondsPerPosition : 0)).CopyTo(body, 1);
+        return body;
+    }
 
     public async Task<bool?> StraightThroughCalibrationNextAsync(CancellationToken ct = default)
     {
@@ -219,10 +265,19 @@ public sealed partial class RealFsApiService
     public async Task<FsStraightThroughCalStatus?> GetStraightThroughCalibrationAsync(CancellationToken ct = default)
     {
         var (status, payload) = await V2Async(157, null, ct);
-        if (status != FsApiStatus.Ok) return null;
+        return status == FsApiStatus.Ok ? ParseStraightThroughCal(payload) : null;
+    }
+
+    /// <summary>The "GetSTCal" (cmd 157) reply; null when it is too short. Firmware 9.15 appends the source waveplate part
+    /// (<see cref="FsWaveplateCalibration"/>): u8 mode, u16 step, u16 steps, u8 K, f32 fitDiff, u8 passed, u8 nLed, per LED
+    /// f32 retardance, f32 axis, f32 diattenuation, f32 rho; per orientation i32 units, f32 azimuth; u8 bestA, u8 bestB,
+    /// f32 bestCond.</summary>
+    internal static FsStraightThroughCalStatus? ParseStraightThroughCal(byte[] payload)
+    {
+        var r = new V2Reader(payload);
+        FsStraightThroughCalStatus st;
         try
         {
-            var r = new V2Reader(payload);
             var state = (FsSystemCalState)r.U8();
             int step = r.I32();
             int positions = r.U8();
@@ -234,13 +289,286 @@ public sealed partial class RealFsApiService
             int n = r.U8();
             var perWvl = new float[n];
             for (int i = 0; i < n; i++) perWvl[i] = r.F32();
-            return new FsStraightThroughCalStatus(state, step, positions, waiting, stepText, result, fitDiff,
+            st = new FsStraightThroughCalStatus(state, step, positions, waiting, stepText, result, fitDiff,
                 overloads, x, y, tol, perWvl);
         }
         catch (EndOfStreamException ex)
         {
             AppLog.Error("FS-API v2: GetSTCal response too short.", ex);
             return null;
+        }
+        if (!r.HasMore) return st;
+        try
+        {
+            int mode = r.U8(), step = r.U16(), steps = r.U16(), k = r.U8();
+            float fitDiff = r.F32();
+            bool passed = r.U8() != 0;
+            int nLed = r.U8();
+            var leds = new List<FsWaveplateCalibrationLed>(nLed);
+            for (int m = 0; m < nLed; m++) leds.Add(new FsWaveplateCalibrationLed(r.F32(), r.F32(), r.F32(), r.F32()));
+            var orientations = new List<FsWaveplateOrientation>(k);
+            for (int i = 0; i < k; i++) orientations.Add(new FsWaveplateOrientation(r.I32(), r.F32()));
+            int a = r.U8(), b = r.U8();
+            float cond = r.F32();
+            return st with { Waveplate = new FsWaveplateCalibration(mode, step, steps, k, fitDiff, passed, leds, orientations, a, b, cond) };
+        }
+        catch (EndOfStreamException ex)
+        {
+            AppLog.Error("FS-API v2: GetSTCal's source waveplate part is too short; ignored.", ex);
+            return st;
+        }
+    }
+
+    public async Task<FsApiStatus> StartMuellerAsync(double secondsPerPosition, CancellationToken ct = default)
+        => (await V2Async(170, BitConverter.GetBytes((float)secondsPerPosition), ct)).Status;
+
+    /// <summary>"StartMueller" as a source waveplate run (cmd 170: f32 seconds, u8 flags (bit 0 = plate run, bit 1 = the
+    /// reflection frame), u8 polMask, u8 orientMask; 0 = the instrument's defaults: polarizer positions j = 1, 3, 5, 7 at the
+    /// calibration's best orientation pair). Sent only to firmware that reports the source waveplate (cmd 100 bit 5, 9.15), and
+    /// with <paramref name="reflection"/> only to firmware with the plate-mode model (bit 6, 9.16; else NotAvailable, nothing
+    /// sent). A refusal's payload, when it is one string, is returned as the reason.</summary>
+    public async Task<FsApiResult<string>> StartMuellerPlateRunAsync(double secondsPerPosition, int polarizerMask = 0,
+        int orientationMask = 0, bool reflection = false, CancellationToken ct = default)
+    {
+        if (_api2Info is not { HasSourceWaveplate: true } info || (reflection && !info.HasPlateModeModel)) return new(FsApiStatus.NotAvailable, null);
+        var (status, payload) = await V2Async(170, MuellerPlateRunRequest(secondsPerPosition, polarizerMask, orientationMask, reflection),
+            ct, MotorTimeoutMs);
+        return new(status, status == FsApiStatus.Ok ? null : ReasonText(payload));
+    }
+
+    /// <summary>cmd 170's plate-run payload: f32 seconds, u8 flags (bit 0 = plate run; bit 1 = the reflection frame, firmware
+    /// 9.16: the incident and detected states turned into the sample's frame by the System Calibration made with the source
+    /// waveplate), u8 polMask, u8 orientMask.</summary>
+    internal static byte[] MuellerPlateRunRequest(double secondsPerPosition, int polarizerMask, int orientationMask, bool reflection = false)
+    {
+        var body = new byte[7];
+        BitConverter.GetBytes((float)secondsPerPosition).CopyTo(body, 0);
+        body[4] = (byte)(reflection ? 1 | 2 : 1);
+        body[5] = (byte)polarizerMask;
+        body[6] = (byte)orientationMask;
+        return body;
+    }
+
+    /// <summary>A refusal's payload when it is exactly one printable string (u8 length + text); null otherwise.</summary>
+    internal static string? ReasonText(byte[] payload)
+    {
+        if (payload.Length < 2 || payload[0] != payload.Length - 1) return null;
+        for (int i = 1; i < payload.Length; i++)
+            if (payload[i] is < 0x20 or > 0x7E) return null;
+        return Encoding.ASCII.GetString(payload, 1, payload.Length - 1);
+    }
+
+    public async Task<FsMuellerStatus?> GetMuellerAsync(CancellationToken ct = default)
+    {
+        var (status, payload) = await V2Async(171, null, ct);
+        return status == FsApiStatus.Ok ? ParseMueller(payload) : null;
+    }
+
+    /// <summary>The "GetMueller" (cmd 171) reply; null when it is too short. Up to 64 positions (a plate run: polarizer
+    /// positions × plate orientations). Appended: 9.13 u8 mmApplied + str, 9.14 f32 angle, 9.15 u8 plateRun and, for a plate
+    /// run, u8 K, str plateCal, f32 calTemperature, then per position u8 k, u8 j, i32 units, f32 plateAzimuth, then (9.16)
+    /// u8 frame (0 straight-through, 1 reflection).</summary>
+    internal static FsMuellerStatus? ParseMueller(byte[] payload)
+    {
+        try
+        {
+            var r = new V2Reader(payload);
+            var state = (FsMuellerState)r.U8();
+            int done = r.U8(), positions = r.U8();
+            string message = r.Str();
+            if (state != FsMuellerState.Done) return new FsMuellerStatus(state, done, positions, message, null);
+
+            int nLed = r.U8();
+            var wvl = new double[nLed];
+            for (int m = 0; m < nLed; m++) wvl[m] = r.F32();
+            double temperature = r.F32(), seconds = r.F32();
+            var head = new double[positions][];
+            for (int j = 0; j < positions; j++)
+            {
+                head[j] = new double[5];
+                for (int k = 0; k < 5; k++) head[j][k] = r.F32();
+            }
+            var list = new List<FsMuellerPosition>(positions);
+            for (int j = 0; j < positions; j++)
+            {
+                var inc = new double[nLed][];
+                var det = new double[nLed][];
+                for (int m = 0; m < nLed; m++)
+                {
+                    inc[m] = new double[4];
+                    det[m] = new double[4];
+                    for (int i = 0; i < 4; i++) inc[m][i] = r.F32();
+                    for (int i = 0; i < 4; i++) det[m][i] = r.F32();
+                }
+                list.Add(new FsMuellerPosition(head[j][0], head[j][1], head[j][2], head[j][3], head[j][4] != 0, inc, det));
+            }
+            // Firmware 9.13 appends whether the MM calibration is in the incident vectors, and which.
+            bool mm = r.HasMore && r.U8() != 0;
+            string calibration = r.HasMore ? r.Str() : "No MM calibration: the instrument's firmware is older than 9.13.";
+            // Firmware 9.14 appends its calibrated angle of incidence.
+            double aoi = r.HasMore ? r.F32() : double.NaN;
+            var raw = new FsMuellerRaw(wvl, temperature, seconds, list)
+            {
+                MmCalibrated = mm, Calibration = calibration, AngleOfIncidence = aoi is > 0 and < 90 ? aoi : double.NaN,
+            };
+            // Firmware 9.15 appends whether it was a source waveplate run and, if so, the plate at each position.
+            if (r.HasMore && r.U8() != 0) raw = ReadPlateRun(r, raw);
+            return new FsMuellerStatus(state, done, positions, message, raw);
+        }
+        catch (EndOfStreamException ex)
+        {
+            AppLog.Error("FS-API v2: GetMueller response too short.", ex);
+            return null;
+        }
+    }
+
+    /// <summary>A plate run's part of cmd 171 (after its u8 plateRun = 1), and (firmware 9.16) its u8 frame (1 = the reflection
+    /// frame, cmd 170 flags bit 1). Too short: the run is kept as a plate run without the per-position plate fields (its incident
+    /// states already carry the plate).</summary>
+    private static FsMuellerRaw ReadPlateRun(V2Reader r, FsMuellerRaw raw)
+    {
+        try
+        {
+            int k = r.U8();
+            string plateCal = r.Str();
+            double calTemperature = r.F32();
+            var positions = new List<FsMuellerPosition>(raw.Positions.Count);
+            foreach (var p in raw.Positions)
+            {
+                int plate = r.U8(), pol = r.U8(), units = r.I32();
+                double azimuth = r.F32();
+                positions.Add(p with { PlateIndex = plate, PolarizerIndex = pol, PlateUnits = units, PlateAzimuthDeg = azimuth });
+            }
+            bool reflectionFrame = r.HasMore && r.U8() == 1;
+            return raw with
+            {
+                Positions = positions, PlateRun = true, PlateOrientations = k, PlateCalibration = plateCal,
+                PlateCalibrationTemperature = double.IsFinite(calTemperature) && calTemperature != 0 ? calTemperature : double.NaN,
+                ReflectionFrame = reflectionFrame,
+            };
+        }
+        catch (EndOfStreamException ex)
+        {
+            AppLog.Error("FS-API v2: GetMueller's source waveplate part is too short; the plate fields are left out.", ex);
+            return raw with { PlateRun = true };
+        }
+    }
+
+    public async Task<FsMuellerCalibration?> GetMuellerCalibrationAsync(CancellationToken ct = default)
+    {
+        var (status, payload) = await V2Async(172, null, ct);
+        return status == FsApiStatus.Ok ? ParseMuellerCalibration(payload) : null;
+    }
+
+    /// <summary>The "GetMMCal" (cmd 172) reply; null when it is too short. Firmware 9.15 appends u8 plateCal and, when 1, the
+    /// plate calibration's brightness: u8 K, u8 NP, u8 nLed, f32 c[m][k][j] (LED-major, then orientation, then polarizer).</summary>
+    internal static FsMuellerCalibration? ParseMuellerCalibration(byte[] payload)
+    {
+        var r = new V2Reader(payload);
+        FsMuellerCalibration cal;
+        try
+        {
+            bool valid = r.U8() != 0;
+            string message = r.Str();
+            int nLed = r.U8(), np = r.U8();
+            var leds = new List<FsMuellerCalibrationLed>();
+            if (valid)
+                for (int m = 0; m < nLed; m++)
+                {
+                    var g = new double[np];
+                    for (int j = 0; j < np; j++) g[j] = r.F32();
+                    double a = r.F32(), b = r.F32(), spread = r.F32();
+                    var k = new double[5];
+                    for (int s = 0; s < 5; s++) k[s] = r.F32();
+                    var res = new double[5];
+                    for (int s = 0; s < 5; s++) res[s] = r.F32();
+                    leds.Add(new FsMuellerCalibrationLed(g, a, b, spread, k, res));
+                }
+            cal = new FsMuellerCalibration(valid, message, leds);
+        }
+        catch (EndOfStreamException ex)
+        {
+            AppLog.Error("FS-API v2: GetMMCal response too short.", ex);
+            return null;
+        }
+        if (!r.HasMore) return cal;
+        try
+        {
+            if (r.U8() == 0) return cal;
+            int k = r.U8(), np = r.U8(), nLed = r.U8();
+            var c = new double[nLed][][];
+            for (int m = 0; m < nLed; m++)
+            {
+                c[m] = new double[k][];
+                for (int o = 0; o < k; o++)
+                {
+                    c[m][o] = new double[np];
+                    for (int j = 0; j < np; j++) c[m][o][j] = r.F32();
+                }
+            }
+            return cal with { Waveplate = new FsWaveplateBrightness(k, np, c) };
+        }
+        catch (EndOfStreamException ex)
+        {
+            AppLog.Error("FS-API v2: GetMMCal's source waveplate part is too short; ignored.", ex);
+            return cal;
+        }
+    }
+
+    // ---- Source waveplate rotator (firmware 9.15, FsApiInfo.HasSourceWaveplate): 173 GetWaveplate, 174 WaveplateControl ----
+
+    public async Task<FsWaveplateState?> GetWaveplateAsync(CancellationToken ct = default)
+    {
+        var (status, payload) = await V2Async(173, null, ct);
+        return status == FsApiStatus.Ok ? ParseWaveplate(payload) : null;
+    }
+
+    /// <summary>"WaveplateControl" (cmd 174: u8 op [, i32 n]); the answer is the GetWaveplate block. A move (back to the start,
+    /// or by n units) answers when it is done.</summary>
+    public async Task<FsApiResult<FsWaveplateState>> WaveplateControlAsync(FsWaveplateOp op, int units = 0, CancellationToken ct = default)
+    {
+        byte[] body = op == FsWaveplateOp.MoveBy ? new byte[5] : new byte[1];
+        body[0] = (byte)op;
+        if (op == FsWaveplateOp.MoveBy) BitConverter.GetBytes(units).CopyTo(body, 1);
+        var (status, payload) = await V2Async(174, body, ct, MotorTimeoutMs);
+        return new(status, payload.Length == 0 ? null : ParseWaveplate(payload));
+    }
+
+    /// <summary>The GetWaveplate block (cmds 173, 174): u8 present, u8 known, u8 held, u8 calibrated, i32 count, u8 K,
+    /// i32 units[K], str message; null when it is too short. Firmware 9.16 appends the plate-mode part
+    /// (<see cref="FsWaveplatePlateMode"/>): u8 kPark (255 = none), f32 parkAxisDeg, u8 modelActive, u8 osCalLoaded, str osCalText.</summary>
+    internal static FsWaveplateState? ParseWaveplate(byte[] payload)
+    {
+        var r = new V2Reader(payload);
+        FsWaveplateState state;
+        try
+        {
+            bool present = r.U8() != 0, known = r.U8() != 0, held = r.U8() != 0, calibrated = r.U8() != 0;
+            int count = r.I32();
+            int k = r.U8();
+            var units = new int[k];
+            for (int i = 0; i < k; i++) units[i] = r.I32();
+            state = new FsWaveplateState(present, known, held, calibrated, count, units, r.Str());
+        }
+        catch (EndOfStreamException ex)
+        {
+            AppLog.Error("FS-API v2: GetWaveplate response too short.", ex);
+            return null;
+        }
+        if (!r.HasMore) return state;
+        try
+        {
+            int park = r.U8();
+            double axis = r.F32();
+            bool active = r.U8() != 0, osCal = r.U8() != 0;
+            string text = r.Str();
+            bool none = park == 255;
+            return state with { PlateMode = new FsWaveplatePlateMode(none ? null : park, none ? double.NaN : axis, active, osCal, text) };
+        }
+        catch (EndOfStreamException ex)
+        {
+            AppLog.Error("FS-API v2: GetWaveplate's plate-mode part is too short; ignored.", ex);
+            return state;
         }
     }
 
@@ -249,10 +577,12 @@ public sealed partial class RealFsApiService
 
     private const int StageTimeoutMs = 120000;
 
-    public async Task<FsStageState?> GetStageAsync(CancellationToken ct = default)
+    public async Task<FsStageState?> GetStageAsync(CancellationToken ct = default) => (await GetStageResultAsync(ct)).Value;
+
+    public async Task<FsApiResult<FsStageState>> GetStageResultAsync(CancellationToken ct = default)
     {
         var (status, payload) = await V2Async(137, null, ct);
-        return status == FsApiStatus.Ok ? TryReadStage(new V2Reader(payload)) : null;
+        return new(status, status == FsApiStatus.Ok ? TryReadStage(new V2Reader(payload)) : null);
     }
 
     public async Task<FsApiResult<FsStageState>> StageMoveToAsync(float x, float y, CancellationToken ct = default)
@@ -414,9 +744,10 @@ public sealed partial class RealFsApiService
 
     public Task ReleaseControlAsync() => ReleaseAsync(closing: false);
 
-    /// <summary>"ReleaseControl" (cmd 104), best-effort, 1 s for the answer, while this connection holds control: the key is
-    /// then renewed even when the release can't be sent. Without control (after a drop) nothing is released and the key is
-    /// kept, so this program's next connect within the lease resumes the orphaned claim.</summary>
+    /// <summary>"ReleaseControl" (cmd 104), best-effort, 1 s for the answer, while this connection holds control: answered, the
+    /// key is renewed. Not sent or not answered (a command in flight, a failed connection), and without control (after a
+    /// drop), the key is kept with a resume window: the instrument may still hold the claim, orphaned once the connection
+    /// closes, and this program's next connect within the lease resumes it.</summary>
     /// <param name="closing">The connection closes next: wait at most 1 s for a command in flight (then skip the release;
     /// the instrument waits out the lease), and a failure isn't a drop. Otherwise the release waits its turn like any
     /// command (skipping it would leave the claim held, renewed by every later command) and ControlState is read again.</param>
@@ -424,14 +755,24 @@ public sealed partial class RealFsApiService
     {
         byte[] key = Key;
         bool held = _holdsControl;
-        _holdsControl = false;   // first: a failure below mustn't open a resume window
+        _holdsControl = false;   // first: a failure below opens no resume window itself (this method decides)
         RemoveHolder();
         // Without control there is nothing to release. The key stays: after a drop it resumes the orphaned claim, and it may
         // be another connection's in this process (an SDK program that reconnected, then disposed the lost Instrument).
         if (!held) return;
-        EndClaimIdentity();
+        // Nor over a failed connection whose drop is being reported (an SDK program disposing the lost Instrument from its
+        // Disconnected handler): its resume window is open already.
+        if (_state != FsConnectionState.Connected)
+        {
+            ControlStateChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
         var (status, payload) = await V2Async(104, key, CancellationToken.None, ReleaseTimeoutMs, dropOnFailure: !closing,
             lockWaitMs: closing ? ReleaseTimeoutMs : Timeout.Infinite);
+        // Answered: nothing is held under this key any more. Otherwise the claim may still stand, orphaned when the
+        // connection closes (only after the command in flight returns).
+        if (status is not (FsApiStatus.CommFailure or FsApiStatus.NotAvailable)) EndClaimIdentity();
+        else OpenResumeWindow(_ioBusyUntilUtc);
         AppLog.Info(status == FsApiStatus.Ok && payload.Length >= 1 && payload[0] == 1
             ? "FS-API: control released."
             : $"FS-API: control release not confirmed ({status}).");
@@ -446,7 +787,7 @@ public sealed partial class RealFsApiService
         long total = Math.Max(1, files.Sum(f => (long)f.Data.Length)), sent = 0;
         // A piece is the instrument's largest payload less its offset field (and some room).
         int piece = Math.Max(4096, (_api2Info?.MaxPayload ?? 65536) - 64);
-        var none = CancellationToken.None;   // never cancel a command mid-reply: that would desynchronize the socket
+        var none = CancellationToken.None;   // a cancel is taken between commands, never during one
         for (int k = 0; k < files.Count; k++)
         {
             var (name, data) = files[k];
@@ -460,6 +801,8 @@ public sealed partial class RealFsApiService
             var (status, _) = await V2Async(160, begin, none);
             if (status != FsApiStatus.Ok) return status;
 
+            // The CRC runs along with the pieces (as the firmware's does), not over the whole file at the end.
+            uint crc = 0xFFFFFFFFu;
             for (int off = 0; off < data.Length; off += piece)
             {
                 ct.ThrowIfCancellationRequested();
@@ -467,12 +810,13 @@ public sealed partial class RealFsApiService
                 var chunk = new byte[4 + n];
                 BitConverter.GetBytes((uint)off).CopyTo(chunk, 0);
                 Buffer.BlockCopy(data, off, chunk, 4, n);
+                crc = Crc32Update(crc, data, off, n);
                 (status, _) = await V2Async(161, chunk, none);
                 if (status != FsApiStatus.Ok) return status;
                 sent += n;
                 progress?.Report((double)sent / total);
             }
-            (status, _) = await V2Async(162, BitConverter.GetBytes(Crc32(data)), none);
+            (status, _) = await V2Async(162, BitConverter.GetBytes(~crc), none);
             if (status != FsApiStatus.Ok) return status;
         }
         ct.ThrowIfCancellationRequested();
@@ -488,16 +832,16 @@ public sealed partial class RealFsApiService
         return new FsUploadState(r.U8() != 0, r.U8() != 0, r.U8(), r.U8(), r.U32());
     }
 
-    /// <summary>CRC-32 (IEEE, as zip uses), the firmware's check on each uploaded file.</summary>
-    private static uint Crc32(byte[] data)
+    /// <summary>CRC-32 (IEEE, as zip uses), the firmware's check on each uploaded file: <paramref name="crc"/> carried on over
+    /// <paramref name="count"/> bytes from <paramref name="offset"/> (start at 0xFFFFFFFF; the file's CRC is the complement).</summary>
+    private static uint Crc32Update(uint crc, byte[] data, int offset, int count)
     {
-        uint crc = 0xFFFFFFFFu;
-        foreach (byte b in data)
+        for (int i = offset; i < offset + count; i++)
         {
-            crc ^= b;
+            crc ^= data[i];
             for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
         }
-        return ~crc;
+        return crc;
     }
 
     public async Task<FsSignals?> GetLastSignalsAsync(CancellationToken ct = default)
@@ -606,7 +950,8 @@ public sealed partial class RealFsApiService
         {
             var b = _r.ReadBytes(n);
             if (b.Length < n) throw new EndOfStreamException();
-            return Encoding.ASCII.GetString(b);
+            // The firmware's strings are UTF-8 (model names); a character cut at its 255-byte limit decodes as U+FFFD.
+            return Encoding.UTF8.GetString(b);
         }
     }
 }

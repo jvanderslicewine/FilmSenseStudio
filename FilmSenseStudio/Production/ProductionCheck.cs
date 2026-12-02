@@ -234,6 +234,7 @@ public static class ProductionCheck
         double x, double[] refs, bool upperOnly, double k)
     {
         const double nan = double.NaN;
+        refs = refs.Where(double.IsFinite).ToArray();   // a stored NaN/Infinity would make every limit NaN (read as Within)
         int n = refs.Length;
         if (n < 3) return (nan, nan, nan, nan, nan, n, CheckState.NotEnoughData);
 
@@ -245,7 +246,7 @@ public static class ProductionCheck
         // A tiny tolerance: a HELD value (E_L2/E_R2 = 1.5 on every unit) has SD 0, so its limits collapse
         // onto it and must still accept the identical held value.
         double tol = 1e-9 * Math.Max(1.0, Math.Abs(mean));
-        bool outside = x > hi + tol || (!double.IsNaN(lo) && x < lo - tol);
+        bool outside = !double.IsFinite(x) || x > hi + tol || (!double.IsNaN(lo) && x < lo - tol);
         return (mean, sd, k, lo, hi, n, outside ? CheckState.Outside : CheckState.Within);
     }
 

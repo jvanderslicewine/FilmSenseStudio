@@ -184,7 +184,13 @@ public sealed partial class MapRecipeDialog : ContentDialog
 
     // ---------------- Change handlers ----------------
 
-    private void NameBox_TextChanged(object sender, TextChangedEventArgs e) => Refresh();
+    // The name changes nothing in the scan: no new points (a large grid set by its point count takes a moment to solve).
+    private void NameBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_loading) return;
+        _p.Name = NameBox.Text.Trim();
+        ErrorText.Visibility = Visibility.Collapsed;
+    }
     private void Combo_SelectionChanged(object sender, SelectionChangedEventArgs e) => Refresh();
 
     private void ByCountCheck_Click(object sender, RoutedEventArgs e)
@@ -201,12 +207,26 @@ public sealed partial class MapRecipeDialog : ContentDialog
     private async void AddStageButton_Click(object sender, RoutedEventArgs e)
     {
         if (_stagePosition is null) return;
+        // The run adds the recipe's origin to every point, so a stage position goes in relative to it. With the first
+        // point at the current stage position only the points' places relative to each other count, which stage
+        // positions keep; a center at wherever the stage is when Measure is pressed isn't known yet.
+        if (_p.Offset == MapPatternOffset.CenterAtCurrentPosition)
+        {
+            PointsStatus.Text = "Stage positions can't be added while the offset is Center at the current stage position.";
+            return;
+        }
+        var (ox, oy) = _p.Offset == MapPatternOffset.Custom ? (_p.OffsetX, _p.OffsetY) : (0.0, 0.0);
+        if (!double.IsFinite(ox) || !double.IsFinite(oy))
+        {
+            PointsStatus.Text = "Enter the origin's X and Y first.";
+            return;
+        }
         AddStageButton.IsEnabled = false;
         try
         {
             if (await _stagePosition() is { } pos)
             {
-                string line = FormatPoint(pos.X, pos.Y);
+                string line = FormatPoint(pos.X - ox, pos.Y - oy);
                 string text = PointsBox.Text.TrimEnd('\r', '\n', ' ');
                 PointsBox.Text = text.Length == 0 ? line : text + "\r" + line;
             }
@@ -292,18 +312,23 @@ public sealed partial class MapRecipeDialog : ContentDialog
     /// <summary>Closes with <paramref name="outcome"/> when the recipe is complete; otherwise says what is missing and stays open.</summary>
     private void Validate(ContentDialogButtonClickEventArgs args, MapRecipeOutcome outcome)
     {
-        Outcome = outcome;
         NumberBoxCommit.CommitAll(this);
         Refresh();
-        // Still the name a new recipe starts with ("New recipe", "New recipe 2"): the name was forgotten.
+        // Still the name a new recipe starts with ("New recipe", "New recipe (2)": UniqueName's): the name was forgotten.
         bool unnamed = string.IsNullOrWhiteSpace(_p.Name)
-            || System.Text.RegularExpressions.Regex.IsMatch(_p.Name, @"^New recipe( \d+)?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            || System.Text.RegularExpressions.Regex.IsMatch(_p.Name, @"^New recipe( \(\d+\))?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         string? error = unnamed ? "Give the recipe a name."
             : !(_p.AcquisitionTime > 0) ? "Enter the acquisition time."
+            : _p.Offset == MapPatternOffset.Custom && !(double.IsFinite(_p.OffsetX) && double.IsFinite(_p.OffsetY)) ? "Enter the origin's X and Y."
             : ScanPatternGenerator.Validate(_p);
         if (error is null && _p.Pattern == MapPatternType.DiscretePoints && _badLines > 0)
             error = $"{_badLines} line{(_badLines == 1 ? "" : "s")} in the point list {(_badLines == 1 ? "is" : "are")} not \"x, y\".";
-        if (error is null) return;
+        // The outcome is set only when the recipe is complete: the callers read it, so a Cancel after a refused Save saves nothing.
+        if (error is null)
+        {
+            Outcome = outcome;
+            return;
+        }
         ErrorText.Text = error;
         ErrorText.Visibility = Visibility.Visible;
         args.Cancel = true;
@@ -334,7 +359,7 @@ public sealed partial class MapRecipeDialog : ContentDialog
         _p.Pattern = (MapPatternType)Math.Max(0, PatternCombo.SelectedIndex);
         _p.SizeX = Num(SizeXBox, _p.SizeX);
         _p.SizeY = Num(SizeYBox, _p.SizeY);
-        _p.HoleDiameter = Num(HoleBox, _p.HoleDiameter);
+        _p.HoleDiameter = Num(HoleBox, _p.HoleDiameter, HoleRow);
         _p.EdgeExclusion = Num(ExclBox, _p.EdgeExclusion);
         _p.Spacing = Num(SpacingBox, _p.Spacing);
         if (_p.Pattern is MapPatternType.SquareGrid or MapPatternType.RectangularGrid or MapPatternType.PolarGrid)
@@ -353,10 +378,10 @@ public sealed partial class MapRecipeDialog : ContentDialog
         }
         _p.Spacing2 = Num(Spacing2Box, _p.Spacing2);
         _p.HasFlat = FlatCheck.IsChecked == true;
-        _p.FlatWidth = Num(FlatWidthBox, _p.FlatWidth);
+        _p.FlatWidth = Num(FlatWidthBox, _p.FlatWidth, FlatRow);
         _p.Offset = (MapPatternOffset)Math.Max(0, OffsetCombo.SelectedIndex);
-        _p.OffsetX = Num(OffsetXBox, _p.OffsetX);
-        _p.OffsetY = Num(OffsetYBox, _p.OffsetY);
+        _p.OffsetX = Num(OffsetXBox, _p.OffsetX, CustomOffsetRow);
+        _p.OffsetY = Num(OffsetYBox, _p.OffsetY, CustomOffsetRow);
         _p.ZAlign = (MapZAlign)Math.Max(0, ZAlignCombo.SelectedIndex);
         _p.SaveImages = ImagesCheck.IsChecked == true;
         _p.MeasurementType = TypeCombo.SelectedIndex == 1 ? MapMeasurementType.TransmissionIntensity : MapMeasurementType.Ellipsometry;
@@ -366,9 +391,14 @@ public sealed partial class MapRecipeDialog : ContentDialog
         if (_p.Pattern == MapPatternType.DiscretePoints) _p.Points = ParsePoints(PointsBox.Text, out _badLines);
     }
 
-    /// <summary>A cleared box that is hidden keeps the last value, so it cannot block Save.</summary>
-    private static double Num(NumberBox box, double old) =>
-        double.IsNaN(box.Value) && box.Visibility != Visibility.Visible ? old : box.Value;
+    /// <summary>
+    /// A cleared box that is hidden (itself or its <paramref name="row"/>) keeps the last value, 0 if that was cleared too,
+    /// so it can neither block Save nor keep the recipe from being written (its file can't hold an empty number).
+    /// </summary>
+    private static double Num(NumberBox box, double old, FrameworkElement? row = null) =>
+        double.IsNaN(box.Value) && (box.Visibility != Visibility.Visible || row is { Visibility: not Visibility.Visible })
+            ? (double.IsNaN(old) ? 0 : old)
+            : box.Value;
 
     private void UpdateFields()
     {

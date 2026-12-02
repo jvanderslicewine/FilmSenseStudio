@@ -210,7 +210,10 @@ public static unsafe class Exports
     public static void Release(long handle)
     {
         if (Handles.TryRemove(handle, out var o) && o is Instrument i)
+        {
+            LastReading.TryRemove(handle, out _);
             try { i.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+        }
     }
 
     // ---- licensing (licensing spec §8.11): these work without a license -------------------------------------------------
@@ -323,8 +326,18 @@ public static unsafe class Exports
     public static int ModelAddLayerJson(long model, byte* materialJson, double thicknessNm, int fitThickness) => Licensed(() =>
     {
         using var doc = JsonDocument.Parse(Str(materialJson));
-        var layer = Get<FilmModel>(model).AddLayer(MaterialFrom(doc.RootElement), thicknessNm, fitThickness != 0);
-        if (doc.RootElement.TryGetProperty("name", out var name)) layer.Name = name.GetString() ?? layer.Name;
+        var e = doc.RootElement;
+        // read before the layer is added, so a bad name leaves the model as it was (a material given as a string has none)
+        string? name = e.ValueKind == JsonValueKind.Object && e.TryGetProperty("name", out var n)
+            ? n.ValueKind switch
+            {
+                JsonValueKind.String => n.GetString(),
+                JsonValueKind.Null => null,
+                _ => throw new ArgumentException("\"name\" must be a string."),
+            }
+            : null;
+        var layer = Get<FilmModel>(model).AddLayer(MaterialFrom(e), thicknessNm, fitThickness != 0);
+        if (name != null) layer.Name = name;
         return layer.Number;
     }, 0);
 
@@ -520,6 +533,7 @@ public static unsafe class Exports
     public static int InstrumentAlign(long instrument, double timeoutSeconds, IntPtr onReading) => Licensed(() =>
     {
         var cb = (delegate* unmanaged[Cdecl]<double, double, double, int, void>)onReading;
+        LastReading.TryRemove(instrument, out _);   // a poller sees this run's readings only
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Cancel);
         cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds > 0 ? timeoutSeconds : 120));
         var token = Cancel;
@@ -543,7 +557,8 @@ public static unsafe class Exports
     public static int InstrumentAlignment(long instrument, double* x, double* y, double* signal) => Licensed(() =>
     {
         Get<Instrument>(instrument);
-        if (!LastReading.TryGetValue(instrument, out var r)) throw new InvalidOperationException("No alignment reading yet.");
+        // no reading yet isn't a failure: a poller in a parallel loop mustn't overwrite fs_last_failure
+        if (!LastReading.TryGetValue(instrument, out var r)) return -1;
         if (x != null) *x = r.X;
         if (y != null) *y = r.Y;
         if (signal != null) *signal = r.Intensity;
@@ -551,20 +566,36 @@ public static unsafe class Exports
     }, -1);
 
     [UnmanagedCallersOnly(EntryPoint = "fs_instrument_calibrate", CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
-    public static int InstrumentCalibrate(long instrument, IntPtr confirm, IntPtr verbose, byte* resultJson, int len) => Licensed(() =>
+    public static int InstrumentCalibrate(long instrument, IntPtr confirm, IntPtr verbose, byte* resultJson, int len)
     {
-        var r = Get<Instrument>(instrument).CalibrateAsync(new Guide(instrument, confirm, Verbose(verbose)!), Cancel).GetAwaiter().GetResult();
-        Out(Json(w =>
+        CalibrationResult? result = null;
+        int ok = Licensed(() =>
         {
-            w.WriteStartObject();
-            w.WriteBoolean("succeeded", r.Succeeded); w.WriteBoolean("cancelled", r.Cancelled); w.WriteString("message", r.Message);
-            if (r.Rmse is { } x) Num(w, "rmse", x); if (r.OffSampleRmse is { } y) Num(w, "offSampleRmse", y);
-            w.WriteString("report", r.Report);
-            w.WriteEndObject();
-        }), resultJson, len);
-        if (!r.Succeeded) throw new InvalidOperationException(r.Message);
-        return 1;
-    }, 0);
+            LastReading.TryRemove(instrument, out _);   // a poller sees this run's readings only
+            result = Get<Instrument>(instrument).CalibrateAsync(new Guide(instrument, confirm, Verbose(verbose)!), Cancel).GetAwaiter().GetResult();
+            if (!result.Succeeded) throw new InvalidOperationException(result.Message);
+            return 1;
+        }, 0);
+        // result_json is written whatever happened. A call that ended without the calibration's outcome (no license, not
+        // connected, busy, connection lost) gets its error as the message and "error": true, so a wrapper can raise it; a
+        // cancel is an outcome, "cancelled" (Message words every cancel "Cancelled.")
+        var r = result ?? new CalibrationResult(false, _lastError == "Cancelled.", _lastError ?? "");
+        bool error = result == null && !r.Cancelled;
+        try
+        {
+            Out(Json(w =>
+            {
+                w.WriteStartObject();
+                w.WriteBoolean("succeeded", r.Succeeded); w.WriteBoolean("cancelled", r.Cancelled); w.WriteString("message", r.Message);
+                if (r.Rmse is { } x) Num(w, "rmse", x); if (r.OffSampleRmse is { } y) Num(w, "offSampleRmse", y);
+                w.WriteString("report", r.Report);
+                w.WriteBoolean("error", error);
+                w.WriteEndObject();
+            }), resultJson, len);
+        }
+        catch { /* never a crash in the caller */ }
+        return ok;
+    }
 
     /// <summary>The calibration's prompts through C callbacks: confirm(title, message) returns 1 to go on (NULL: go on,
     /// the caller has prompted already); alignment and progress go to the verbose lines.</summary>

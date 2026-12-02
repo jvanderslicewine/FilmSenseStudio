@@ -9,6 +9,9 @@ namespace FilmSenseStudio.Views;
 
 public sealed partial class OptionsPage : Page
 {
+    // While the page shows: the Simulation toggle follows a run ending (and the status bar's toggle).
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _simulationTimer;
+
     public OptionsPage()
     {
         InitializeComponent();
@@ -20,18 +23,57 @@ public sealed partial class OptionsPage : Page
         // a build that trusts no license key (every release before launch step L1) has no License page to open
         if (!Services.LicensingService.HasLicensing) LicensingHeader.Visibility = LicenseCard.Visibility = Visibility.Collapsed;
 
-        Loaded += (_, _) =>
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        RefreshTutorials();
+        // the License card says how this computer stands (a notice first); the License page has the rest
+        if (Services.LicensingService.HasLicensing && Services.LicensingService.Current?.View is { } license) LicenseCard.Description = license.Notice?.Text ?? license.Status.Text;
+        // PasswordBox has no two-way binding; seed from the credential locker once.
+        AnthropicKeyBox.Password = AiSettings.Current.AnthropicApiKey;
+        OpenAiKeyBox.Password = AiSettings.Current.OpenAiApiKey;
+        (DataContext as OptionsViewModel)?.RefreshAiGlass();   // the AI's prompt may have set it since
+
+        // App-wide events, only while the page shows: each visit builds a new page, and a handler left on them kept the
+        // old one alive.
+        TutorialProgressStore.Current.Changed -= OnTutorialsChanged;
+        TutorialProgressStore.Current.Changed += OnTutorialsChanged;
+        TutorialRegistry.Changed -= OnTutorialsChanged;
+        TutorialRegistry.Changed += OnTutorialsChanged;
+
+        if (_simulationTimer is null)
         {
-            RefreshTutorials();
-            // the License card says how this computer stands (a notice first); the License page has the rest
-            if (Services.LicensingService.HasLicensing && Services.LicensingService.Current?.View is { } license) LicenseCard.Description = license.Notice?.Text ?? license.Status.Text;
-            // PasswordBox has no two-way binding; seed from the credential locker once.
-            AnthropicKeyBox.Password = AiSettings.Current.AnthropicApiKey;
-            OpenAiKeyBox.Password = AiSettings.Current.OpenAiApiKey;
-            (DataContext as OptionsViewModel)?.RefreshAiGlass();   // the AI's prompt may have set it since
-        };
-        TutorialProgressStore.Current.Changed += (_, _) => DispatcherQueue.TryEnqueue(RefreshTutorials);
-        TutorialRegistry.Changed += (_, _) => DispatcherQueue.TryEnqueue(RefreshTutorials);
+            _simulationTimer = DispatcherQueue.CreateTimer();
+            _simulationTimer.Interval = System.TimeSpan.FromSeconds(1);
+            _simulationTimer.Tick += (_, _) => (DataContext as OptionsViewModel)?.RefreshSimulation();
+        }
+        _simulationTimer.Start();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e)
+    {
+        TutorialProgressStore.Current.Changed -= OnTutorialsChanged;
+        TutorialRegistry.Changed -= OnTutorialsChanged;
+        _simulationTimer?.Stop();
+    }
+
+    private void OnTutorialsChanged(object? sender, System.EventArgs e) => DispatcherQueue.TryEnqueue(RefreshTutorials);
+
+    // ---- Appearance: a theme change applies fully after a restart --------
+
+    private async void RestartNow_Click(object sender, RoutedEventArgs e)
+    {
+        // Closing ends a run without fetching or logging it: not while one goes on.
+        if (!App.CanSwitchSimulation)
+        {
+            await ShowMessageAsync("Restart", "Wait for the connection, or stop the measurement, map or calibration first.");
+            return;
+        }
+        if (!MainWindow.Restart())
+            await ShowMessageAsync("Restart", "FS Studio couldn't restart itself. Close it and open it again.");
     }
 
     // ---- Measurement history recycle bin ---------------------------------
@@ -45,12 +87,44 @@ public sealed partial class OptionsPage : Page
         if ((sender as FrameworkElement)?.Tag is MeasurementLogItem item) Bin?.Restore(item);
     }
 
-    private void BinDeleteForever_Click(object sender, RoutedEventArgs e)
+    private async void BinDeleteForever_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is MeasurementLogItem item) Bin?.DeletePermanently(item);
+        if ((sender as FrameworkElement)?.Tag is not MeasurementLogItem item || Bin is not { } bin) return;
+        if (await ConfirmDeleteAsync("Delete permanently?", $"Delete “{item.Title}” for good? This can't be undone."))
+            bin.DeletePermanently(item);
     }
 
-    private void EmptyBin_Click(object sender, RoutedEventArgs e) => Bin?.EmptyBin();
+    private async void EmptyBin_Click(object sender, RoutedEventArgs e)
+    {
+        if (Bin is not { } bin || bin.BinItems.Count == 0) return;
+        int n = bin.BinItems.Count;
+        if (await ConfirmDeleteAsync("Empty the recycle bin?",
+                $"Delete {n} measurement{(n == 1 ? "" : "s")} for good (a map's camera images too)? This can't be undone."))
+            bin.EmptyBin();
+    }
+
+    /// <summary>A permanent delete asks first (the flyout closes for the question).</summary>
+    private async System.Threading.Tasks.Task<bool> ConfirmDeleteAsync(string title, string text)
+    {
+        BinFlyout.Hide();
+        try
+        {
+            return await new ContentDialog
+            {
+                Title = title,
+                Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 440 },
+                PrimaryButtonText = "Delete",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = XamlRoot,
+            }.ShowAsync() == ContentDialogResult.Primary;
+        }
+        catch (System.Exception ex)
+        {
+            AppLog.Error("Recycle bin: the confirmation didn't show", ex);
+            return false;
+        }
+    }
 
     // ---- AI fit: the default glass substrate ------------------------------
 

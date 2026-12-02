@@ -160,7 +160,7 @@ public sealed partial class InstrumentUploadDialog : ContentDialog
         FsApiStatus.Busy => "The instrument is busy: it is measuring or calibrating, or its web page's upload dialog is open. Try again when it is idle.",
         FsApiStatus.BadArgument => _mode == FsUploadMode.UpdateSoftware
             ? "The instrument refused the package: it must be one FS-1_update file, and it must arrive intact."
-            : "The instrument refused a file: its name (no ' or / in it, not starting with a dot), its size (up to 200 MB), or it didn't arrive intact.",
+            : "The instrument refused a file: its name (no ' or / in it, not starting with a dot), its size (up to 64 MB), or it didn't arrive intact.",
         FsApiStatus.NotSupported or FsApiStatus.NotAvailable or FsApiStatus.UnknownCommand =>
             "This instrument's firmware can't take uploads from FS Studio (it needs 9.07). Upload it once with the instrument's web page (Settings ▸ Upload Files).",
         FsApiStatus.HardwareFault => "The instrument couldn't store the file.",

@@ -265,9 +265,10 @@
                                 HorizontalAlignment="Stretch"
                                 Header="Measurement type"
                                 SelectedIndex="{Binding MeasurementTypeIndex, Mode=TwoWay}"
-                                ToolTipService.ToolTip="What the instrument measures: ellipsometry (Psi/Delta, N/C/S) or transmission intensity.">
+                                ToolTipService.ToolTip="What the instrument measures: ellipsometry (Psi/Delta, N/C/S), transmission intensity, or the Mueller matrix (Single Point only).">
                                 <ComboBoxItem Content="Ellipsometry" />
                                 <ComboBoxItem Content="Transmission Intensity" />
+                                <ComboBoxItem Content="Mueller Matrix" />
                             </ComboBox>
                             <NumberBox
                                 Grid.Column="1"
@@ -294,6 +295,22 @@
                             IsChecked="{Binding HighAccuracy, Mode=TwoWay}"
                             ToolTipService.ToolTip="Each measurement averages the two polarizer zones (the FS-1's Zone Average). FS Studio sets it for each measurement; the instrument's own setting comes back after."
                             Visibility="{Binding ShowHighAccuracy, Converter={StaticResource BoolToVisibilityConverter}}" />
+                        <!--  Mueller matrix: measured at the 8 calibrated polarizer positions; shown on the Graphs panel's Mueller tab  -->
+                        <StackPanel
+                            Margin="0,-6,0,0"
+                            Spacing="2"
+                            Visibility="{Binding ShowStraightThrough, Converter={StaticResource BoolToVisibilityConverter}}">
+                            <CheckBox
+                                HorizontalAlignment="Center"
+                                Content="Straight-through"
+                                IsChecked="{Binding StraightThrough, Mode=TwoWay}"
+                                ToolTipService.ToolTip="The source and detector face each other, with the sample between them. Measured in the same frame as reflection (air reads as the identity matrix), with no alignment step first." />
+                            <TextBlock
+                                HorizontalAlignment="Center"
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="At each of 8 polarizer positions, for the time set" />
+                        </StackPanel>
 
                         <!--  ===== DYNAMIC MODE =================================================  -->
                         <StackPanel
@@ -613,7 +630,7 @@
                                     Command="{Binding StartCommand}"
                                     Style="{StaticResource AccentButtonStyle}"
                                     ToolTipService.ToolTip="{Binding MeasureToolTip}"
-                                    Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=Invert}">
+                                    Visibility="{Binding ShowCancel, Converter={StaticResource BoolToVisibilityConverter}, ConverterParameter=Invert}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <FontIcon FontSize="14" Glyph="&#xE768;" />
                                         <TextBlock Text="Measure" />
@@ -625,11 +642,11 @@
                                     MinHeight="40"
                                     HorizontalAlignment="Stretch"
                                     Command="{Binding StopCommand}"
-                                    ToolTipService.ToolTip="End the map after the current step; the points measured so far are kept in the measurement history"
-                                    Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibilityConverter}}">
+                                    ToolTipService.ToolTip="{Binding CancelToolTip}"
+                                    Visibility="{Binding ShowCancel, Converter={StaticResource BoolToVisibilityConverter}}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <FontIcon FontSize="14" Glyph="&#xE711;" />
-                                        <TextBlock Text="Cancel map" />
+                                        <TextBlock Text="{Binding CancelText}" />
                                     </StackPanel>
                                 </Button>
                             </Grid>
@@ -702,6 +719,12 @@
                     Text="No measurements yet. Every measurement is kept here automatically."
                     TextWrapping="Wrap"
                     Visibility="{Binding Log.IsEmpty, Converter={StaticResource BoolToVisibilityConverter}}" />
+                <!--  The history's own note (a save's outcome, a file that couldn't be read), connected or not: set in code  -->
+                <TextBlock
+                    x:Name="LogNote"
+                    FontSize="12"
+                    TextWrapping="Wrap"
+                    Visibility="Collapsed" />
 
                 <!--  The newest measurement, or all of them: one list, so every row lines up  -->
                 <ListView
@@ -1054,6 +1077,7 @@
             <Button
                 HorizontalAlignment="Stretch"
                 Click="CameraCalibration_Click"
+                IsEnabled="{Binding CanCalibrate}"
                 ToolTipService.ToolTip="Choose the camera, mark the measurement beam in its image, and calibrate the stage to it (for clicking on the image to move)"
                 Visibility="{Binding ShowCameraCalibration, Converter={StaticResource BoolToVisibilityConverter}}">
                 <StackPanel Orientation="Horizontal" Spacing="8">
@@ -1064,6 +1088,7 @@
             <Button
                 HorizontalAlignment="Stretch"
                 Click="SystemCalibration_Click"
+                IsEnabled="{Binding CanCalibrate}"
                 ToolTipService.ToolTip="Calibrate the instrument on the clean calibration wafer: load the wafer, align it to within ±0.02, then the instrument calibrates (firmware 9.x and later)"
                 Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibilityConverter}}">
                 <StackPanel Orientation="Horizontal" Spacing="8">

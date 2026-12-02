@@ -194,23 +194,35 @@ public static class TemplateMatcher
     private static (double X, double Y, double Score)? Refine(GrayFrame f, FeatureTemplate t, int x, int y, int d)
     {
         int tw = t.Width, th = t.Height;
-        var fine = new Ncc(ToDoubles(f.Pixels), f.Width, f.Height, ToDoubles(t.Pixels), tw, th);
         int fx0 = Math.Max(0, x - d - 1), fx1 = Math.Min(f.Width - tw, x + d + 1);
         int fy0 = Math.Max(0, y - d - 1), fy1 = Math.Min(f.Height - th, y + d + 1);
         if (fx1 < fx0 || fy1 < fy0) return null;
+        // Only the frame around the search, and the peak's neighbours, goes into the correlation: the whole of a large
+        // frame (in doubles, with its integral images) would be over 100 MB on every call.
+        int cx0 = Math.Max(0, fx0 - 1), cx1 = Math.Min(f.Width - tw, fx1 + 1);
+        int cy0 = Math.Max(0, fy0 - 1), cy1 = Math.Min(f.Height - th, fy1 + 1);
+        int cw = cx1 - cx0 + tw, ch = cy1 - cy0 + th;
+        var crop = new double[cw * ch];
+        for (int j = 0; j < ch; j++)
+        {
+            int src = (cy0 + j) * f.Width + cx0, dst = j * cw;
+            for (int i = 0; i < cw; i++) crop[dst + i] = f.Pixels[src + i];
+        }
+        var fine = new Ncc(crop, cw, ch, ToDoubles(t.Pixels), tw, th);
+        double At(int i, int j) => fine.At(i - cx0, j - cy0);   // frame positions
         int px = fx0, py = fy0;
         double best = double.NegativeInfinity;
         for (int j = fy0; j <= fy1; j++)
             for (int i = fx0; i <= fx1; i++)
             {
-                double s = fine.At(i, j);
+                double s = At(i, j);
                 if (s > best) { best = s; px = i; py = j; }
             }
 
         // Sub-pixel: a parabola through the peak and its neighbours, in each direction.
         double sx = 0, sy = 0;
-        if (px > 0 && px < f.Width - tw) sx = Vertex(fine.At(px - 1, py), best, fine.At(px + 1, py));
-        if (py > 0 && py < f.Height - th) sy = Vertex(fine.At(px, py - 1), best, fine.At(px, py + 1));
+        if (px > 0 && px < f.Width - tw) sx = Vertex(At(px - 1, py), best, At(px + 1, py));
+        if (py > 0 && py < f.Height - th) sy = Vertex(At(px, py - 1), best, At(px, py + 1));
         return (px + tw / 2 + sx, py + th / 2 + sy, best);
     }
 

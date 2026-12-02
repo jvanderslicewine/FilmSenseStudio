@@ -7,8 +7,9 @@ namespace FilmSenseStudio.ViewModels;
 /// <summary>
 /// The "aligned enough to proceed" gate shared by every alignment pop-up (before a measurement, and
 /// System Calibration's align step): AlignX and AlignY both within ±<see cref="Tolerance"/> with a
-/// usable signal, read from the measurement panel's live alignment. Call <see cref="Detach"/> when
-/// the pop-up closes.
+/// usable signal, read from the measurement panel's live alignment. Where the instrument aligns and checks
+/// the sample itself (System Calibration on a mapping stage) the gate is open and says so. Call <see cref="Detach"/>
+/// when the pop-up closes.
 /// </summary>
 public sealed partial class AlignmentGateViewModel : ObservableObject
 {
@@ -16,12 +17,16 @@ public sealed partial class AlignmentGateViewModel : ObservableObject
 
     private readonly MeasurementViewModel _meas;
     private readonly string _readyText;
+    private readonly string? _instrumentText;
 
     /// <param name="readyText">Status shown once aligned, e.g. "Aligned. Press Measure to continue."</param>
-    public AlignmentGateViewModel(MeasurementViewModel meas, string readyText)
+    /// <param name="instrumentText">The instrument aligns and checks the sample itself when the action starts (and says why when
+    /// it refuses): the gate is open and this is its status. Null: the ±<see cref="Tolerance"/> gate.</param>
+    public AlignmentGateViewModel(MeasurementViewModel meas, string readyText, string? instrumentText = null)
     {
         _meas = meas;
         _readyText = readyText;
+        _instrumentText = instrumentText;
         _meas.PropertyChanged += OnMeasurementChanged;
     }
 
@@ -31,10 +36,11 @@ public sealed partial class AlignmentGateViewModel : ObservableObject
     public bool XWithin => AlignReady && Math.Abs(_meas.AlignX) <= Tolerance;
     public bool YWithin => AlignReady && Math.Abs(_meas.AlignY) <= Tolerance;
     public bool SignalOk => AlignReady && _meas.AveIntensity >= 1;
-    public bool AlignmentOk => XWithin && YWithin && SignalOk;
+    public bool AlignmentOk => _instrumentText != null || XWithin && YWithin && SignalOk;
 
     public string StatusText =>
         !string.IsNullOrEmpty(_meas.AlignError) ? _meas.AlignError
+        : _instrumentText != null ? _instrumentText
         : !_meas.IsAligning ? "Starting alignment…"
         : _meas.IsAlignPreparing ? "Homing the polarizer and starting alignment…"
         : !SignalOk ? "The signal is too low. Check that the sample is in place and the beam reaches it."
@@ -49,15 +55,26 @@ public sealed partial class AlignmentGateViewModel : ObservableObject
         if (e.PropertyName is nameof(MeasurementViewModel.AlignX) or nameof(MeasurementViewModel.AlignY)
             or nameof(MeasurementViewModel.AveIntensity) or nameof(MeasurementViewModel.IsAligning)
             or nameof(MeasurementViewModel.IsAlignPreparing) or nameof(MeasurementViewModel.AlignError))
-        {
-            OnPropertyChanged(nameof(AlignReady));
-            OnPropertyChanged(nameof(XWithin));
-            OnPropertyChanged(nameof(YWithin));
-            OnPropertyChanged(nameof(SignalOk));
-            OnPropertyChanged(nameof(AlignmentOk));
-            OnPropertyChanged(nameof(StatusText));
-            Changed?.Invoke(this, EventArgs.Empty);
-        }
+            Raise();
+    }
+
+    private void Raise()
+    {
+        OnPropertyChanged(nameof(AlignReady));
+        OnPropertyChanged(nameof(XWithin));
+        OnPropertyChanged(nameof(YWithin));
+        OnPropertyChanged(nameof(SignalOk));
+        OnPropertyChanged(nameof(AlignmentOk));
+        OnPropertyChanged(nameof(StatusText));
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Follows the live alignment again after <see cref="Detach"/> (e.g. only while a dialog shows), catching up at once.</summary>
+    public void Attach()
+    {
+        _meas.PropertyChanged -= OnMeasurementChanged;   // never twice
+        _meas.PropertyChanged += OnMeasurementChanged;
+        Raise();
     }
 
     public void Detach() => _meas.PropertyChanged -= OnMeasurementChanged;

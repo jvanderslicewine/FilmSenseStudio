@@ -19,7 +19,11 @@ public enum OpticalAxis { Both, XY, Z }
 public sealed record FitOutcome(
     bool Succeeded, double Mse, IReadOnlyList<(string Name, double Value)> Parameters,
     IReadOnlyDictionary<string, double> Errors = null,
-    IReadOnlyDictionary<string, double> PerSampleMse = null);
+    IReadOnlyDictionary<string, double> PerSampleMse = null)
+{
+    /// <summary>Why a failed fit fitted nothing, for the status line (null when there is nothing to say).</summary>
+    public string Message { get; init; }
+}
 
 /// <summary>A stored model state (before/after a fit) the user can revert to.</summary>
 public sealed class ModelSnapshot
@@ -74,10 +78,11 @@ public sealed partial class AnalysisSession
     public List<IntensityData> PerSampleGeneratedIntensity { get; } = new();
 
     /// <summary>
-    /// "Smooth Plot": when enabled, <see cref="GenerateAsync"/> also computes the model on a DENSE
-    /// wavelength grid (2 nm for parameterized layers, never finer than the coarsest tabulated layer's
-    /// own grid), so the spectral view can draw the model as a smooth curve with the multi-wavelength
-    /// measured data as circles. Set by the graph options toggle; the toggle regenerates.
+    /// "Smooth Plot": when enabled, <see cref="GenerateAsync"/> also computes the model on a DENSE 1 nm
+    /// grid across the measured range, whatever the layers' own grids, with the LED lineshapes interpolated
+    /// between the real LEDs (<see cref="ComputeSmoothGenerated"/>), so the spectral view can draw the model
+    /// as a smooth curve with the multi-wavelength measured data as circles. Set by the graph options toggle;
+    /// the toggle regenerates.
     /// </summary>
     public bool SmoothPlotEnabled { get; set; }
 
@@ -89,12 +94,6 @@ public sealed partial class AnalysisSession
     public List<EllipsometryData> PerSampleSmoothGenerated { get; } = new();
     public RefractiveIndexData RefractiveIndex { get; private set; }
     public string LastFileName { get; private set; } = string.Empty;
-
-    /// <summary>
-    /// True when the most recently opened file stored Delta in a -180..180 branch and was re-wrapped
-    /// into the canonical [-90, 270) range. The UI uses this to inform the user after opening.
-    /// </summary>
-    public bool LastDeltaRewrapped { get; private set; }
 
     /// <summary>The active sample's intensity (R/T) data, when the active sample is reflectance/transmittance.</summary>
     public IntensityData MeasuredIntensity => Store.ActiveSample?.Intensity;
@@ -129,6 +128,24 @@ public sealed partial class AnalysisSession
 
     /// <summary>True when fitting/generation should use the multi-sample (Store-driven) path.</summary>
     private bool UseMsaPath => Store.Count > 1 || HasIntensitySamples;
+
+    /// <summary>The samples a fit uses: those marked for fitting, reflectance/transmittance only while the intensity fit
+    /// is on (otherwise they are shown, not fitted). Every fit and RMSE takes its samples from here, so they agree.</summary>
+    private List<SampleEntry> FitSampleSet(ModelObject model = null)
+    {
+        var fitSamples = Store.GetFitSamples();
+        if (!((model ?? Model)?.IntensityFitEnabled ?? false))
+            fitSamples = fitSamples.Where(s => !s.IsIntensity).ToList();
+        return fitSamples;
+    }
+
+    /// <summary>The joint fit of <paramref name="fitSamples"/> over all the samples <paramref name="all"/> (the store, in
+    /// order): a cross-sample reference names a sample by its store position ("@S2" is the third sample, fitted or not),
+    /// so the samples left out of the fit stay in the list without weight.</summary>
+    private static OptimizeMSA JointFit(List<SampleEntry> all, List<SampleEntry> fitSamples, int maxIter = 100, bool useRange = false) =>
+        fitSamples.Count == all.Count
+            ? new OptimizeMSA(fitSamples, maxIter, useRange)
+            : new OptimizeMSA(all, maxIter, useRange, inFit: fitSamples);
 
     /// <summary>Layer index (list index) whose optical constants are plotted in the n/k view.</summary>
     public int OpticalPropertiesLayerIndex { get; set; } = -1;
@@ -212,6 +229,24 @@ public sealed partial class AnalysisSession
     /// repeated clicks keep stepping back instead of bouncing between the two newest states. Any new snapshot resets it.</summary>
     private int _resetCursor = -1;
 
+    /// <summary>The snapshot at <see cref="_resetCursor"/> and the history's length when it was set: the cursor only holds
+    /// while both are unchanged (System Model snapshots, a history swapped on entering or leaving the mode, or a cleared one
+    /// would leave it pointing elsewhere).</summary>
+    private ModelSnapshot _resetCursorSnapshot;
+    private int _resetCursorCount;
+
+    private void SetResetCursor(int index)
+    {
+        _resetCursor = index >= 0 && index < History.Count ? index : -1;
+        _resetCursorSnapshot = _resetCursor >= 0 ? History[_resetCursor] : null;
+        _resetCursorCount = History.Count;
+    }
+
+    /// <summary><see cref="_resetCursor"/>, or -1 once the history has changed since it was set.</summary>
+    private int ValidResetCursor =>
+        _resetCursor >= 0 && _resetCursor < History.Count && History.Count == _resetCursorCount
+        && ReferenceEquals(History[_resetCursor], _resetCursorSnapshot) ? _resetCursor : -1;
+
     /// <summary>Safety cap on point-by-point n,k -> auto-oscillator refinement passes in the multi-step
     /// extraction. The loop normally stops earlier, when the MSE stops improving (see
     /// <see cref="NkPatience"/>/<see cref="NkMinRelGain"/>); this is just a backstop.</summary>
@@ -244,6 +279,19 @@ public sealed partial class AnalysisSession
 
     private FitOutcome _lastOutcome;
 
+    /// <summary>Raised when the last fit's results no longer belong to the data (other data, or a project without a fit, was
+    /// opened): the Results panel and the fit status clear.</summary>
+    public event EventHandler LastFitCleared;
+
+    /// <summary>The last fit's results go with the data they were fit on: other data drops them, so a project saved after
+    /// it does not carry them as its own.</summary>
+    private void ForgetLastFit()
+    {
+        if (_lastOutcome == null) return;
+        _lastOutcome = null;
+        LastFitCleared?.Invoke(this, EventArgs.Empty);
+    }
+
     /// <summary>
     /// Wavelengths (nm) over which the point-by-point n,k expansion holds k pinned to 0 - the film's
     /// transparent (Cauchy) range, set just before the multi-step extraction's expansion stage so a
@@ -256,35 +304,6 @@ public sealed partial class AnalysisSession
     public List<ModelSnapshot> History { get; } = new();
 
     public event EventHandler HistoryChanged;
-
-    /// <summary>Nominal angle of incidence (deg) of the active measurement (ellipsometry or R/T).</summary>
-    public double NominalAngle
-    {
-        get
-        {
-            if (MeasuredData?.AnglesOfIncidence.Count > 0) return MeasuredData.AnglesOfIncidence[0];
-            if (MeasuredIntensity?.AnglesOfIncidence.Count > 0) return MeasuredIntensity.AnglesOfIncidence[0];
-            return 65.0;
-        }
-        set
-        {
-            if (MeasuredData != null && MeasuredData.AnglesOfIncidence.Count > 0)
-            {
-                MeasuredData.AnglesOfIncidence[0] = value;
-                if (MeasuredData.SelectedAngles.Count > 0) MeasuredData.SelectedAngles[0] = value;
-                else MeasuredData.SelectedAngles = new List<double> { value };
-                return;
-            }
-
-            var intensity = MeasuredIntensity;
-            if (intensity != null && intensity.AnglesOfIncidence.Count > 0)
-            {
-                intensity.AnglesOfIncidence[0] = value;
-                if (intensity.SelectedAngles.Count > 0) intensity.SelectedAngles[0] = value;
-                else intensity.SelectedAngles = new List<double> { value };
-            }
-        }
-    }
 
     public bool IsMultiSample => Store.Count > 1;
 
@@ -366,6 +385,9 @@ public sealed partial class AnalysisSession
         // Record every model change to the review log (in addition to the labelled snapshots).
         ModelChanged += (_, _) => LogOnModelChanged();
         ModelChanged += (_, _) => RecordUndoPoint();
+        // A new set of samples starts a new undo baseline at once (older entries can't restore into it), so the first
+        // edit after it is undoable.
+        SamplesChanged += (_, _) => RecordUndoPoint();
     }
 
     /// <summary>Requests the spectral plots zoom to a wavelength window (nm); used by the expanding extraction.</summary>
@@ -383,16 +405,23 @@ public sealed partial class AnalysisSession
             LoadDynamicSeries(data, System.IO.Path.GetFileName(filePath));
             return;
         }
+        LoadFsData(data, System.IO.Path.GetFileName(filePath));
+    }
 
+    /// <summary>The opened file's data (read first, so a file that can't be read says so at once).</summary>
+    private void LoadFsData(EllipsometryData data, string fileName)
+    {
+        if (DeferLoad(() => LoadFsData(data, fileName))) return;   // after the running fit
+
+        ForgetLastFit();      // first: leaving multi-sample mode below posts its own note
+        ClearSystemModel();   // before the data defaults: leaving System Model mode puts the analysis model back
         ApplyLedDefaultForData(data);
         MeasuredData = data;
-        GeneratedData = null;
-        PerSampleGenerated.Clear();
+        ClearGeneratedCurves();
         ClearStoreForSingle();
         ClearMap();
         ClearNkComparisonsSilently();
-        LastDeltaRewrapped = false;
-        LastFileName = System.IO.Path.GetFileName(filePath);
+        LastFileName = fileName;
 
         MeasuredChanged?.Invoke(this, EventArgs.Empty);
         SamplesChanged?.Invoke(this, EventArgs.Empty);
@@ -424,17 +453,16 @@ public sealed partial class AnalysisSession
         if (map == null || map.Points.Count == 0)
             throw new FsDataParser.FsParseException("Mapping file contains no measurement points.");
         selected = Math.Clamp(selected, 0, map.Points.Count - 1);
+        if (DeferLoad(() => LoadMap(map, label, selected))) return;   // after the running fit
 
+        ForgetLastFit();   // first: leaving multi-sample mode below posts its own note
         // A map replaces any loaded dynamic series (the other open paths do this through ClearMap).
         ClearDynamic();
         CurrentMap = map;
         ApplyLedDefaultForData(map.ToEllipsometryData(selected));
-        GeneratedData = null;
-        PerSampleGenerated.Clear();
-        PerSampleGeneratedIntensity.Clear();
+        ClearGeneratedCurves();
         ClearStoreForSingle();
         ClearNkComparisonsSilently();
-        LastDeltaRewrapped = false;
         LastFileName = label;
 
         _selectedMapPoints.Clear();
@@ -461,16 +489,14 @@ public sealed partial class AnalysisSession
     /// </summary>
     public void BeginLiveMap(MapData map, string label)
     {
+        if (DeferLoad(() => BeginLiveMap(map, label))) return;   // after the running fit (its points wait with it)
         map.IsLive = true;
         ClearDynamic();
         CurrentMap = map;
         MeasuredData = null;
-        GeneratedData = null;
-        PerSampleGenerated.Clear();
-        PerSampleGeneratedIntensity.Clear();
+        ClearGeneratedCurves();
         ClearStoreForSingle();
         ClearNkComparisonsSilently();
-        LastDeltaRewrapped = false;
         LastFileName = label;
         _selectedMapPoints.Clear();
         MapChanged?.Invoke(this, EventArgs.Empty);
@@ -500,12 +526,27 @@ public sealed partial class AnalysisSession
     /// <summary>Adds a measured point to the live map and shows it (it becomes the selected point).</summary>
     public void AppendLiveMapPoint(MapData map, MapPoint point)
     {
+        // Behind data that waits for a running fit (the map's own start among it), in order. A fit the user runs during
+        // the map goes on: the new point is only not selected under it (SelectMapPoints).
+        if (_deferredLoads != null)
+        {
+            QueueLoad(() => AppendLiveMapPoint(map, point));
+            return;
+        }
         map.Points.Add(point);   // kept even when the user opened something else meanwhile: the map is still saved
         map.InvalidateLineScan();
         if (map.FitMse != null)
         {
             map.FitResultValues.Add(null);
             map.FitMse.Add(double.NaN);
+        }
+        if (map.Points.Count == 1)
+        {
+            // The live fit's model copies were taken before any data: they get the LED default of the data, as the
+            // model does below (Film Sense data carries its LED lineshapes).
+            bool led = map.ToEllipsometryData(0).LedLineshapes is { Count: > 0 };
+            if (_liveMapFitModel != null) _liveMapFitModel.LedCorrectionEnabled = led;
+            if (map.FitModel != null) map.FitModel.LedCorrectionEnabled = led;
         }
         if (!ReferenceEquals(map, CurrentMap)) return;
         if (map.Points.Count == 1) ApplyLedDefaultForData(map.ToEllipsometryData(0));   // as opening a map does
@@ -519,6 +560,7 @@ public sealed partial class AnalysisSession
     /// </summary>
     public async Task FitLiveMapPointAsync(MapData map, MapPoint point)
     {
+        await WhenDataLoadedAsync();   // the map's start and this point, when they waited for a running fit
         var model = _liveMapFitModel;
         if (model == null) return;
         int idx = map.Points.IndexOf(point);
@@ -526,12 +568,13 @@ public sealed partial class AnalysisSession
 
         // Built here: the worker must not read the point list while the next point is added to it.
         var data = map.ToEllipsometryData(idx);
+        data.SelectedRange = SliceFitRange();   // the window and unticked LEDs of the point fit
         Dictionary<string, double> vals;
         double mse;
         try
         {
             var guard = _liveMapGuard ??= new SeedGuard();
-            (vals, mse) = await Task.Run(() => guard.Fit(model, () => new Optimize(data, model, maxIter: 100).RunFit(), r => r.Item2));
+            (vals, mse) = await Task.Run(() => guard.Fit(model, () => new Optimize(data, model, maxIter: 100, useRangeFilter: true).RunFit(), r => r.Item2));
         }
         catch (Exception ex)
         {
@@ -555,6 +598,7 @@ public sealed partial class AnalysisSession
     /// <summary>The live map is complete (or stopped): final results refresh, and the model shows the last point's fit.</summary>
     public async Task EndLiveMapAsync(MapData map)
     {
+        await WhenDataLoadedAsync();   // the map's start and points, when they waited for a running fit
         var model = _liveMapFitModel;
         _liveMapFitModel = null;
         map.IsLive = false;   // drawn as any map from now on
@@ -567,7 +611,9 @@ public sealed partial class AnalysisSession
         MapResultsChanged?.Invoke(this, EventArgs.Empty);
 
         int last = map.FitResultValues?.FindLastIndex(v => v != null) ?? -1;
-        if (model != null && last >= 0)
+        // Only into the model the map was fitted with: another model opened during a long run keeps its own values (and
+        // a fit running now keeps its own).
+        if (model != null && last >= 0 && MayChangeModel && StructureSignature(Model) == StructureSignature(map.FitModel))
         {
             var all = Optimize.CollectAllParamsForModel(Model);
             for (int k = 0; k < map.FitResultNames.Count; k++)
@@ -597,7 +643,7 @@ public sealed partial class AnalysisSession
     public void SelectMapPoints(IReadOnlyList<int> indices)
     {
         var map = CurrentMap;
-        if (map == null) return;
+        if (map == null || !MayChangeModel) return;   // a running fit works on the selected points' data and samples
 
         var valid = (indices ?? Array.Empty<int>())
             .Where(i => i >= 0 && i < map.Points.Count)
@@ -608,9 +654,7 @@ public sealed partial class AnalysisSession
         _selectedMapPoints.Clear();
         _selectedMapPoints.AddRange(valid);
 
-        GeneratedData = null;
-        PerSampleGenerated.Clear();
-        PerSampleGeneratedIntensity.Clear();
+        ClearGeneratedCurves();
 
         if (valid.Count == 1)
         {
@@ -627,6 +671,7 @@ public sealed partial class AnalysisSession
                 Store.AddSample(data, map.FileName, model);
                 // Chip label is the point's (x, y); AddSample would mangle it as a file name.
                 Store.Samples[Store.Count - 1].Label = map.PointLabel(valid[k]);
+                Store.Samples[Store.Count - 1].PointIndex = valid[k];   // deleting a point takes only its own sample
             }
 
             MeasuredData = Store.ActiveSample?.Data;
@@ -652,6 +697,7 @@ public sealed partial class AnalysisSession
     private void ClearDynamic()
     {
         ClearSystemModel();   // every load path that leaves dynamic data also leaves System Model mode
+        ClearMueller();       // and the Mueller matrix view
         if (CurrentDynamic == null && _dynamicFitResults == null) return;
         CurrentDynamic = null;
         _selectedDynamicIndex = 0;
@@ -676,13 +722,13 @@ public sealed partial class AnalysisSession
     /// </summary>
     public void ClearForNewMeasurement()
     {
+        if (DeferLoad(ClearForNewMeasurement)) return;   // a running fit stops first; the clear follows when it has
         _lastOutcome = null;
         ClearedForNewMeasurement?.Invoke(this, EventArgs.Empty);   // first: leaving multi-sample mode below posts its own note
         MeasuredData = null;
         ClearGeneratedCurves();
         ClearStoreForSingle();      // before ClearMap: the dynamic views see single-sample mode when the series goes
         ClearNkComparisonsSilently();
-        LastDeltaRewrapped = false;
         LastFileName = string.Empty;
         ClearMap();                 // the map and its selection (MapChanged), the dynamic series and its fit results, System Model mode
         MeasuredChanged?.Invoke(this, EventArgs.Empty);
@@ -696,25 +742,29 @@ public sealed partial class AnalysisSession
     /// (<see cref="MeasuredData"/>), so the spectral view + Fit operate on the selected point while the
     /// Dynamic plot/stats still see every point. Mirrors <see cref="OpenMapData"/>'s point auto-select.
     /// </summary>
-    public void LoadDynamicSeries(EllipsometryData full, string label, int initialIndex = -1)
+    public void LoadDynamicSeries(EllipsometryData full, string label, int initialIndex = -1) =>
+        LoadDynamicSeries(full, label, initialIndex, dataDefaults: true);
+
+    /// <param name="dataDefaults">False for a simulation (see <see cref="LoadMeasuredData(EllipsometryData, string, bool)"/>).</param>
+    private void LoadDynamicSeries(EllipsometryData full, string label, int initialIndex, bool dataDefaults)
     {
-        if (full == null) return;
+        if (full == null || DeferLoad(() => LoadDynamicSeries(full, label, initialIndex, dataDefaults))) return;   // after the running fit
         if (full.DynamicTimes is not { Length: > 1 })
         {
             // Not actually a multi-point series — load it as ordinary measured data.
-            LoadMeasuredData(full, label);
+            LoadMeasuredData(full, label, dataDefaults);
             return;
         }
 
+        ForgetLastFit();            // first: leaving multi-sample mode below posts its own note
         ClearMap();                 // also clears any prior dynamic series
-        GeneratedData = null;
-        PerSampleGenerated.Clear();
+        ClearGeneratedCurves();
         ClearStoreForSingle();
         ClearNkComparisonsSilently();
         LastFileName = string.IsNullOrWhiteSpace(label) ? "Dynamic" : label;
 
         CurrentDynamic = full;
-        ApplyLedDefaultForData(full);
+        ApplyLedDefaultForData(full, setLed: dataDefaults);
         int count = full.DynamicTimes.Length;
         // Default to the LAST point (the most recent / most-converged state); -1 means "auto".
         _selectedDynamicIndex = initialIndex < 0 ? count - 1 : Math.Clamp(initialIndex, 0, count - 1);
@@ -735,26 +785,26 @@ public sealed partial class AnalysisSession
     {
         var full = CurrentDynamic;
         if (full?.DynamicTimes is not { Length: > 1 }) return;
+        // While a fit runs on the live model (a dynamic fit walks the series in it) only the cursor and the data move:
+        // another point's values must not go into the model being fitted, nor the samples change under it.
+        bool busy = !MayChangeModel;
+        if (busy && Store.Count > 0) return;
         i = Math.Clamp(i, 0, full.DynamicTimes.Length - 1);
         _selectedDynamicIndex = i;
 
-        PerSampleGenerated.Clear();
+        ClearGeneratedCurves();   // the last point's curves (Smooth Plot too) never draw over this one's data
         ClearStoreForSingle();
         MeasuredData = SliceDynamicDataset(full, i, VisibleRangeMin, VisibleRangeMax);
 
         // When a per-time fit exists (simulated truth or a real dynamic fit), move the model to this
-        // time slice's parameter values and recompute the overlay SYNCHRONOUSLY, swapping it in atomically
+        // time slice's parameter values and recompute the overlay SYNCHRONOUSLY (before the change events)
         // — so the model curve tracks the slider smoothly instead of blanking then repopulating (which
-        // reads as a distracting flash during playback). Without fit results, keep the old behavior.
-        if (_dynamicFitResults != null)
+        // reads as a distracting flash during playback). Without fit results the curve waits for the next generate.
+        if (_dynamicFitResults != null && !busy)
         {
             ApplyDynamicFitPointToModel(i);
             NotifyParameterValuesChanged();   // reflect this slice's values in the layer editor (values update live)
             RegenerateGeneratedNow();
-        }
-        else
-        {
-            GeneratedData = null;
         }
 
         DynamicSelectionChanged?.Invoke(this, EventArgs.Empty);
@@ -833,10 +883,9 @@ public sealed partial class AnalysisSession
             .ToList();
         if (valid.Count == 0) return;
         if (valid.Count == 1) { SetSelectedDynamicPoint(valid[0]); return; }
+        if (!MayChangeModel) return;   // no new samples under a running fit
 
-        GeneratedData = null;
-        PerSampleGenerated.Clear();
-        PerSampleGeneratedIntensity.Clear();
+        ClearGeneratedCurves();
         Store.Clear();
 
         for (int k = 0; k < valid.Count; k++)
@@ -846,6 +895,7 @@ public sealed partial class AnalysisSession
             Store.AddSample(data, LastFileName, model);
             double t = full.DynamicTimes[valid[k]];
             Store.Samples[Store.Count - 1].Label = double.IsNaN(t) ? $"pt {valid[k] + 1}" : $"t={t:0.##}s";
+            Store.Samples[Store.Count - 1].PointIndex = valid[k];   // deleting a point takes only its own sample
         }
 
         _selectedDynamicIndex = valid[0];
@@ -859,13 +909,15 @@ public sealed partial class AnalysisSession
 
     /// <summary>
     /// Removes one time point from the loaded dynamic series (e.g. an outlier), together with its stored channels and
-    /// dynamic fit results. <paramref name="selection"/> (the selected points) shifts past it and never ends up empty.
+    /// dynamic fit results. <paramref name="selection"/> (the selected points) shifts past it and never ends up empty;
+    /// in multi-sample mode on selected points the samples are the selection, and only the deleted point's own sample goes.
     /// A series keeps at least two points.
     /// </summary>
     public void DeleteDynamicPoint(int index, IReadOnlyList<int> selection)
     {
         var full = CurrentDynamic;
         if (full?.DynamicTimes is not { Length: > 2 } times || index < 0 || index >= times.Length) return;
+        if (!MayChangeModel) return;   // a running dynamic fit walks this series (and stores its results by index)
 
         static double[] Without(double[] a, int i) =>
             a != null && i < a.Length ? a.Where((_, k) => k != i).ToArray() : a;
@@ -892,6 +944,19 @@ public sealed partial class AnalysisSession
             DynamicResultsChanged?.Invoke(this, EventArgs.Empty);
         }
 
+        // Multi-sample mode on the selected points: only the deleted point's sample goes, and the others keep their own
+        // models and per-sample values (selecting the points again would make every sample a copy of the active model).
+        if (ShiftPointSamples(index, out var gone))
+        {
+            _selectedDynamicIndex = Store.Samples.Where(s => s != gone).Min(s => s.PointIndex);
+            foreach (var s in Store.Samples)   // a point without a time is named by its place in the series
+                if (s != gone && double.IsNaN(full.DynamicTimes[s.PointIndex])) s.Label = $"pt {s.PointIndex + 1}";
+            if (gone != null) RemoveSample(gone);
+            DynamicSelectionChanged?.Invoke(this, EventArgs.Empty);
+            MeasuredChanged?.Invoke(this, EventArgs.Empty);   // the series has a point less (the time slider)
+            return;
+        }
+
         var newSel = (selection ?? new[] { _selectedDynamicIndex })
             .Where(i => i != index)
             .Select(i => i > index ? i - 1 : i)
@@ -907,6 +972,7 @@ public sealed partial class AnalysisSession
     {
         var map = CurrentMap;
         if (map == null || index < 0 || index >= map.Points.Count || map.Points.Count <= 1) return;
+        if (!MayChangeModel) return;   // a running map fit stores its results by point index
 
         map.Points.RemoveAt(index);
         map.InvalidateLineScan();
@@ -914,6 +980,17 @@ public sealed partial class AnalysisSession
             map.FitResultValues.RemoveAt(index);
         if (map.FitMse != null && index < map.FitMse.Count)
             map.FitMse.RemoveAt(index);
+
+        // Multi-sample mode on the selected points: only the deleted point's sample goes, as for a dynamic point.
+        if (ShiftPointSamples(index, out var gone))
+        {
+            _selectedMapPoints.Clear();
+            _selectedMapPoints.AddRange(Store.Samples.Where(s => s != gone).Select(s => s.PointIndex));
+            MapResultsChanged?.Invoke(this, EventArgs.Empty);
+            if (gone != null) RemoveSample(gone);
+            MapSelectionChanged?.Invoke(this, EventArgs.Empty);
+            return;
+        }
 
         // Shift the selection past the removed point; never end up with nothing selected.
         var newSel = _selectedMapPoints
@@ -929,33 +1006,59 @@ public sealed partial class AnalysisSession
     }
 
     /// <summary>
-    /// Sequential map fit: fits the model to one point at a time, each point starting from the
-    /// previous point's fitted values. Per-point fitted parameters and MSE are stored on the map
-    /// (shown as map quantities, replacing the file's stored results).
-    ///
-    /// The selection highlight follows the point currently being fitted (lightweight: markers
-    /// only, no sample materialization), and <see cref="MapResultsChanged"/> (which triggers a
-    /// full heatmap rebuild in the hosts) is throttled to ~1 Hz so the UI work cannot serialize
-    /// with and dominate the fits. Honors <paramref name="ct"/> between points.
+    /// Point <paramref name="index"/> of the map or dynamic series was deleted while the samples are its selected points
+    /// (multi-sample mode): the later points' samples move down past it, and <paramref name="gone"/> is the deleted point's
+    /// own sample (null when it was not selected). False, with nothing changed, when a sample is a dataset of its own (an
+    /// appended file): the points are then selected again.
     /// </summary>
+    private bool ShiftPointSamples(int index, out SampleEntry gone)
+    {
+        gone = null;
+        if (Store.Count < 2 || Store.Samples.Any(s => s.PointIndex < 0)) return false;
+        foreach (var s in Store.Samples)
+        {
+            if (s.PointIndex == index) gone = s;
+            else if (s.PointIndex > index) s.PointIndex--;
+        }
+        return true;
+    }
+
     /// <summary>Per-point timing log of the most recent map fit (for performance diagnostics).</summary>
     public static string MapFitTimingLogPath =>
         System.IO.Path.Combine(System.IO.Path.GetTempPath(), "FilmSenseStudio_mapfit_timing.log");
 
+    /// <summary>
+    /// Map fit: point 0 is fitted first from the live model, then the other points are fitted in parallel, each worker
+    /// on its own model copy seeded from point 0's result and warm-starting from its previous point (<see cref="SeedGuard"/>). Every point is
+    /// fitted on the session's window and ticked LEDs. Only throttled progress text reaches the UI during the fit (no
+    /// highlight walk); the per-point values and RMSE go onto the map at the end (shown as map quantities, replacing the
+    /// file's stored results), the live model is left at the last fitted point and that point is selected. A cancel
+    /// (<paramref name="ct"/>) keeps the points already fitted. Returns how many points were fitted.
+    /// </summary>
     public async Task<int> FitMapAsync(Action<string> progress = null, System.Threading.CancellationToken ct = default)
     {
         var map = CurrentMap;
         if (map == null || map.Points.Count == 0)
             throw new InvalidOperationException("No mapping data loaded.");
+        if (Model == null || Model.Layers.Count == 0)
+            throw new InvalidOperationException("Load a model before fitting the map.");
+        if (map.IsLive)
+            throw new InvalidOperationException("The map is still being measured: fit it when the measurement has finished.");
+        using var op = BeginOperation();
+        ct = op.Cancellable(ct);
 
         // The map fit analyzes one point at a time: it ends multi-sample mode up front (fixing the parameters a
         // multi-sample fit shared), not when it finally selects the last point.
         if (Store.Count > 1) ClearStoreForSingle();
 
+        // Every point is fitted on the window and unticked LEDs a point's own fit uses (taken now, on the UI thread).
+        var range = SliceFitRange();
+
+        // Every point's data is built here, so the workers never read the point list; the results go onto the map
+        // only at the end (a fit that fails keeps the map's previous results).
         int n = map.Points.Count;
-        map.FitResultNames = new List<string>();
-        map.FitResultValues = Enumerable.Repeat<double[]>(null, n).ToList();
-        map.FitMse = Enumerable.Repeat(double.NaN, n).ToList();
+        var pointData = Enumerable.Range(0, n).Select(map.ToEllipsometryData).ToArray();
+        var resultNames = new List<string>();
 
         // Timing diagnostics: separates the fit itself (and its LM iteration count) from data
         // prep and the UI work between fits, plus managed-memory growth.
@@ -969,7 +1072,7 @@ public sealed partial class AnalysisSession
         var swTotal = System.Diagnostics.Stopwatch.StartNew();
         var model = Model;
         var entries = new MapPointFit[n];
-        map.FitModel = ModelClone.DeepClone(model);
+        var fitModel = ModelClone.DeepClone(model);
 
         // Point 0 is fit synchronously from the live model: its converged result seeds every
         // parallel worker below (the map varies smoothly across the wafer, so this replaces the
@@ -979,9 +1082,7 @@ public sealed partial class AnalysisSession
         _selectedMapPoints.Add(0);
         MapSelectionChanged?.Invoke(this, EventArgs.Empty);
 
-        entries[0] = await Task.Run(() => FitOneMapPoint(map, 0, model), System.Threading.CancellationToken.None);
-        if (entries[0].Vals.Count > 0)
-            map.FitResultNames.AddRange(entries[0].Vals.Keys);
+        entries[0] = await Task.Run(() => FitOneMapPoint(pointData[0], 0, model, range), System.Threading.CancellationToken.None);
 
         // Remaining points fan out over the cores, each worker fitting its share on its own model
         // clone (warm-starting point-to-point within the worker's range). The UI thread only
@@ -1013,7 +1114,7 @@ public sealed partial class AnalysisSession
                             }
 
                             var wm = worker.Item1;
-                            entries[i] = worker.Item2.Fit(wm, () => FitOneMapPoint(map, i, wm), e => e.Mse);
+                            entries[i] = worker.Item2.Fit(wm, () => FitOneMapPoint(pointData[i], i, wm, range), e => e.Mse);
 
                             int c = System.Threading.Interlocked.Increment(ref completed);
                             long now = Environment.TickCount64;
@@ -1033,7 +1134,11 @@ public sealed partial class AnalysisSession
             }, System.Threading.CancellationToken.None);
         }
 
-        // Collect results (in point order) and the timing log.
+        // Collect results (in point order) and the timing log. The names come from the first point that fitted.
+        if (entries.FirstOrDefault(e => e?.Vals.Count > 0) is { } named)
+            resultNames.AddRange(named.Vals.Keys);
+        var resultValues = Enumerable.Repeat<double[]>(null, n).ToList();
+        var resultMse = Enumerable.Repeat(double.NaN, n).ToList();
         int done = 0;
         int lastDone = -1;
         for (int i = 0; i < n; i++)
@@ -1041,17 +1146,22 @@ public sealed partial class AnalysisSession
             var e = entries[i];
             if (e == null) continue;
 
-            var vals = new double[map.FitResultNames.Count];
+            var vals = new double[resultNames.Count];
             for (int k = 0; k < vals.Length; k++)
-                vals[k] = e.Vals.TryGetValue(map.FitResultNames[k], out double v) ? v : double.NaN;
+                vals[k] = e.Vals.TryGetValue(resultNames[k], out double v) ? v : double.NaN;
 
-            map.FitResultValues[i] = vals;
-            map.FitMse[i] = e.Mse;
+            resultValues[i] = vals;
+            resultMse[i] = e.Mse;
             done++;
             lastDone = i;
 
             log.AppendLine($"{i + 1}\t0\t{e.BuildMs:F0}\t{e.CtorMs:F0}\t{e.FitMs:F0}\t{e.Iters}\t0\t{e.BuildMs + e.CtorMs + e.FitMs:F0}\t{e.Mse:F4}\t0");
         }
+
+        map.FitModel = fitModel;
+        map.FitResultNames = resultNames;
+        map.FitResultValues = resultValues;
+        map.FitMse = resultMse;
 
         // Leave the live model at the last fitted point (the old sequential walk's end state), so
         // the spectral overlay and parameter panel match the point selected below.
@@ -1152,7 +1262,7 @@ public sealed partial class AnalysisSession
             if (IsBlownUp(mseOf(r)) && RestoreGood(m))
             {
                 var retry = fit();
-                if (!(mseOf(retry) >= mseOf(r))) r = retry;   // NaN-safe: a finite retry beats a NaN
+                if (double.IsNaN(mseOf(r)) || mseOf(retry) < mseOf(r)) r = retry;   // a finite retry beats a NaN, never the reverse
             }
 
             if (IsBlownUp(mseOf(r))) RestoreGood(m);
@@ -1161,27 +1271,47 @@ public sealed partial class AnalysisSession
         }
     }
 
-    private static MapPointFit FitOneMapPoint(MapData map, int idx, ModelObject model)
+    /// <summary>The fit window and unticked LEDs for a map point fitted on its own data copy: those of the Fit button (an
+    /// unset window keeps every wavelength). Taken on the UI thread.</summary>
+    private DisplayedRange SliceFitRange() => new()
+    {
+        MinWavelength = VisibleRangeMin,
+        MaxWavelength = VisibleRangeMax,
+        ExcludedWavelengths = ExcludedWavelengths.ToList(),
+    };
+
+    /// <param name="data">The point's data (built on the UI thread; each worker gets its own points).</param>
+    /// <param name="range">The fit window and unticked LEDs (<see cref="SliceFitRange"/>), shared read-only by the workers.</param>
+    private static MapPointFit FitOneMapPoint(EllipsometryData data, int idx, ModelObject model, DisplayedRange range)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var data = map.ToEllipsometryData(idx);
-        double tBuild = sw.Elapsed.TotalMilliseconds;
-
-        var opt = new Optimize(data, model, maxIter: 100);
-        double tCtor = sw.Elapsed.TotalMilliseconds;
-
-        var r = opt.RunFit();
-        double tFit = sw.Elapsed.TotalMilliseconds;
-
-        return new MapPointFit
+        try
         {
-            Vals = r.Item1,
-            Mse = r.Item2,
-            Iters = opt.LastIterations,
-            BuildMs = tBuild,
-            CtorMs = tCtor - tBuild,
-            FitMs = tFit - tCtor,
-        };
+            data.SelectedRange = range;
+            double tBuild = sw.Elapsed.TotalMilliseconds;
+
+            var opt = new Optimize(data, model, maxIter: 100, useRangeFilter: true);
+            double tCtor = sw.Elapsed.TotalMilliseconds;
+
+            var r = opt.RunFit();
+            double tFit = sw.Elapsed.TotalMilliseconds;
+
+            return new MapPointFit
+            {
+                Vals = r.Item1,
+                Mse = r.Item2,
+                Iters = opt.LastIterations,
+                BuildMs = tBuild,
+                CtorMs = tCtor - tBuild,
+                FitMs = tFit - tCtor,
+            };
+        }
+        catch (Exception ex)
+        {
+            // one point that can't be fitted (degenerate data) is stored as NaN; the rest of the map goes on
+            AppLog.Error($"Map fit of point {idx + 1} failed", ex);
+            return new MapPointFit { Vals = new Dictionary<string, double>(), Mse = double.NaN };
+        }
     }
 
     private static void TryWriteTimingLog(string text, bool append)
@@ -1197,13 +1327,6 @@ public sealed partial class AnalysisSession
         }
     }
 
-    /// <summary>
-    /// Generates simulated "measured" data from the current model over the given wavelength and
-    /// angle grid and loads it as the active dataset (ellipsometric N/C/S, reflectance, or
-    /// transmittance through the substrate). When <paramref name="lineshapes"/> are provided
-    /// (FS-4 / FS-8 presets) and the model's LED correction is enabled, the simulation includes
-    /// the LED spectral averaging, and the lineshapes stay attached to the data for later fits.
-    /// </summary>
     /// <summary>Model overlay for a POLARIZED intensity sample: both channels, matching the
     /// measured data's amplitude/intensity convention.</summary>
     private static IntensityData BuildGeneratedPolarizedIntensity(IntensityData meas,
@@ -1240,9 +1363,17 @@ public sealed partial class AnalysisSession
         return g;
     }
 
+    /// <summary>
+    /// Generates simulated "measured" data from the current model over the given wavelength and
+    /// angle grid and loads it as the active dataset (ellipsometric N/C/S, reflectance, or
+    /// transmittance through the substrate). When <paramref name="lineshapes"/> are provided
+    /// (FS-4 / FS-8 presets) and the model's LED correction is enabled, the simulation includes
+    /// the LED spectral averaging, and the lineshapes stay attached to the data for later fits.
+    /// </summary>
     public void SimulateData(double[] wavelengths, List<double> angles, SampleDataType type,
         List<LedLineshape> lineshapes = null, bool polarized = false, bool amplitude = false)
     {
+        RefuseWhileBusy();   // it simulates the model a running fit is changing (the Analysis panel ends it first)
         if (Model == null || Model.Layers.Count == 0)
             throw new InvalidOperationException("Build a model first (the simulation is generated from it).");
         if (wavelengths == null || wavelengths.Length == 0 || angles == null || angles.Count == 0)
@@ -1277,7 +1408,9 @@ public sealed partial class AnalysisSession
                 data.Depolarization.Add(dArr);
             }
 
-            LoadMeasuredData(data, transmissionEll ? "Simulated (transmission ellipsometry)" : "Simulated");
+            // The model keeps the LED and roughness settings the data was generated with (a measured file gets the defaults
+            // of its kind; a simulation must still match its own model exactly).
+            LoadMeasuredData(data, transmissionEll ? "Simulated (transmission ellipsometry)" : "Simulated", dataDefaults: false);
             return;
         }
 
@@ -1322,19 +1455,17 @@ public sealed partial class AnalysisSession
         }
 
         MeasuredData = null;
-        GeneratedData = null;
-        PerSampleGenerated.Clear();
-        PerSampleGeneratedIntensity.Clear();
+        ClearGeneratedCurves();
         ClearStoreForSingle();
         ClearMap();
         ClearNkComparisonsSilently();
-        LastDeltaRewrapped = false;
         string label = !polarized
             ? (transmission ? "Simulated (T)" : "Simulated (R)")
             : transmission
                 ? (amplitude ? "Simulated (|tp|,|ts|)" : "Simulated (Tp,Ts)")
                 : (amplitude ? "Simulated (|rp|,|rs|)" : "Simulated (Rp,Rs)");
         Store.AddIntensitySample(intensity, label, Model);
+        SetIntensityFitEnabled(true);   // the simulated R/T is all the data there is: Fit fits it (as appending R/T does)
         LastFileName = label;
 
         MeasuredChanged?.Invoke(this, EventArgs.Empty);
@@ -1377,10 +1508,14 @@ public sealed partial class AnalysisSession
     public void SimulateDynamicData(double[] wavelengths, List<double> angles, SampleDataType type,
         List<LedLineshape> lineshapes = null)
     {
+        RefuseWhileBusy();   // as SimulateData
         if (Model == null || Model.Layers.Count == 0)
             throw new InvalidOperationException("Build a model first (the simulation is generated from it).");
         if (wavelengths == null || wavelengths.Length == 0 || angles == null || angles.Count == 0)
             throw new ArgumentException("Simulation needs at least one wavelength and one angle.");
+        if (type != SampleDataType.Ellipsometry)
+            throw new InvalidOperationException(
+                "A dynamic reflectance or transmittance series can't be fitted yet. Simulate ellipsometry data for a dynamic series.");
 
         if (lineshapes != null && lineshapes.Count != wavelengths.Length)
             lineshapes = null;
@@ -1404,6 +1539,10 @@ public sealed partial class AnalysisSession
             if (steps > points) points = steps;
         }
         points = Math.Min(points, MaxPoints);
+        if (points < 2)
+            throw new InvalidOperationException(
+                "The sweep has only one step: the Increment is larger than Max minus Min. Give the parameter a smaller " +
+                "Increment (e.g. thickness 0 to 100 by 10), then simulate again.");
 
         double angle = angles[0];   // dynamic data is single-angle (the instrument measures at one AOI)
         bool transmission = type == SampleDataType.Transmission;
@@ -1490,7 +1629,7 @@ public sealed partial class AnalysisSession
         string label = ellipsometric
             ? (transmissionEll ? "Simulated (dynamic, transmission ellipsometry)" : "Simulated (dynamic)")
             : transmission ? "Simulated (dynamic T)" : "Simulated (dynamic R)";
-        LoadDynamicSeries(data, label);
+        LoadDynamicSeries(data, label, -1, dataDefaults: false);   // as in SimulateData: the model keeps the settings it generated with
 
         // Hand the Graphs view a ready-made per-time "fit": the swept parameter values (the exact
         // truth) plus an RMSE of 0 at every point. So immediately after simulating, the Dynamic
@@ -1513,14 +1652,14 @@ public sealed partial class AnalysisSession
         SetSelectedDynamicPoint(_selectedDynamicIndex);
     }
 
-    /// <summary>
-    /// The simulated instrument's LEDs: an FS-8's eight lineshapes (P, W, E_L, E_R, E_L2, E_R2, S) as
-    /// recorded by a real instrument (FS-1 install, data\Examples\Native Oxide CA.txt).
-    /// </summary>
     /// <summary>The simulated instrument's LED lineshapes, in LED order.</summary>
     internal static LedLineshape[] SimulatedLedLineshapes => SimFs8Lineshapes
         .Select(r => new LedLineshape { P = r[0], W = r[1], E_L = r[2], E_R = r[3], E_L2 = r[4], E_R2 = r[5], S = r[6] }).ToArray();
 
+    /// <summary>
+    /// The simulated instrument's LEDs: an FS-8's eight lineshapes (P, W, E_L, E_R, E_L2, E_R2, S) as
+    /// recorded by a real instrument (FS-1 install, data\Examples\Native Oxide CA.txt).
+    /// </summary>
     private static readonly double[][] SimFs8Lineshapes =
     {
         new[] { 366.19, 14.56, 3.02, 6.10, 1.346, 1.262, 0.251 },
@@ -1670,29 +1809,35 @@ public sealed partial class AnalysisSession
     /// (the correction could not apply to it anyway). Set on each primary open, like the roughness
     /// thickness approach; appends, simulations and project opens keep the model's own setting.
     /// </summary>
-    private void ApplyLedDefaultForData(EllipsometryData data)
+    /// <param name="setLed">False for a simulation: the model keeps the setting it generated the data with.</param>
+    private void ApplyLedDefaultForData(EllipsometryData data, bool setLed = true)
     {
         ExcludedWavelengths = new List<double>();   // a new dataset starts with every LED/point in the fit
-        if (Model != null && data != null)
+        if (setLed && Model != null && data != null)
             Model.LedCorrectionEnabled = data.LedLineshapes is { Count: > 0 };
     }
 
     /// <summary>Loads already-parsed measured data (e.g. from a live instrument measurement).</summary>
-    public void LoadMeasuredData(EllipsometryData data, string label)
+    public void LoadMeasuredData(EllipsometryData data, string label) => LoadMeasuredData(data, label, dataDefaults: true);
+
+    /// <param name="dataDefaults">Give the model the LED and roughness defaults of the data's kind; false for a simulation,
+    /// which must still match the model that generated it.</param>
+    private void LoadMeasuredData(EllipsometryData data, string label, bool dataDefaults)
     {
-        if (data == null) return;
+        if (data == null || DeferLoad(() => LoadMeasuredData(data, label, dataDefaults))) return;   // after the running fit
+        ForgetLastFit();      // first: leaving multi-sample mode below posts its own note
+        ClearSystemModel();   // before the data defaults: leaving System Model mode puts the analysis model back
 
         // Thickness approach follows the data kind (LED sets -> Standard, full spectrum ->
         // Stealing) unless the user saved an explicit default. Stored on the MODEL, so saved
         // projects/models keep their own approach and this never rewrites the user's default.
-        if (Model != null)
+        if (Model != null && dataDefaults)
             Model.RoughnessStealingEnabled =
                 Services.AnalysisSettings.Current.ResolveRoughnessApproachForData(data.Wavelengths?.Length ?? 0);
-        ApplyLedDefaultForData(data);
+        ApplyLedDefaultForData(data, setLed: dataDefaults);
 
         MeasuredData = data;
-        GeneratedData = null;
-        PerSampleGenerated.Clear();
+        ClearGeneratedCurves();
         ClearStoreForSingle();
         ClearMap();
         ClearNkComparisonsSilently();
@@ -1724,6 +1869,14 @@ public sealed partial class AnalysisSession
     {
         if (bytes == null || bytes.Length == 0) return;
 
+        // A Mueller matrix measurement: the Graphs panel's Mueller tab, and in reflection its N, C, S as the measured data.
+        if (MuellerFile.IsMuellerBytes(bytes))
+        {
+            var mueller = MuellerFile.Parse(System.Text.Encoding.UTF8.GetString(bytes));
+            if (!DeferLoad(() => LoadMueller(mueller, label))) LoadMueller(mueller, label);   // whole, after a running fit
+            return;
+        }
+
         // A map from Map mode (the measurement history keeps them with the single points).
         if (FsMapDataParser.IsMapBytes(bytes))
         {
@@ -1754,6 +1907,7 @@ public sealed partial class AnalysisSession
     /// </summary>
     public int AppendReflectanceData(IEnumerable<string> filePaths)
     {
+        RefuseWhileBusy();   // new samples under a running fit (the Analysis panel ends it first: EndOperationAsync)
         if (MeasuredData == null && Store.Count == 0)
             throw new InvalidOperationException("Load primary data first before appending.");
 
@@ -1776,6 +1930,7 @@ public sealed partial class AnalysisSession
             // Appending intensity data (R or T) turns the intensity fit on; any transmittance also
             // exposes the substrate thickness (default 1 mm from LayerFactory.CreateSubstrate).
             SetIntensityFitEnabled(true);
+            ClearMueller();   // other data: a Mueller measurement's N, C, S stays as a sample, without its matrix view
             SamplesChanged?.Invoke(this, EventArgs.Empty);
         }
 
@@ -1808,6 +1963,7 @@ public sealed partial class AnalysisSession
 
     public int AppendFsData(IEnumerable<string> filePaths)
     {
+        RefuseWhileBusy();   // new samples under a running fit (the Analysis panel ends it first: EndOperationAsync)
         if (MeasuredData == null)
             throw new InvalidOperationException("Load primary data first (Open FS Data) before appending.");
 
@@ -1825,7 +1981,10 @@ public sealed partial class AnalysisSession
         }
 
         if (added > 0)
+        {
+            ClearMueller();   // other data: a Mueller measurement's N, C, S stays as a sample, without its matrix view
             SamplesChanged?.Invoke(this, EventArgs.Empty);
+        }
 
         return added;
     }
@@ -1900,17 +2059,15 @@ public sealed partial class AnalysisSession
 
     public void LoadModel(ModelObject model)
     {
+        RefuseWhileBusy();
+        RefuseElementModelInSystemMode(model);
         model.AnchorRoughnessToLayerBelow();   // heal a stale roughness coupling saved by an older build
         MsaFixedKeys = null;                   // a loaded model is a new model: the last multi-sample fit's keys aren't its own
         SetModel(model);
         SyncSharedParametersToAllSamples();
     }
 
-    public void SaveModel(string filePath)
-    {
-        var json = JsonConvert.SerializeObject(Model, ModelJsonSettings);
-        System.IO.File.WriteAllText(filePath, json);
-    }
+    public void SaveModel(string filePath) => WriteFileReplacing(filePath, JsonConvert.SerializeObject(Model, ModelJsonSettings));
 
     /// <summary>The model as saved in a model file (for embedding, e.g. in a mapping profile).</summary>
     public string ModelToJson() => ModelToJson(Model);
@@ -1921,20 +2078,18 @@ public sealed partial class AnalysisSession
         JsonConvert.DeserializeObject<ModelObject>(json, ModelJsonSettings) ?? new ModelObject();
 
     /// <summary>True when there is a loaded/active dataset that can be saved.</summary>
-    public bool HasSaveableData => MeasuredData != null || Store.ActiveSample != null;
+    public bool HasSaveableData => MeasuredData != null || Store.ActiveSample != null || CurrentMueller != null
+                                   || CurrentMap is { Points.Count: > 0 };
 
-    /// <summary>UTF-8 bytes of the loaded dynamic series as a Film_Sense_Dyn_Data file, or null when no
-    /// multi-point dynamic series is loaded. Used by the dynamic "Save data to file" option on Stop.</summary>
-    public byte[] BuildDynamicSaveBytes()
-        => CurrentDynamic is { } dyn && dyn.DynamicTimes is { Length: > 1 } && dyn.Wavelengths.Length > 0
-            ? System.Text.Encoding.UTF8.GetBytes(DataWriter.WriteDynamic(dyn))
-            : null;   // null for a scalars-only series (no spectrum) — the .txt format needs wavelengths
-
-    /// <summary><see cref="BuildDynamicSaveBytes"/>, written off the calling thread (a long run is tens of MB of text).</summary>
-    public System.Threading.Tasks.Task<byte[]> BuildDynamicSaveBytesAsync()
+    /// <summary>UTF-8 bytes of the loaded dynamic series as a Film_Sense_Dyn_Data file, written off the calling thread (a
+    /// long run is tens of MB of text); null when no multi-point series with a spectrum is loaded (the .txt format needs
+    /// wavelengths). Used by Save Data and the dynamic "Save data to file" option on Stop. A run that waits to load (a fit
+    /// was running when it ended) is loaded first: it is the one written.</summary>
+    public async System.Threading.Tasks.Task<byte[]> BuildDynamicSaveBytesAsync()
     {
+        await WhenDataLoadedAsync();
         if (CurrentDynamic is not { } dyn || dyn.DynamicTimes is not { Length: > 1 } || dyn.Wavelengths.Length == 0)
-            return System.Threading.Tasks.Task.FromResult<byte[]>(null);
+            return null;
         // Written from a copy taken here: deleting a point meanwhile edits the series' lists in place. It never edits an
         // array in place (it swaps in new ones), so copying the containers is enough.
         var snap = new EllipsometryData
@@ -1955,25 +2110,49 @@ public sealed partial class AnalysisSession
             HasDelta = dyn.HasDelta,
             CollectedDate = dyn.CollectedDate,
         };
-        return System.Threading.Tasks.Task.Run(() => System.Text.Encoding.UTF8.GetBytes(DataWriter.WriteDynamic(snap)));
+        return await System.Threading.Tasks.Task.Run(() => System.Text.Encoding.UTF8.GetBytes(DataWriter.WriteDynamic(snap)));
     }
 
     /// <summary>
-    /// Saves the active dataset as a Film Sense data file (single-angle ellipsometry, with its LED lineshapes and
-    /// depolarization) or, for a loaded dynamic series, a Film Sense dynamic file. Reflectance/transmittance and
-    /// multi-angle ellipsometry have no Film Sense file format and are refused.
+    /// Saves the loaded data as a Film Sense file: a Mueller matrix measurement as its Mueller file (the whole matrix), a
+    /// dynamic series as a dynamic file and a map as a mapping file (every time point, every point, not only the selected
+    /// one), else the active dataset as a data file (single-angle ellipsometry, with its LED lineshapes and depolarization).
+    /// Reflectance/transmittance, multi-angle ellipsometry and Psi-only maps have no Film Sense file format and are
+    /// refused. The old file is replaced only once the new one is written.
     /// </summary>
-    public void SaveData(string filePath)
+    public void SaveData(string filePath) => WriteFileReplacing(filePath, SaveDataBytes());
+
+    /// <summary><see cref="SaveData"/>, with a dynamic series' text built from a copy and the file written off the calling
+    /// thread (a long Real Time run is tens of MB of text).</summary>
+    public async Task SaveDataAsync(string filePath)
     {
+        await WhenDataLoadedAsync();   // data that waits to load is what is saved (as BuildDynamicSaveBytesAsync)
+        var bytes = SavesDynamicSeries ? await BuildDynamicSaveBytesAsync() : SaveDataBytes();
+        await Task.Run(() => WriteFileReplacing(filePath, bytes));
+    }
+
+    /// <summary>Save Data writes the dynamic series: no Mueller measurement, no reflectance/transmittance sample active, and
+    /// a series with a spectrum.</summary>
+    private bool SavesDynamicSeries =>
+        CurrentMueller == null && Store.ActiveSample is not { IsIntensity: true, Intensity: not null }
+        && CurrentDynamic is { DynamicTimes.Length: > 1, Wavelengths.Length: > 0 };
+
+    /// <summary>What <see cref="SaveData"/> writes (UTF-8).</summary>
+    private byte[] SaveDataBytes()
+    {
+        if (CurrentMueller != null) return MuellerFile.WriteBytes(CurrentMueller);   // the matrix, not only its N, C, S
+
         var active = Store.ActiveSample;
         if (active != null && active.IsIntensity && active.Intensity != null)
             throw new InvalidOperationException("Reflectance and transmittance data can't be saved to a file.");
 
-        // A loaded dynamic series saves the FULL time series (not just the selected slice).
-        if (CurrentDynamic is { } dyn && dyn.DynamicTimes is { Length: > 1 } && dyn.Wavelengths.Length > 0)
+        // A loaded dynamic series saves the FULL time series (not just the selected slice), a map every point.
+        if (SavesDynamicSeries) return System.Text.Encoding.UTF8.GetBytes(DataWriter.WriteDynamic(CurrentDynamic));
+        if (CurrentMap is { Points.Count: > 0 } map)
         {
-            System.IO.File.WriteAllText(filePath, DataWriter.WriteDynamic(dyn));
-            return;
+            if (!map.HasDelta)
+                throw new InvalidOperationException("A Psi-only map can't be saved to a Film Sense map file.");
+            return System.Text.Encoding.UTF8.GetBytes(DataWriter.WriteMap(map));
         }
 
         var ell = MeasuredData ?? active?.Data;
@@ -1981,15 +2160,31 @@ public sealed partial class AnalysisSession
         {
             if (ell.AnglesOfIncidence.Count > 1)
                 throw new InvalidOperationException("Data with more than one angle of incidence can't be saved to a Film Sense data file.");
-            System.IO.File.WriteAllText(filePath, DataWriter.ToFilmSenseData(ell));
-            return;
+            return System.Text.Encoding.UTF8.GetBytes(DataWriter.ToFilmSenseData(ell));
         }
 
         throw new InvalidOperationException("No data is loaded to save.");
     }
 
+    /// <summary>System Model mode edits a beam splitter's plate, a layer model: a retarder or polarizer model has no place
+    /// there (the System fit and the Matrix tab would be meaningless).</summary>
+    private void RefuseElementModelInSystemMode(ModelObject model)
+    {
+        if (IsSystemMode && model?.Element != null)
+            throw new InvalidOperationException("Mueller element models are not available in System Model mode.");
+    }
+
+    /// <summary>A model swap waits for the running fit or extraction (<see cref="IsBusy"/>): it would leave that operation
+    /// fitting a model no longer shown, then report its result for this one.</summary>
+    private void RefuseWhileBusy()
+    {
+        if (!MayChangeModel) throw new InvalidOperationException(BusyMessage);
+    }
+
     public void SetModel(ModelObject model)
     {
+        RefuseWhileBusy();
+        RefuseElementModelInSystemMode(model);
         Model = model ?? new ModelObject();
         SyncSystemChipModel();
         if (Store.ActiveSample != null)
@@ -2029,7 +2224,9 @@ public sealed partial class AnalysisSession
     public void ApplyModel(ModelObject built, string snapshotLabel)
     {
         if (built == null) return;
-        CaptureSnapshot(snapshotLabel, ComputeCurrentMse());
+        RefuseWhileBusy();
+        RefuseElementModelInSystemMode(built);
+        CaptureSnapshot(snapshotLabel, ComputeCurrentMse(VisibleRangeSet));
         MsaFixedKeys = null;
 
         Model = built;
@@ -2044,9 +2241,11 @@ public sealed partial class AnalysisSession
     /// <summary>Raised by <see cref="ClearModel"/>: the graphs turn Smooth Plot off (it comes back with the next fit).</summary>
     public event EventHandler ModelCleared;
 
-    /// <summary>Drops every model curve (point-wise and Smooth Plot, single and per-sample) so nothing stale draws.</summary>
+    /// <summary>Drops every model curve (point-wise and Smooth Plot, single and per-sample) so nothing stale draws, and
+    /// keeps a generate still running for the old data from publishing afterwards.</summary>
     private void ClearGeneratedCurves()
     {
+        ++_generateSeq;
         GeneratedData = null;
         SmoothGeneratedData = null;
         PerSampleGenerated.Clear();
@@ -2056,9 +2255,11 @@ public sealed partial class AnalysisSession
 
     public void ClearModel()
     {
+        RefuseWhileBusy();
         if (Model == null) Model = new ModelObject();
         Model.Layers.Clear();
         Model.RoughnessEnabled = false;
+        Model.Element = null;   // a retarder or polarizer model goes too
 
         // MSA samples all share one model structure, so clear every sample's model now (consistently)
         // rather than leaving siblings stale until the lazy EnsureSharedStructureAcrossSamples on the
@@ -2068,6 +2269,7 @@ public sealed partial class AnalysisSession
             if (s.Model == null || ReferenceEquals(s.Model, Model)) continue;
             s.Model.Layers.Clear();
             s.Model.RoughnessEnabled = false;
+            s.Model.Element = null;
         }
 
         ClearNkComparisonsSilently();
@@ -2082,13 +2284,15 @@ public sealed partial class AnalysisSession
 
     public void SwitchActiveSample(int index)
     {
-        if (index < 0 || index >= Store.Count) return;
+        if (index < 0 || index >= Store.Count || !MayChangeModel) return;   // a running fit works on the samples' models
 
-        // Before leaving the current sample: flush shared parameter values and make sure every
-        // sibling shares the current model structure (so switching never reveals a stale/empty
-        // model). The model applies to all datasets; only per-sample (IsMSA) parameters vary.
-        SyncSharedParametersToAllSamples();
+        // Before leaving the current sample: make sure every sibling shares the current model
+        // structure (so switching never reveals a stale/empty model), then flush shared parameter
+        // values — in that order, as GenerateAsync and FitAsync do: syncing onto a stale sibling
+        // first would push values by key into layers that have since moved. The model applies to
+        // all datasets; only per-sample (IsMSA) parameters vary.
         EnsureSharedStructureAcrossSamples();
+        SyncSharedParametersToAllSamples();
 
         Store.ActiveSampleIndex = index;
         var sample = Store.ActiveSample;
@@ -2121,9 +2325,20 @@ public sealed partial class AnalysisSession
     public void ExitMultiSample()
     {
         var keep = Store.ActiveSample;
-        if (keep == null) return;
+        if (keep == null || Store.Count <= 1 || !MayChangeModel) return;   // a running fit works on these samples
+        // Each sample is taken out as RemoveSample does it (in the same order, so couplings detach and re-index the
+        // same way), but the samples, the shared-parameter fix-up and the generate change once, not once per sample.
         foreach (var s in Store.Samples.Where(s => !ReferenceEquals(s, keep)).ToList())
-            RemoveSample(s);
+        {
+            int removed = Store.Samples.IndexOf(s);
+            int activeIdx = Store.ActiveSampleIndex;
+            if (TakeOutSample(s, removed) && activeIdx > removed)
+                Store.ActiveSampleIndex = activeIdx - 1;   // the kept sample stays active, one place down
+        }
+
+        SamplesChanged?.Invoke(this, EventArgs.Empty);
+        if (Store.Count == 1) FixSharedParametersAfterMsa();   // one sample left: multi-sample mode has ended
+        _ = GenerateAsync();
     }
 
     /// <summary>Raised when leaving multi-sample mode fixed the shared parameters (argument: how many).</summary>
@@ -2134,8 +2349,40 @@ public sealed partial class AnalysisSession
     private void ClearStoreForSingle()
     {
         bool leaving = Store.Count > 1;
+        if (leaving && Model != null) DetachFromOtherSamples(Model);
         Store.Clear();
-        if (leaving) FixSharedParametersAfterMsa();
+        if (!leaving) return;
+        RecordUndoPoint();   // the single-sample undo baseline first, so fixing the shared parameters is its own undo step
+        FixSharedParametersAfterMsa();
+    }
+
+    /// <summary>Leaving multi-sample mode: what the model that stays takes from the other samples becomes its own, as
+    /// removing a sample does — a cross-sample coupled layer a copy of its target's material, an @S coupled parameter
+    /// its current value.</summary>
+    private void DetachFromOtherSamples(ModelObject m)
+    {
+        foreach (var fp in Optimize.CollectAllParamsForModel(m).Values)
+            if (fp.Ref.CoupledTo?.StartsWith(Optimize.CrossSamplePrefix, StringComparison.Ordinal) == true)
+            {
+                fp.Ref.CoupledTo = null;
+                fp.Ref.CouplingExpression = null;
+            }
+
+        foreach (var layer in m.Layers)
+        {
+            if (layer.Material is not CoupledModel { TargetSampleIndex: >= 0 } cm) continue;
+            var target = (cm.TargetSampleIndex < Store.Count ? Store.Samples[cm.TargetSampleIndex].Model : null) ?? cm.TargetModel;
+            var tl = target?.Layers;
+            if (tl != null && cm.TargetLayerIndex >= 0 && cm.TargetLayerIndex < tl.Count)
+            {
+                layer.Material = tl[cm.TargetLayerIndex].DeepClone<LayerModel>().Material;
+                layer.Name = tl[cm.TargetLayerIndex].Name;
+            }
+            else
+            {
+                layer.Material = new VoidModel();
+            }
+        }
     }
 
     /// <summary>
@@ -2176,20 +2423,13 @@ public sealed partial class AnalysisSession
     /// </summary>
     public void RemoveSample(SampleEntry sample)
     {
-        if (sample == null || Store.Count <= 1) return;
+        if (sample == null || Store.Count <= 1 || !MayChangeModel) return;   // a running fit works on these samples
         int removed = Store.Samples.IndexOf(sample);
         if (removed < 0) return;
         bool wasActive = ReferenceEquals(Store.ActiveSample, sample);
         int activeIdx = Store.ActiveSampleIndex;
 
-        // Detach / re-index cross-sample couplings BEFORE the store indices shift.
-        foreach (var s in Store.Samples)
-        {
-            if (ReferenceEquals(s, sample) || s.Model == null) continue;
-            FixupCrossSampleRefsForRemoval(s.Model, removed, sample.Model);
-        }
-
-        if (!Store.RemoveSample(sample)) return;
+        if (!TakeOutSample(sample, removed)) return;
 
         if (wasActive)
         {
@@ -2212,6 +2452,20 @@ public sealed partial class AnalysisSession
         SamplesChanged?.Invoke(this, EventArgs.Empty);
         if (Store.Count == 1) FixSharedParametersAfterMsa();   // one sample left: multi-sample mode has ended
         _ = GenerateAsync();
+    }
+
+    /// <summary>Takes sample <paramref name="sample"/> (at store index <paramref name="removed"/>) out of the store, with
+    /// no events: the other samples' cross-sample couplings to it detach and those to later samples re-index BEFORE the
+    /// store indices shift. The caller hands the active sample over.</summary>
+    private bool TakeOutSample(SampleEntry sample, int removed)
+    {
+        foreach (var s in Store.Samples)
+        {
+            if (ReferenceEquals(s, sample) || s.Model == null) continue;
+            FixupCrossSampleRefsForRemoval(s.Model, removed, sample.Model);
+        }
+
+        return Store.RemoveSample(sample);
     }
 
     /// <summary>Rewrites @S{i} parameter couplings and cross-sample coupled layers in <paramref name="m"/>
@@ -2260,12 +2514,6 @@ public sealed partial class AnalysisSession
         }
     }
 
-    /// <summary>
-    /// Ensures every sample's model shares the active model's structure (layer count + material
-    /// types). Structurally stale (or missing) sibling models are rebuilt as a deep clone of the
-    /// active model, preserving each sibling's own per-sample (IsMSA) parameter values. This is the
-    /// MSA contract: one model structure for all datasets, only individual parameters vary.
-    /// </summary>
     // ---- Oscillator on/off and delete ---------------------------------------
 
     /// <summary>The model plus, in multi-sample mode, every sample's model (each once): structure edits apply to all.</summary>
@@ -2278,6 +2526,178 @@ public sealed partial class AnalysisSession
                 models.Add(s.Model);
         return models;
     }
+
+    // ---- Edits that reach every sample (multi-sample) ----------------------
+
+    /// <summary>
+    /// Runs <paramref name="edit"/> on <paramref name="layer"/> (a layer of the live model) and, in multi-sample mode, on
+    /// every other sample's copy of it: the samples share one structure, so a change to a layer's material is made on
+    /// each model when it is made. The copy is the layer at the same combined index (front stack from the substrate up,
+    /// then the backside films) of each sample with the same stack; a copy that mirrors another sample's layer (a
+    /// cross-sample coupled layer, that sample's own choice) is left alone. The edit receives the model and its layer.
+    /// </summary>
+    public void EditLayerInEverySample(LayerModel layer, Action<ModelObject, LayerModel> edit)
+    {
+        if (layer == null || edit == null || Model is not { } live) return;
+        int idx = live.Layers.Concat(live.BacksideLayers).ToList().IndexOf(layer);
+        edit(live, layer);
+        if (idx < 0) return;
+
+        foreach (var m in ModelsForStructureEdit())
+        {
+            if (ReferenceEquals(m, live) || m.Layers.Count != live.Layers.Count || m.BacksideLayers.Count != live.BacksideLayers.Count)
+                continue;   // a sample with another stack takes the whole structure at the next structure check
+            var copy = idx < m.Layers.Count ? m.Layers[idx] : m.BacksideLayers[idx - m.Layers.Count];
+            if (copy.Material is CoupledModel { TargetSampleIndex: >= 0 }) continue;
+            edit(m, copy);
+        }
+    }
+
+    /// <summary><see cref="EditLayerInEverySample(LayerModel, Action{ModelObject, LayerModel})"/> for an edit that only
+    /// needs the layer.</summary>
+    public void EditLayerInEverySample(LayerModel layer, Action<LayerModel> edit)
+    {
+        if (edit != null) EditLayerInEverySample(layer, (_, l) => edit(l));
+    }
+
+    /// <summary>
+    /// Puts <paramref name="material"/> into <paramref name="layer"/> (a layer of the live model) and an own copy of it into
+    /// every other sample's copy of the layer; each keeps its own thickness. A sample whose old material was made up the
+    /// same way (an edited dispersion, the same library file) also keeps its own per-sample values of it.
+    /// <paramref name="name"/> (when not null) becomes the layer name; an FS-1 placeholder layer ends its red state.
+    /// </summary>
+    public void SetLayerMaterial(LayerModel layer, IMaterialModel material, string name)
+    {
+        if (material == null) return;
+        EditLayerInEverySample(layer, (m, l) =>
+        {
+            bool live = ReferenceEquals(l, layer);
+            var mat = live ? material : material.DeepClone();
+            var keep = !live && MaterialSignature(l.Material) == MaterialSignature(mat)
+                ? LayerMsaValues(m, m.Layers.Concat(m.BacksideLayers).ToList().IndexOf(l))
+                : null;
+            l.Material = mat;
+            if (name != null) l.Name = name;
+            if (l.MissingMaterial != null)
+            {
+                l.MissingMaterial = null;
+                l.LayerColor = LayerFactory.DefaultColor(l);
+            }
+            if (keep != null) ApplyMSAValues(m, keep);
+        });
+    }
+
+    /// <summary>
+    /// After a structure change made on the live model (a layer added, removed or moved, the substrate or roughness
+    /// changed; <paramref name="before"/> taken just before it): in multi-sample mode every other sample whose stack
+    /// matched takes the same change, its OWN layers moved with the live ones, so each keeps its own per-sample values
+    /// and couplings (a new layer is a copy of the live one, a removed one goes). Couplings then follow their layers,
+    /// within each model and between the samples. A sample whose stack already differed is rebuilt at the next
+    /// structure check.
+    /// </summary>
+    public void FollowStructureInEverySample(StackCouplings.Before before)
+    {
+        var live = Model;
+        var samples = Store.Samples;
+        int active = Store.ActiveSampleIndex;
+        if (live == null || before == null) return;
+        if (samples.Count < 2 || active < 0 || active >= samples.Count || !ReferenceEquals(samples[active].Model, live))
+        {
+            StackCouplings.Follow(before, live);
+            return;
+        }
+
+        var after = live.Layers.Concat(live.BacksideLayers).ToList();
+        int front = live.Layers.Count;
+        var models = samples.Select(s => s.Model).ToList();
+        var befores = new StackCouplings.Before[models.Count];
+        befores[active] = before;
+        for (int i = 0; i < models.Count; i++)
+        {
+            var m = models[i];
+            if (i == active || m == null || IsSharedModel(models, i, live)
+                || m.Layers.Count != before.FrontCount || m.Layers.Count + m.BacksideLayers.Count != before.Layers.Count)
+                continue;
+
+            befores[i] = StackCouplings.Capture(m);
+            var old = befores[i].Layers;
+            var mine = after.Select(l =>
+            {
+                int k = before.Layers.IndexOf(l);
+                return k >= 0 ? old[k] : l.DeepClone();
+            }).ToList();
+            for (int k = 0; k < mine.Count; k++)
+            {
+                if (mine[k].IsSubstrate == after[k].IsSubstrate) continue;
+                // A film dropped below the substrate became the substrate (and the old one a film): the same reset.
+                mine[k].IsSubstrate = after[k].IsSubstrate;
+                if (mine[k].Thickness is { } t && after[k].Thickness is { } a)
+                {
+                    t.Value = a.Value;
+                    t.Fit = a.Fit;
+                }
+            }
+
+            m.Layers.Clear();
+            m.Layers.AddRange(mine.Take(front));
+            m.BacksideLayers.Clear();
+            m.BacksideLayers.AddRange(mine.Skip(front));
+            m.RoughnessEnabled = live.RoughnessEnabled;
+            m.IncludeBacksideReflection = live.IncludeBacksideReflection;
+        }
+
+        StackCouplings.FollowSamples(befores, models);
+        for (int i = 0; i < models.Count; i++)
+            if (i != active && befores[i] != null) LayerFactory.RecalculateLayerIndices(models[i]);
+    }
+
+    /// <summary>
+    /// Makes a structure change on the live model and, in multi-sample mode, the same change on every other sample's
+    /// model whose stack matches (each in place, so it keeps its own per-sample values; one with another stack is rebuilt
+    /// at the next structure check). Couplings follow the layers the change moved, within each model and between the
+    /// samples. False (the others untouched) when the change could not be made on the live model.
+    /// </summary>
+    private bool ChangeEverySample(Func<ModelObject, bool> change)
+    {
+        var live = Model;
+        var samples = Store.Samples;
+        int active = Store.ActiveSampleIndex;
+        if (samples.Count < 2 || active < 0 || active >= samples.Count || !ReferenceEquals(samples[active].Model, live))
+        {
+            var b = StackCouplings.Capture(live);
+            bool done = change(live);
+            StackCouplings.Follow(b, live);
+            LayerFactory.RecalculateLayerIndices(live);
+            return done;
+        }
+
+        var models = samples.Select(s => s.Model).ToList();
+        var befores = models.Select((m, i) => i == active
+            || m != null && !IsSharedModel(models, i, live)
+               && m.Layers.Count == live.Layers.Count && m.BacksideLayers.Count == live.BacksideLayers.Count
+            ? StackCouplings.Capture(m) : null).ToArray();
+
+        bool ok = change(live);
+        for (int i = 0; i < models.Count; i++)
+        {
+            if (i == active || befores[i] == null) continue;
+            if (ok) change(models[i]);
+            else befores[i] = null;
+        }
+
+        StackCouplings.FollowSamples(befores, models);
+        for (int i = 0; i < models.Count; i++)
+            if (befores[i] != null) LayerFactory.RecalculateLayerIndices(models[i]);
+        return ok;
+    }
+
+    /// <summary>Sample <paramref name="i"/>'s model is the live model or an earlier sample's (one object, changed once).</summary>
+    private static bool IsSharedModel(List<ModelObject> models, int i, ModelObject live) =>
+        ReferenceEquals(models[i], live) || models.Take(i).Any(o => ReferenceEquals(o, models[i]));
+
+    /// <summary>A layer mirroring another sample's layer: a per-sample choice that report actions leave alone.</summary>
+    private static bool MirrorsOtherSample(ModelObject m, int layerIndex) =>
+        layerIndex >= 0 && layerIndex < m.Layers.Count && m.Layers[layerIndex].Material is CoupledModel { TargetSampleIndex: >= 0 };
 
     /// <summary>Switches oscillator <paramref name="osc"/> of layer <paramref name="layer"/> on or off (in every sample's
     /// model). A switched-off oscillator adds nothing to the dispersion and its parameters are not fit.</summary>
@@ -2369,11 +2789,22 @@ public sealed partial class AnalysisSession
         ModelChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    /// <summary>
+    /// Ensures every sample's model shares the active model's structure. A missing sibling model, or one with another
+    /// stack (kind of model, layer count, layer material kinds or oscillator count — a new model put on the active
+    /// sample), is rebuilt as a deep clone of the active model, keeping its own per-sample (IsMSA) values by key. Edits
+    /// reach every sample's model when they are made (<see cref="EditLayerInEverySample(LayerModel, Action{ModelObject, LayerModel})"/>,
+    /// <see cref="FollowStructureInEverySample"/>), so beyond that this is a logged safety net: a layer whose material
+    /// is made up differently (<see cref="MaterialSignature"/>) takes a copy of the active layer's material, keeping that
+    /// layer's own per-sample values — never a rebuild of the whole model. This is the MSA contract: one model structure
+    /// for all datasets, only individual parameters vary.
+    /// </summary>
     public void EnsureSharedStructureAcrossSamples()
     {
         if (Store.Count < 2 || Model == null) return;
 
         var active = Model;
+        var own = active.Layers.Concat(active.BacksideLayers).ToList();
         foreach (var sample in Store.Samples)
         {
             if (ReferenceEquals(sample.Model, active)) continue;
@@ -2384,20 +2815,69 @@ public sealed partial class AnalysisSession
                 var clone = ModelClone.DeepClone(active);
                 ApplyMSAValues(clone, saved);
                 sample.Model = clone;
+                continue;
             }
-            else if (sample.Model != null)
+
+            // Same stack: keep layer names aligned with the active model — except where either side is a cross-sample
+            // coupled layer (a per-sample override with its own name and material).
+            var theirs = sample.Model.Layers.Concat(sample.Model.BacksideLayers).ToList();
+            for (int li = 0; li < own.Count && li < theirs.Count; li++)
             {
-                // Same structure: keep layer names aligned with the active model — except where either
-                // side is a cross-sample coupled layer (a per-sample override with its own name).
-                for (int li = 0; li < active.Layers.Count && li < sample.Model.Layers.Count; li++)
-                {
-                    if (active.Layers[li].Material is CoupledModel { TargetSampleIndex: >= 0 }
-                        || sample.Model.Layers[li].Material is CoupledModel { TargetSampleIndex: >= 0 })
-                        continue;
-                    sample.Model.Layers[li].Name = active.Layers[li].Name;
-                }
+                if (own[li].Material is CoupledModel { TargetSampleIndex: >= 0 }
+                    || theirs[li].Material is CoupledModel { TargetSampleIndex: >= 0 })
+                    continue;
+                theirs[li].Name = own[li].Name;
+
+                string want = MaterialSignature(own[li].Material), have = MaterialSignature(theirs[li].Material);
+                if (want == have) continue;
+                var keep = LayerMsaValues(sample.Model, li);
+                theirs[li].Material = own[li].Material.DeepClone();
+                ApplyMSAValues(sample.Model, keep);
+                AppLog.Warn($"Multi-sample: {sample.Label}'s {LayerFactory.DisplayLabel(active, li)} was {have}; " +
+                            $"it now has the active sample's material ({want}).");
             }
         }
+    }
+
+    /// <summary>
+    /// What a material is made of, for the multi-sample structure check: its kind and, inside it, everything that is
+    /// structure rather than a fitted value — the oscillator types, the table, the EMA method and constituents, the grade
+    /// type and profile, the B-spline nodes and Kramers-Kronig, the uniaxial mode.
+    /// </summary>
+    private static string MaterialSignature(IMaterialModel mat) => mat switch
+    {
+        null => "none",
+        OscillatorModel o => $"Oscillator({string.Join(",", o.Params.Oscillators.Select(x => x.GetType().Name))})",
+        GradedModel g => $"Graded({g.Type},{g.Profile},{MaterialSignature(g.Inner)})",
+        EMAModel e => $"EMA({e.Method},{(e.IsRoughness ? "roughness" : "film")}:" + string.Join(",",
+            (e.Params?.Constituents ?? new List<EMAConstituent>()).Select(c => c == null ? "none" : c.IsVoid ? "void"
+                : c.Material == null && c.CoupledLayerIndex >= 0 ? $"layer {c.CoupledLayerIndex}" : MaterialSignature(c.Material))) + ")",
+        UniaxialModel u => u.DifferenceMode
+            ? $"Uniaxial(difference,{MaterialSignature(u.MaterialXY)})"
+            : $"Uniaxial({MaterialSignature(u.MaterialXY)},{MaterialSignature(u.MaterialZ)})",
+        BSplineModel b => $"B-spline({b.Params.Eps2Nodes.Count}," + (b.Params.KkConsistent ? "KK" : $"{b.Params.Eps1Nodes.Count}") + ")",
+        TabulatedModel { Params: { } tp } => $"Table({tp.Wavelengths?.Count ?? 0},{TableHash(tp)})",
+        CoupledModel c => $"Coupled({c.TargetSampleIndex},{c.TargetLayerIndex})",
+        _ => mat.GetType().Name,
+    };
+
+    private static int TableHash(TabulatedParameters t)
+    {
+        var h = new HashCode();
+        foreach (var list in new[] { t.Wavelengths, t.N, t.K })
+            foreach (var v in list ?? new List<double>()) h.Add(v);
+        return h.ToHashCode();
+    }
+
+    /// <summary>The per-sample (IsMSA) values of one layer's parameters (by combined index: front stack, then backside), by key.</summary>
+    private static Dictionary<string, (double Value, bool Fit)> LayerMsaValues(ModelObject model, int combinedIndex)
+    {
+        var dict = new Dictionary<string, (double, bool)>();
+        if (model == null || combinedIndex < 0) return dict;
+        foreach (var kv in Optimize.CollectAllParamsForModel(model))
+            if (kv.Value.LayerIndex == combinedIndex && kv.Value.Ref.IsMSA)
+                dict[kv.Key] = (kv.Value.Ref.Value, kv.Value.Ref.Fit);
+        return dict;
     }
 
     /// <summary>
@@ -2409,28 +2889,36 @@ public sealed partial class AnalysisSession
     {
         if (model == null) return;
         foreach (var fp in Optimize.CollectAllParamsForModel(model).Values)
-        {
-            var p = fp.Ref;
-
-            // A grid-searched parameter (positive St Incr) keeps the EXACT window the user typed:
-            // deliberately excluding the current value is the point of a search window ("look over
-            // THERE"), and the search supplies the starting value from the grid anyway — so the
-            // don't-clamp-the-start rationale below doesn't apply. Widening here silently rewrote
-            // the user's Max and ballooned the searched range.
-            if (p.Fit && p.Increment > 0) continue;
-
-            double v = p.Value;
-            if (!double.IsFinite(v)) continue;
-            double margin = Math.Max(1e-6, Math.Abs(v) * 0.5);
-            if (v < p.Min) p.Min = v - margin;
-            if (v > p.Max) p.Max = v + margin;
-        }
+            IncludeValueInBounds(fp.Ref);
     }
 
+    /// <summary><see cref="EnsureBoundsIncludeValues"/> for one parameter.</summary>
+    private static void IncludeValueInBounds(Parameter p)
+    {
+        // A grid-searched parameter (positive St Incr) keeps the EXACT window the user typed:
+        // deliberately excluding the current value is the point of a search window ("look over
+        // THERE"), and the search supplies the starting value from the grid anyway — so the
+        // don't-clamp-the-start rationale below doesn't apply. Widening here silently rewrote
+        // the user's Max and ballooned the searched range.
+        if (p.Fit && p.Increment > 0) return;
+
+        double v = p.Value;
+        if (!double.IsFinite(v)) return;
+        double margin = Math.Max(1e-6, Math.Abs(v) * 0.5);
+        if (v < p.Min) p.Min = v - margin;
+        if (v > p.Max) p.Max = v + margin;
+    }
+
+    /// <summary>The sibling model needs a rebuild from the active one: missing, another kind of model, another layer count,
+    /// or a layer of another material kind or oscillator count (a new model, or a change made on the active model alone).
+    /// Finer differences inside a layer are the per-layer check in <see cref="EnsureSharedStructureAcrossSamples"/>.</summary>
     private static bool IsStructurallyStale(ModelObject target, ModelObject reference)
     {
         if (target == null) return true;
         if (reference == null) return false;
+        if ((target.Element == null) != (reference.Element == null)) return true;   // a retarder / polarizer model or a layer one
+        if (target.Element != null && (target.Element.Kind != reference.Element.Kind || target.Element.Concept != reference.Element.Concept))
+            return true;
         if (target.Layers.Count != reference.Layers.Count) return true;
         if ((target.BacksideLayers?.Count ?? 0) != (reference.BacksideLayers?.Count ?? 0)) return true;
         for (int i = 0; i < reference.Layers.Count; i++)
@@ -2521,12 +3009,18 @@ public sealed partial class AnalysisSession
             sample.Model.IncludeDepolarization = Model.IncludeDepolarization;
             sample.Model.LedCorrectionEnabled = Model.LedCorrectionEnabled;
 
-            // Which oscillators are switched on is part of the shared dispersion model.
+            // Which oscillators are switched on is part of the shared dispersion model (also inside a grade, an EMA
+            // constituent or a uniaxial arm).
             for (int li = 0; li < Model.Layers.Count && li < sample.Model.Layers.Count; li++)
-                if (Model.Layers[li].Material is OscillatorModel srcOsc && sample.Model.Layers[li].Material is OscillatorModel dstOsc
-                    && srcOsc.Params.Oscillators.Count == dstOsc.Params.Oscillators.Count)
-                    for (int o = 0; o < srcOsc.Params.Oscillators.Count; o++)
-                        dstOsc.Params.Oscillators[o].Enabled = srcOsc.Params.Oscillators[o].Enabled;
+            {
+                var srcOscs = EnumerateMaterialsDeep(Model.Layers[li].Material).OfType<OscillatorModel>().ToList();
+                var dstOscs = EnumerateMaterialsDeep(sample.Model.Layers[li].Material).OfType<OscillatorModel>().ToList();
+                if (srcOscs.Count != dstOscs.Count) continue;
+                for (int k = 0; k < srcOscs.Count; k++)
+                    if (srcOscs[k].Params.Oscillators.Count == dstOscs[k].Params.Oscillators.Count)
+                        for (int o = 0; o < srcOscs[k].Params.Oscillators.Count; o++)
+                            dstOscs[k].Params.Oscillators[o].Enabled = srcOscs[k].Params.Oscillators[o].Enabled;
+            }
 
             var targetAll = Optimize.CollectAllParamsForModel(sample.Model);
             foreach (var kv in sourceAll)
@@ -2556,15 +3050,19 @@ public sealed partial class AnalysisSession
 
                 if (!src.IsMSA)
                 {
-                    // Shared parameter: one value, one Fit decision.
+                    // Shared parameter: one value, one Fit decision, one grid-search step (the joint fit takes a
+                    // shared parameter's step from the first sample, which need not be the active one).
                     dst.Ref.Fit = src.Fit;
+                    dst.Ref.Increment = src.Increment;
                     dst.Ref.SetValueSilently(src.Value);
                 }
-                else if (msaDesignationChanged)
+                else
                 {
                     // The MSA designation just reached this sample: seed its Fit from the active model
                     // so the parameter joins the fit by default; per-sample toggles stick afterwards.
-                    dst.Ref.Fit = src.Fit;
+                    if (msaDesignationChanged) dst.Ref.Fit = src.Fit;
+                    // The active sample's bounds must not clamp this sample's own value onto their edge in the fit.
+                    IncludeValueInBounds(dst.Ref);
                 }
             }
         }
@@ -2592,6 +3090,17 @@ public sealed partial class AnalysisSession
         if (IsSystemMode)
         {
             GenerateSystem();
+            return;
+        }
+
+        // A Mueller element model (retarder, polarizer) is compared with the Mueller measurement, not N, C, S: a layer model's
+        // curves leave the graphs (and a layer generate still running mustn't publish).
+        if (IsElementMode)
+        {
+            ++_generateSeq;
+            ClearGeneratedCurves();
+            ComputeOpticalProperties();
+            GenerateElement();
             return;
         }
 
@@ -2717,11 +3226,8 @@ public sealed partial class AnalysisSession
         }
         catch
         {
-            GeneratedData = null;
-            SmoothGeneratedData = null;
-            PerSampleGenerated.Clear();
-            PerSampleGeneratedIntensity.Clear();
-            PerSampleSmoothGenerated.Clear();
+            if (seq != _generateSeq) return;   // superseded: a newer generate's curves stay
+            ClearGeneratedCurves();
         }
 
         ComputeOpticalProperties();
@@ -2761,7 +3267,7 @@ public sealed partial class AnalysisSession
 
             if (m.LedCorrectionEnabled && meas.LedLineshapes is { Count: > 0 } srcLs
                 && srcLs.Count == meas.Wavelengths.Length)
-                data.LedLineshapes = InterpolateLineshapes(srcLs, meas.Wavelengths, wls);
+                data.LedLineshapes = wls.Select(wl => LedLineshape.Interpolate(meas.Wavelengths, srcLs, wl)).ToList();
 
             var calc = new Optimize(data, m, maxIter: 1).ComputeModel();
             foreach (var angle in data.AnglesOfIncidence)
@@ -2789,57 +3295,6 @@ public sealed partial class AnalysisSession
     /// coarse file, even a 2 nm native oxide, used to set the whole curve to 20 nm and cut the fringes to pieces).
     /// </summary>
     private const double SmoothGridStepNm = 1.0;
-
-    /// <summary>
-    /// LED lineshapes for the smooth-curve dense grid: at each dense wavelength the width/tail/asymmetry
-    /// parameters are LINEARLY INTERPOLATED between the two bracketing real LEDs (clamped to the nearest
-    /// LED outside their span) and the peak is placed at the dense wavelength itself. At a real LED's
-    /// wavelength this reproduces that LED's lineshape exactly, so the smooth curve agrees with the
-    /// fitted (LED-corrected) model there.
-    /// </summary>
-    private static List<LedLineshape> InterpolateLineshapes(
-        IReadOnlyList<LedLineshape> src, double[] srcWls, double[] denseWls)
-    {
-        // Pair and sort the source LEDs by wavelength (measured grids are normally ascending already).
-        var order = Enumerable.Range(0, srcWls.Length).OrderBy(i => srcWls[i]).ToArray();
-        var w = order.Select(i => srcWls[i]).ToArray();
-        var ls = order.Select(i => src[i]).ToArray();
-
-        var result = new List<LedLineshape>(denseWls.Length);
-        foreach (double wl in denseWls)
-        {
-            int hi = Array.BinarySearch(w, wl);
-            LedLineshape a, b;
-            double t;
-            if (hi >= 0) { a = b = ls[hi]; t = 0; }
-            else
-            {
-                hi = ~hi;
-                if (hi <= 0) { a = b = ls[0]; t = 0; }
-                else if (hi >= w.Length) { a = b = ls[^1]; t = 0; }
-                else
-                {
-                    a = ls[hi - 1];
-                    b = ls[hi];
-                    t = (wl - w[hi - 1]) / (w[hi] - w[hi - 1]);
-                }
-            }
-
-            double Lerp(double x, double y) => x + (y - x) * t;
-            result.Add(new LedLineshape
-            {
-                P = wl,   // the "LED" peaks at the dense wavelength; only its shape is interpolated
-                W = Lerp(a.W, b.W),
-                E_L = Lerp(a.E_L, b.E_L),
-                E_R = Lerp(a.E_R, b.E_R),
-                E_L2 = Lerp(a.E_L2, b.E_L2),
-                E_R2 = Lerp(a.E_R2, b.E_R2),
-                S = Lerp(a.S, b.S),
-            });
-        }
-
-        return result;
-    }
 
     private static IntensityData BuildGeneratedIntensity(IntensityData measured, Dictionary<double, double[]> calc)
     {
@@ -2905,16 +3360,209 @@ public sealed partial class AnalysisSession
         return gen;
     }
 
+    // ---- One operation at a time on the live model --------------------
+
+    /// <summary>The running fit, Auto MSA, extraction or map/dynamic fit (null = none). <see cref="_operationFlow"/> carries
+    /// it through that operation's own calls and awaits, so a fit inside Auto MSA goes ahead while a click elsewhere is
+    /// refused.</summary>
+    private object _operation;
+    private readonly AsyncLocal<object> _operationFlow = new();
+
+    /// <summary>Stops the running operation early, as its own Cancel does (see <see cref="OperationScope.Cancellable"/>).</summary>
+    private CancellationTokenSource _operationCancel;
+
+    /// <summary>A fit, Auto MSA, an extraction or a map/dynamic fit is changing the live model, or data that arrived meanwhile
+    /// waits for it to end (<see cref="DeferLoad"/>). Another one, a report Apply, an undo, a history reset or a model swap
+    /// is refused until then (never run alongside it).</summary>
+    public bool IsBusy => Volatile.Read(ref _operation) != null || _deferredLoads != null;
+
+    /// <summary>Raised when <see cref="IsBusy"/> changes, on the thread that started or ended the operation (or loaded the
+    /// data that waited for it).</summary>
+    public event EventHandler BusyChanged;
+
+    /// <summary>What a request refused while <see cref="IsBusy"/> tells the user.</summary>
+    public const string BusyMessage = "Wait for the running fit to finish.";
+
+    /// <summary>The caller may change the live model now: it is part of the running operation, or nothing runs and no data
+    /// waits to load.</summary>
+    private bool MayChangeModel => Volatile.Read(ref _operation) is { } op
+        ? ReferenceEquals(_operationFlow.Value, op)
+        : _deferredLoads == null;
+
+    /// <summary>Starts an operation on the live model; dispose the result to end it. Null when another operation runs or
+    /// data waits to load after one; inside the running one (a fit inside Auto MSA) a scope that ends nothing. Called from
+    /// async methods only: their own calls and awaits see the mark, their callers never do.</summary>
+    private OperationScope TryBeginOperation()
+    {
+        if (Volatile.Read(ref _operation) is { } running)
+            return ReferenceEquals(_operationFlow.Value, running) ? new OperationScope(this, null) : null;
+        if (_deferredLoads != null) return null;
+        var token = new object();
+        if (Interlocked.CompareExchange(ref _operation, token, null) != null) return null;
+        _operationCancel = new CancellationTokenSource();
+        _operationFlow.Value = token;
+        BusyChanged?.Invoke(this, EventArgs.Empty);
+        return new OperationScope(this, token);
+    }
+
+    /// <summary><see cref="TryBeginOperation"/>, or an <see cref="InvalidOperationException"/> with <see cref="BusyMessage"/>.</summary>
+    private OperationScope BeginOperation() => TryBeginOperation() ?? throw new InvalidOperationException(BusyMessage);
+
+    /// <summary>Ends the operation <c>token</c> started (a null token: a call inside it, which ends nothing).</summary>
+    private sealed class OperationScope : IDisposable
+    {
+        private readonly AnalysisSession _session;
+        private object _token;
+        private CancellationTokenSource _linked;
+
+        public OperationScope(AnalysisSession session, object token) => (_session, _token) = (session, token);
+
+        /// <summary><paramref name="ct"/>, also cancelled when data arrives while the operation runs: the operation stops
+        /// as its Cancel stops it, and the data loads when it has ended (<see cref="DeferLoad"/>).</summary>
+        public CancellationToken Cancellable(CancellationToken ct)
+        {
+            if (_session._operationCancel is not { } stop) return ct;
+            _linked = CancellationTokenSource.CreateLinkedTokenSource(ct, stop.Token);
+            return _linked.Token;
+        }
+
+        public void Dispose()
+        {
+            _linked?.Dispose();
+            _linked = null;
+            var token = Interlocked.Exchange(ref _token, null);
+            if (token == null || Interlocked.CompareExchange(ref _session._operation, null, token) != token) return;
+            _session._operationFlow.Value = null;
+            _session._operationCancel = null;
+            if (_session._deferredLoads != null)
+            {
+                _session.ScheduleDeferredLoads();   // still busy until the data that waited is in
+                return;
+            }
+            _session.BusyChanged?.Invoke(_session, EventArgs.Empty);
+            _session.SignalIdle();
+        }
+    }
+
+    // ---- Data that arrives while an operation runs ----------------------------
+
+    /// <summary>The data loads that arrived while an operation ran, in order (null: none waits).</summary>
+    private List<Action> _deferredLoads;
+    private SynchronizationContext _deferredLoadsContext;
+
+    /// <summary>The Mueller measurement current when the last load was queued (see <see cref="QueueLoad"/>).</summary>
+    private MuellerData _muellerQueued;
+
+    private TaskCompletionSource _idle;
+
+    /// <summary>
+    /// A data load that arrives while an operation runs (a measurement finishing, a file opened) would replace the data and
+    /// the samples under it. The operation stops early instead, as its Cancel stops it, and <paramref name="load"/> is made
+    /// once it has ended: in order with any other that waited, on the thread the first one came from. True when
+    /// <paramref name="load"/> waits; false: make it now (nothing runs, or the running operation makes it itself).
+    /// </summary>
+    private bool DeferLoad(Action load)
+    {
+        if (MayChangeModel) return false;
+        if (_deferredLoads == null)
+        {
+            _deferredLoads = new List<Action>();
+            _deferredLoadsContext = SynchronizationContext.Current;
+            _muellerQueued = CurrentMueller;
+        }
+        QueueLoad(load);
+        _operationCancel?.Cancel();
+        return true;
+    }
+
+    /// <summary>Queues <paramref name="load"/> behind the loads that wait. LoadMueller sets its matrix view itself once its
+    /// own clear and load have been queued: a measurement that arrived that way is loaded again in its place, so the loads
+    /// queued before it don't take it off the screen when they are made.</summary>
+    private void QueueLoad(Action load)
+    {
+        if (CurrentMueller is { } arrived && !ReferenceEquals(arrived, _muellerQueued))
+        {
+            string label = LastFileName;
+            _deferredLoads.Add(() => LoadMueller(arrived, label));
+        }
+        _muellerQueued = CurrentMueller;
+        if (load != null) _deferredLoads.Add(load);
+    }
+
+    /// <summary>The operation has ended: the loads that waited for it are made, on their own thread.</summary>
+    private void ScheduleDeferredLoads()
+    {
+        if (_deferredLoadsContext is { } context) context.Post(_ => MakeDeferredLoads(), null);
+        else MakeDeferredLoads();
+    }
+
+    private void MakeDeferredLoads()
+    {
+        if (_deferredLoads == null) return;
+        QueueLoad(null);   // a Mueller measurement that arrived after the last load was queued
+        var loads = _deferredLoads;
+        _deferredLoads = null;
+        _deferredLoadsContext = null;
+        _muellerQueued = null;
+        foreach (var load in loads)
+        {
+            try { load(); }
+            catch (Exception ex) { AppLog.Error("Data that waited for a running fit could not be loaded", ex); }
+        }
+        if (IsBusy) return;   // one of them waits again (an operation started meanwhile)
+        BusyChanged?.Invoke(this, EventArgs.Empty);
+        SignalIdle();
+    }
+
+    private Task IdleTask() => (_idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+    private void SignalIdle()
+    {
+        if (IsBusy || _idle is not { } idle) return;
+        _idle = null;
+        idle.TrySetResult();
+    }
+
+    /// <summary>Completes once the data that waits for a running operation to end is loaded (at once when none waits), so
+    /// what reads the loaded data next sees it. It stops nothing (see <see cref="EndOperationAsync"/>).</summary>
+    public Task WhenDataLoadedAsync() => _deferredLoads == null ? Task.CompletedTask : IdleTask();
+
+    /// <summary>
+    /// Stops the running operation early (as its Cancel does) and completes once it has ended and the data loads that
+    /// waited for it are made; at once when nothing runs. Data opened by the user waits for it, so it loads as soon as the
+    /// fit has stopped. Not for the operation's own calls (it would wait for itself).
+    /// </summary>
+    public Task EndOperationAsync()
+    {
+        if (!IsBusy) return Task.CompletedTask;
+        _operationCancel?.Cancel();
+        return IdleTask();
+    }
+
     // ---- Fit ------------------------------------------------------------
 
-    public async Task<FitOutcome> FitAsync(double visibleMinWl = double.NaN, double visibleMaxWl = double.NaN)
+    /// <param name="visibleMinWl">The fit window (nm); with none given, the analysis window (<see cref="VisibleRangeMin"/>,
+    /// <see cref="VisibleRangeMax"/>), as the Fit button passes it.</param>
+    /// <param name="ct">Checked between the passes: a cancelled fit keeps the passes done.</param>
+    public async Task<FitOutcome> FitAsync(double visibleMinWl = double.NaN, double visibleMaxWl = double.NaN,
+        CancellationToken ct = default)
     {
-        if (IsSystemMode) return await FitSystemAsync(fs1Sequence: false);
+        static FitOutcome NotFitted(string why) => new(false, double.NaN, Array.Empty<(string, double)>()) { Message = why };
+        using var op = TryBeginOperation();
+        if (op == null) return NotFitted(BusyMessage);   // another operation runs
+        ct = op.Cancellable(ct);
 
-        bool hasData = MeasuredData != null || Store.Count > 0;
-        if (!hasData || Model == null || Model.Layers.Count == 0)
-            return new FitOutcome(false, double.NaN, Array.Empty<(string, double)>());
+        if (IsSystemMode) return await FitSystemAsync(fs1Sequence: false, ct);
+        if (IsElementMode) return await FitElementAsync(ElementFitProgress, ct);
 
+        if (MeasuredData == null && Store.Count == 0) return NotFitted("Open or measure data first.");
+        if (Model == null || Model.Layers.Count == 0) return NotFitted("Build a model first: add a layer or open a model.");
+        if (UseMsaPath && FitSampleSet().Count == 0)
+            return NotFitted("Nothing to fit: only reflectance/transmittance data is loaded and the intensity fit is off.");
+
+        // No window given (the report's Refit, Auto MSA): the analysis window and unticked LEDs, as the Fit button fits.
+        if (!(double.IsFinite(visibleMinWl) && double.IsFinite(visibleMaxWl) && visibleMaxWl > visibleMinWl) && VisibleRangeSet)
+            (visibleMinWl, visibleMaxWl) = (VisibleRangeMin, VisibleRangeMax);
         bool useRange = double.IsFinite(visibleMinWl) && double.IsFinite(visibleMaxWl) && visibleMaxWl > visibleMinWl;
         if (useRange)
             ApplyVisibleRange(visibleMinWl, visibleMaxWl);
@@ -2924,46 +3572,48 @@ public sealed partial class AnalysisSession
         EnsureBoundsIncludeValues(Model);
         foreach (var s in Store.Samples) EnsureBoundsIncludeValues(s.Model);
 
-        CaptureSnapshot("Before fit", ComputeCurrentMse());
+        CaptureSnapshot("Before fit", ComputeCurrentMse(useRange));
 
-        Optimize.IsFitting = true;
+        // Every pass fits the same data and model: data loaded meanwhile (or a second sample appended) waits for the
+        // next fit instead of switching the passes to another path halfway.
+        bool msaPath = UseMsaPath;
+        var data = MeasuredData;
+        var model = Model;
         FitOutcome outcome = null;
-        List<SampleEntry> fitSamples = null;
+        List<SampleEntry> fitSamples = null, storeSamples = null;
         OptimizeMSA lastMsa = null;
+        if (msaPath)
+        {
+            // Align all sample models to the active structure and sync shared values first.
+            EnsureSharedStructureAcrossSamples();
+            SyncSharedParametersToAllSamples();
+
+            // The fit includes every dataset marked for fitting (not just the viewed chips):
+            // the model applies to all datasets, and per-sample (MSA) parameters vary.
+            fitSamples = FitSampleSet(model);
+            storeSamples = Store.Samples.ToList();
+
+            foreach (var s in storeSamples)
+                if (s.Model == null) s.Model = ModelClone.DeepClone(model);
+        }
+
+        // A single LM pass does not fully converge correlated parameters (thickness, roughness and
+        // dispersion trade against each other, so LM must re-linearize from the new point to recover
+        // the rest — the reason "press Fit repeatedly" used to beat one press). Repeat the pass until
+        // the MSE settles; each pass restarts LM (fresh damping) from the previous solution.
+        const int MaxPasses = 5;
+        const double RelTol = 0.002;
+        double prevMse = double.NaN;
         try
         {
-            if (UseMsaPath)
-            {
-                // Align all sample models to the active structure and sync shared values first.
-                EnsureSharedStructureAcrossSamples();
-                SyncSharedParametersToAllSamples();
-
-                // The fit includes every dataset marked for fitting (not just the viewed chips):
-                // the model applies to all datasets, and per-sample (MSA) parameters vary.
-                fitSamples = Store.GetFitSamples();
-
-                // Intensity (reflectance + transmittance) datasets only participate when the user has
-                // enabled the intensity fit; otherwise they are kept for display but excluded from the cost.
-                if (!Model.IntensityFitEnabled)
-                    fitSamples = fitSamples.Where(s => !s.IsIntensity).ToList();
-
-                foreach (var s in fitSamples)
-                    if (s.Model == null) s.Model = ModelClone.DeepClone(Model);
-            }
-
-            // A single LM pass does not fully converge correlated parameters (thickness, roughness and
-            // dispersion trade against each other, so LM must re-linearize from the new point to recover
-            // the rest — the reason "press Fit repeatedly" used to beat one press). Repeat the pass until
-            // the MSE settles; each pass restarts LM (fresh damping) from the previous solution.
-            const int MaxPasses = 5;
-            const double RelTol = 0.002;
-            double prevMse = double.NaN;
             for (int pass = 0; pass < MaxPasses; pass++)
             {
-                if (UseMsaPath)
+                if (pass > 0 && ct.IsCancellationRequested) break;
+                if (msaPath)
                 {
-                    var msa = new OptimizeMSA(fitSamples, maxIter: 60, useRangeFilter: useRange);
-                    var result = await Task.Run(() => msa.RunFit());
+                    var msa = JointFit(storeSamples, fitSamples, maxIter: 60, useRange: useRange);
+                    bool grid = pass == 0;   // grid search only on the first pass, as below
+                    var result = await Task.Run(() => msa.RunFit(gridSearchStart: grid));
                     outcome = new FitOutcome(true, result.Item2, result.Item1.Select(kv => (kv.Key, kv.Value)).ToList(),
                         msa.LastFitErrors, msa.LastPerSampleMse);
                     lastMsa = msa;
@@ -2973,7 +3623,7 @@ public sealed partial class AnalysisSession
                     // The angle of incidence is handled as angle = measured + AngleOffsetDeg in the forward
                     // model; the offset is an ordinary LM fit parameter (enabled via its Fit flag), so there
                     // is no separate absolute-angle search here.
-                    var opt = new Optimize(MeasuredData, Model, maxIter: 100, useRangeFilter: useRange);
+                    var opt = new Optimize(data, model, maxIter: 100, useRangeFilter: useRange);
                     // Grid search only on the FIRST pass; later passes LM-refine from it (no re-search).
                     var result = await Task.Run(() => opt.RunFit(gridSearchStart: pass == 0));
                     outcome = new FitOutcome(true, result.Item2, result.Item1.Select(kv => (kv.Key, kv.Value)).ToList(), opt.LastFitErrors);
@@ -2983,10 +3633,22 @@ public sealed partial class AnalysisSession
                 prevMse = outcome.Mse;
             }
         }
-        finally
+        catch (Exception ex)
         {
-            Optimize.IsFitting = false;
+            // A fit that can't run (a circular coupling, data the model can't be fitted to) says why; the model shows
+            // where the fit left it, one undo away.
+            AppLog.Error("Fit failed", ex);
+            var failed = NotFitted($"Fit failed: {ex.Message}");
+            CaptureSnapshot("After fit (failed)", ComputeCurrentMse(useRange));
+            NotifyParameterValuesChanged();
+            ModelChanged?.Invoke(this, EventArgs.Empty);
+            await GenerateAsync();
+            FitCompleted?.Invoke(this, failed);
+            return failed;
         }
+
+        if (lastMsa?.DroppedSharedGroups is { Count: > 0 } dropped)
+            AppLog.Warn($"Multi-sample fit: {string.Join(", ", dropped)} not fitted — a sample's model has no such parameter.");
 
         CaptureSnapshot("After fit", outcome.Mse);
         _lastOutcome = outcome;
@@ -3025,13 +3687,15 @@ public sealed partial class AnalysisSession
     /// with grid-search increments zeroed so validation sweeps/Jacobians never trigger a grid
     /// search. Returns null when there is nothing to fit against.
     /// </summary>
-    private List<SampleEntry> CloneFitSamplesForValidation()
+    private List<SampleEntry> CloneFitSamplesForValidation() => CloneFitSamplesForValidation(out _);
+
+    /// <summary><see cref="CloneFitSamplesForValidation()"/>, with the live sample each clone was made from (same order).</summary>
+    private List<SampleEntry> CloneFitSamplesForValidation(out List<SampleEntry> sources)
     {
         EnsureSharedStructureAcrossSamples();
         SyncSharedParametersToAllSamples();
-        var fitSamples = Store.GetFitSamples();
-        if (!Model.IntensityFitEnabled)
-            fitSamples = fitSamples.Where(s => !s.IsIntensity).ToList();
+        var fitSamples = FitSampleSet();
+        sources = fitSamples;
         if (fitSamples.Count == 0) return null;
 
         var clones = new List<SampleEntry>();
@@ -3074,12 +3738,20 @@ public sealed partial class AnalysisSession
         points = Math.Clamp(points, 5, 1000);
 
         bool msa = UseMsaPath;
-        List<SampleEntry> cloneSamples = null;
+        List<SampleEntry> cloneSamples = null, sweptSamples = null;
         ModelObject cloneSingle = null;
         if (msa)
         {
-            cloneSamples = CloneFitSamplesForValidation();
+            cloneSamples = CloneFitSamplesForValidation(out var sources);
             if (cloneSamples == null) return null;
+            sweptSamples = cloneSamples;
+            // A per-sample parameter is the active sample's: only its copy is swept, every other sample keeps its own.
+            if (Optimize.CollectAllParamsForModel(Model).TryGetValue(paramName, out var live) && live.Ref.IsMSA)
+            {
+                int own = sources.IndexOf(Store.ActiveSample);
+                if (own < 0) return null;   // the active sample is not in the fit
+                sweptSamples = new List<SampleEntry> { cloneSamples[own] };
+            }
         }
         else
         {
@@ -3096,20 +3768,21 @@ public sealed partial class AnalysisSession
             if (Optimize.CollectAllParamsForModel(m).TryGetValue(paramName, out var fp))
                 sweptRefs.Add(fp.Ref);
         }
-        if (msa) { foreach (var s in cloneSamples) Collect(s.Model); } else Collect(cloneSingle);
+        if (msa) { foreach (var s in sweptSamples) Collect(s.Model); } else Collect(cloneSingle);
         if (sweptRefs.Count == 0) return null;
 
         var xs = new double[points];
         var ys = new double[points];
         double bestFitValue = double.NaN, minFitDiff = double.NaN;
+        bool useRange = VisibleRangeSet;   // the window and unticked LEDs the fit used (the datasets' range)
 
         await Task.Run(() =>
         {
             // ---- establish the minimum FIRST: converge the clones with everything free ----
             ct.ThrowIfCancellationRequested();
             minFitDiff = msa
-                ? new OptimizeMSA(cloneSamples, maxIter: 60).RunFit().Item2
-                : new Optimize(MeasuredData, cloneSingle, maxIter: 100).RunFit().Item2;
+                ? new OptimizeMSA(cloneSamples, maxIter: 60, useRangeFilter: useRange).RunFit().Item2
+                : new Optimize(MeasuredData, cloneSingle, maxIter: 100, useRangeFilter: useRange).RunFit().Item2;
             bestFitValue = sweptRefs[0].Value;
 
             // Now pin the swept parameter so each sweep step (re)fits only the others.
@@ -3129,16 +3802,16 @@ public sealed partial class AnalysisSession
                 double fd;
                 if (msa)
                 {
-                    var opt = new OptimizeMSA(cloneSamples, maxIter: refitOthers ? 40 : 0);
+                    var opt = new OptimizeMSA(cloneSamples, maxIter: refitOthers ? 40 : 0, useRangeFilter: useRange);
                     fd = refitOthers ? opt.RunFit().Item2 : opt.CurrentMse();
                 }
                 else if (refitOthers)
                 {
-                    fd = new Optimize(MeasuredData, cloneSingle, maxIter: 60).RunFit().Item2;
+                    fd = new Optimize(MeasuredData, cloneSingle, maxIter: 60, useRangeFilter: useRange).RunFit().Item2;
                 }
                 else
                 {
-                    var opt = new Optimize(MeasuredData, cloneSingle, maxIter: 1);
+                    var opt = new Optimize(MeasuredData, cloneSingle, maxIter: 1, useRangeFilter: useRange);
                     fd = opt.ComputeMSE(opt.ComputeModel());
                 }
 
@@ -3157,32 +3830,46 @@ public sealed partial class AnalysisSession
     /// |rho| near 1 marks parameter pairs the data cannot separate. Null when unavailable or
     /// fewer than two parameters are enabled.
     /// </summary>
-    public (string[] Names, double[,] Rho)? ComputeFitCorrelation()
+    public (string[] Names, double[,] Rho)? ComputeFitCorrelation() => PrepareFitCorrelation()?.Invoke();
+
+    /// <summary><see cref="ComputeFitCorrelation"/> with the clones taken now, on the calling (UI) thread, and only the
+    /// Jacobian on a worker: the live models are never read while an edit or a fit may change them.</summary>
+    public async Task<(string[] Names, double[,] Rho)?> ComputeFitCorrelationAsync()
+    {
+        var run = PrepareFitCorrelation();
+        return run == null ? null : await Task.Run(run);
+    }
+
+    /// <summary>The correlation's clones (taken here) and the Jacobian on them; null when there is nothing to correlate.</summary>
+    private Func<(string[] Names, double[,] Rho)?> PrepareFitCorrelation()
     {
         bool hasData = MeasuredData != null || Store.Count > 0;
         if (!hasData || Model == null || Model.Layers.Count == 0) return null;
 
-        (string[] Names, double[,] Rho)? corr;
+        bool useRange = VisibleRangeSet;   // the window and unticked LEDs the fit used (the datasets' range)
         if (UseMsaPath)
         {
             var clones = CloneFitSamplesForValidation();
             if (clones == null) return null;
-            var msa = new OptimizeMSA(clones, maxIter: 0);
-            msa.RunFit();
-            corr = msa.LastFitCorrelation;
-        }
-        else
-        {
-            if (MeasuredData == null) return null;
-            var clone = ModelClone.DeepClone(Model);
-            foreach (var fp in Optimize.CollectAllParamsForModel(clone).Values)
-                fp.Ref.Increment = 0;
-            var opt = new Optimize(MeasuredData, clone, maxIter: 0);
-            opt.RunFit();
-            corr = opt.LastFitCorrelation;
+            return () =>
+            {
+                var msa = new OptimizeMSA(clones, maxIter: 0, useRangeFilter: useRange);
+                msa.RunFit();
+                return msa.LastFitCorrelation is { Names.Length: >= 2 } c ? c : null;
+            };
         }
 
-        return corr is { Names.Length: >= 2 } ? corr : null;
+        if (MeasuredData == null) return null;
+        var data = MeasuredData;
+        var clone = ModelClone.DeepClone(Model);
+        foreach (var fp in Optimize.CollectAllParamsForModel(clone).Values)
+            fp.Ref.Increment = 0;
+        return () =>
+        {
+            var opt = new Optimize(data, clone, maxIter: 0, useRangeFilter: useRange);
+            opt.RunFit();
+            return opt.LastFitCorrelation is { Names.Length: >= 2 } c ? c : null;
+        };
     }
 
     // ---- Model Report (one-click 0-100 model validation) -----------------
@@ -3196,6 +3883,9 @@ public sealed partial class AnalysisSession
         public EllipsometryData SingleData;      // single-sample path
         public ModelObject SingleModel;
 
+        /// <summary>Fit and score only each dataset's range (the window and unticked LEDs the live fit used).</summary>
+        public bool UseRange;
+
         public IEnumerable<ModelObject> Models =>
             Msa ? Samples.Select(s => s.Model) : new[] { SingleModel };
 
@@ -3208,7 +3898,7 @@ public sealed partial class AnalysisSession
         {
             if (Msa)
             {
-                var msa = new OptimizeMSA(Samples, maxIter);
+                var msa = new OptimizeMSA(Samples, maxIter, useRangeFilter: UseRange);
                 var r = msa.RunFit();
 
                 // The joint fit names some shared variables its own way (a graded film's host: "G.A.Layer2"); the
@@ -3225,7 +3915,7 @@ public sealed partial class AnalysisSession
                 return (r.Item1, r.Item2, errs, corr, sens);
             }
 
-            var opt = new Optimize(SingleData, SingleModel, maxIter);
+            var opt = new Optimize(SingleData, SingleModel, maxIter, useRangeFilter: UseRange);
             var res = opt.RunFit();
             return (res.Item1, res.Item2, opt.LastFitErrors, opt.LastFitCorrelation, opt.LastFitSensitivity);
         }
@@ -3253,7 +3943,7 @@ public sealed partial class AnalysisSession
         public double FitTrial(int passIter = 40, int maxPasses = 6)
         {
             if (!Msa) return FitSteady(passIter, maxPasses);
-            double Pass() => new OptimizeMSA(Samples, passIter) { ComputeErrors = false }.RunFit().Item2;
+            double Pass() => new OptimizeMSA(Samples, passIter, useRangeFilter: UseRange) { ComputeErrors = false }.RunFit().Item2;
             double mse = Pass();
             for (int pass = 1; pass < maxPasses; pass++)
             {
@@ -3267,8 +3957,8 @@ public sealed partial class AnalysisSession
 
         public double CurrentMse()
         {
-            if (Msa) return new OptimizeMSA(Samples).CurrentMse();
-            var o = new Optimize(SingleData, SingleModel, maxIter: 1);
+            if (Msa) return new OptimizeMSA(Samples, useRangeFilter: UseRange).CurrentMse();
+            var o = new Optimize(SingleData, SingleModel, maxIter: 1, useRangeFilter: UseRange);
             return o.ComputeMSE(o.ComputeModel());
         }
 
@@ -3281,16 +3971,31 @@ public sealed partial class AnalysisSession
             {
                 for (int i = 0; i < Samples.Count && i < jsons.Count; i++)
                     Samples[i].Model = JsonConvert.DeserializeObject<ModelObject>(jsons[i], ModelJsonSettings);
+                Optimize.BindCrossSampleLayerCouplings(Samples.Select(s => s.Model).ToList());   // as the joint fit binds them
             }
             else
             {
+                // JSON drops a cross-sample coupled layer's link to the other sample's model: the restored model reads the
+                // same target as the model it replaces (one sample of a multi-sample analysis, evaluated on its own).
+                var targets = new Dictionary<int, ModelObject>();
+                foreach (var l in SingleModel?.Layers ?? new List<LayerModel>())
+                    if (l.Material is CoupledModel { TargetSampleIndex: >= 0, TargetModel: { } tm } cm) targets.TryAdd(cm.TargetSampleIndex, tm);
                 SingleModel = JsonConvert.DeserializeObject<ModelObject>(jsons[0], ModelJsonSettings);
+                foreach (var l in SingleModel?.Layers ?? new List<LayerModel>())
+                    if (l.Material is CoupledModel { TargetSampleIndex: >= 0 } cm && targets.TryGetValue(cm.TargetSampleIndex, out var tm))
+                        cm.TargetModel = tm;
             }
         }
 
+        /// <summary>Makes the same change on every model; couplings follow any layer it added, removed or moved (within
+        /// each model and between the samples).</summary>
         public void MutateAll(Action<ModelObject> act)
         {
-            foreach (var m in Models) act(m);
+            var models = Models.ToList();
+            var before = models.Select(StackCouplings.Capture).ToList();
+            foreach (var m in models) act(m);
+            if (Msa) StackCouplings.FollowSamples(before, models);
+            else StackCouplings.Follow(before[0], models[0]);
         }
 
         /// <summary>An independent rig in the state <paramref name="jsons"/> (same data, new models) — parallel trials
@@ -3306,27 +4011,30 @@ public sealed partial class AnalysisSession
                         DataType = s.DataType, Data = s.Data, Intensity = s.Intensity, Model = s.Model,
                         FitWeightPercent = s.FitWeightPercent, IsSelected = s.IsSelected, Label = s.Label,
                     }).ToList(),
+                    UseRange = UseRange,
                 }
-                : new ValidationRig { Msa = false, SingleData = SingleData, SingleModel = SingleModel };
+                : new ValidationRig { Msa = false, SingleData = SingleData, SingleModel = SingleModel, UseRange = UseRange };
             r.Restore(jsons);
             return r;
         }
     }
 
+    /// <remarks>The clones share the live datasets, so their range (and unticked LEDs) is the one the live fit used; the
+    /// rig keeps it rather than moving the datasets to the current zoom.</remarks>
     private ValidationRig BuildValidationRig()
     {
         if (UseMsaPath)
         {
             var clones = CloneFitSamplesForValidation();
             if (clones == null || clones.Count == 0) return null;
-            return new ValidationRig { Msa = true, Samples = clones };
+            return new ValidationRig { Msa = true, Samples = clones, UseRange = VisibleRangeSet };
         }
 
         if (MeasuredData == null) return null;
         var clone = ModelClone.DeepClone(Model);
         foreach (var fp in Optimize.CollectAllParamsForModel(clone).Values)
             fp.Ref.Increment = 0;
-        return new ValidationRig { Msa = false, SingleData = MeasuredData, SingleModel = clone };
+        return new ValidationRig { Msa = false, SingleData = MeasuredData, SingleModel = clone, UseRange = VisibleRangeSet };
     }
 
     /// <summary>
@@ -3345,9 +4053,11 @@ public sealed partial class AnalysisSession
         var rig = BuildValidationRig();
         if (rig == null) return null;
         // Per-sample copies taken now: the joint report's probes leave its own clones in a probe state.
-        var perSampleClones = rig.Msa ? CloneFitSamplesForValidation() : null;
+        List<SampleEntry> perSampleSources = null;
+        var perSampleClones = rig.Msa ? CloneFitSamplesForValidation(out perSampleSources) : null;
+        string stamp = ReportStamp();   // the structure the report's actions refer to
 
-        return await Task.Run(() =>
+        var report = await Task.Run(() =>
         {
             if (!rig.Msa)
             {
@@ -3365,6 +4075,7 @@ public sealed partial class AnalysisSession
                     {
                         Msa = true,
                         Samples = new List<SampleEntry> { new() { Data = rig.SingleData, Model = free } },
+                        UseRange = rig.UseRange,
                     }, ct);
                 }
 
@@ -3380,16 +4091,17 @@ public sealed partial class AnalysisSession
             // refit, so its error bars and thickness/index ranges are what the joint analysis determines for it.
             // Fitting every parameter freely per sample throws away what the other samples pinned down.
             // (The fresh copies hold the multi-sample fit's values; the joint rig's own copies may be left in a probe state.)
-            var samplesToReport = perSampleClones.Where(smp => !smp.IsIntensity && smp.Data != null && smp.Model != null).ToList();
+            var samplesToReport = perSampleClones.Select((smp, i) => (Clone: smp, Source: perSampleSources[i]))
+                .Where(x => !x.Clone.IsIntensity && x.Clone.Data != null && x.Clone.Model != null).ToList();
             var perArr = new SampleReport[samplesToReport.Count];
             // each sample's evaluation is independent (its own data and model copy): in parallel, kept in sample order
             Parallel.For(0, samplesToReport.Count, new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = TrialParallelism }, si =>
             {
-                var smp = samplesToReport[si];
+                var smp = samplesToReport[si].Clone;
                 string label = string.IsNullOrEmpty(smp.Label) ? smp.FileName : smp.Label;
                 var clone = ModelClone.DeepClone(smp.Model);
                 // What this sample reaches with every parameter free: the reference its RMSE is judged against.
-                double alone = IndividualFitDiff(new ValidationRig { Msa = true, Samples = new List<SampleEntry> { smp } }, ct);
+                double alone = IndividualFitDiff(new ValidationRig { Msa = true, Samples = new List<SampleEntry> { smp }, UseRange = rig.UseRange }, ct);
                 SwitchOffZeroTerms(clone);
                 foreach (var p in Optimize.CollectAllParamsForModel(clone).Values.Select(fp => fp.Ref))
                 {
@@ -3397,8 +4109,11 @@ public sealed partial class AnalysisSession
                     if (p.Fit && !p.IsMSA) p.Fit = false;   // shared: fixed at the joint value
                     p.IsMSA = false;
                 }
-                var single = new ValidationRig { Msa = false, SingleData = smp.Data, SingleModel = clone };
-                perArr[si] = new SampleReport(label, BuildModelReport(single, t => progress?.Invoke($"{label}: {t}"), ct, alone));
+                var single = new ValidationRig { Msa = false, SingleData = smp.Data, SingleModel = clone, UseRange = rig.UseRange };
+                perArr[si] = new SampleReport(label, BuildModelReport(single, t => progress?.Invoke($"{label}: {t}"), ct, alone))
+                {
+                    Source = samplesToReport[si].Source,   // its Apply buttons act on this sample
+                };
             });
             var per = perArr.ToList();
 
@@ -3420,7 +4135,40 @@ public sealed partial class AnalysisSession
             // shared optics (user): the combined result and its index band come first
             return joint with { PerSample = per, PreferCombined = borrowed };
         }, ct);
+
+        // every report (and each sample's) carries the structure its actions refer to
+        return report with
+        {
+            ModelStamp = stamp,
+            PerSample = report.PerSample?.Select(p => p with { Report = p.Report with { ModelStamp = stamp } }).ToList(),
+        };
     }
+
+    /// <summary>The structure of every sample's model, whichever sample is active: each layer's material make-up (front and
+    /// back) and the parameter keys. A report's actions refer to layers by position and to parameters by key, so they only
+    /// hold while this is unchanged.</summary>
+    private string ReportStamp()
+    {
+        var models = Store.Count > 1 ? Store.Samples.Select(s => s.Model).ToList() : new List<ModelObject> { Model };
+        return string.Join(";", models.Select(StructureSignature));
+    }
+
+    /// <summary>A model's structure: every layer's make-up (front, then backside) and its parameter keys — not values or
+    /// fit flags.</summary>
+    private static string StructureSignature(ModelObject m) => m == null ? "none"
+        : string.Concat(m.Layers.Concat(m.BacksideLayers).Select(l => MaterialSignature(l.Material) + "|"))
+          + string.Join(",", Optimize.CollectAllParamsForModel(m).Keys);
+
+    /// <summary>The model still has the structure <paramref name="report"/> was made on (<see cref="ModelReport.ModelStamp"/>):
+    /// its actions' layer positions and parameter keys still point where they did.</summary>
+    public bool IsReportCurrent(ModelReport report) => report?.ModelStamp == null || report.ModelStamp == ReportStamp();
+
+    /// <summary><see cref="ApplyReportAction(ReportAction)"/> for an action of <paramref name="report"/>: refused (false) once the
+    /// model's structure has changed since the report was made (<see cref="IsReportCurrent"/>). A report with no per-sample
+    /// reports is one sample's own (or a single sample's): a per-sample value it resets is that sample's alone (the caller
+    /// makes that sample the active one).</summary>
+    public bool ApplyReportAction(ReportAction action, ModelReport report) =>
+        IsReportCurrent(report) && ApplyReportAction(action, ownSample: report?.PerSample == null);
 
     /// <summary>The report of one rig (single sample, or a joint multi-sample fit): convergence, error bars and
     /// correlation, n,k and thickness ranges, plausibility, completeness/structure probes, grade and summary.</summary>
@@ -3720,7 +4468,7 @@ public sealed partial class AnalysisSession
         foreach (var (layer, lvl) in detLayers ?? new List<(string, int)>())
         {
             if (lvl == 0) continue;
-            int li = rig.Primary.Layers.FindIndex(l => l.Name == layer);
+            int li = ReportLayerIndex(rig.Primary, layer);
             string pairs = CorrelatedPairs(rig.Primary, corr, k => paramMeta.TryGetValue(k, out var fp) && fp.LayerIndex == li, li);
             if (pairs.Length > 0) corrByLayer[CleanLayerName(layer)] = pairs;
         }
@@ -3894,15 +4642,17 @@ public sealed partial class AnalysisSession
             // the joint fit's per-sample names: "<key> [<label>]" (OptimizeMSA)
             string label = string.IsNullOrWhiteSpace(samples[si].Label) ? $"Sample{si}" : samples[si].Label;
             var meta = Optimize.CollectAllParamsForModel(m);
-            foreach (var layer in m.Layers)
+            for (int li = 0; li < m.Layers.Count; li++)
             {
+                var layer = m.Layers[li];
                 if (layer.IsSubstrate || layer.Material is EMAModel { IsRoughness: true } || layer.Thickness is not { Fit: true } t) continue;
                 bool own = t.IsMSA;
                 if (!own && si > 0) continue;   // a shared thickness: once
                 string key = meta.FirstOrDefault(kv => ReferenceEquals(kv.Value.Ref, t)).Key;
                 if (key == null) continue;
+                string name = ReportLayerName(m, li);
                 double e = errors.TryGetValue(own ? $"{key} [{label}]" : key, out var ev) ? ev : double.NaN;
-                var band = bands?.FirstOrDefault(b => b.Layer == layer.Name);
+                var band = bands?.FirstOrDefault(b => b.Layer == name);
                 double nHalf = band != null && double.IsFinite(band.N633Lo) ? (band.N633Hi - band.N633Lo) / 2 : 0;
                 bool absorbing;
                 try { absorbing = NkAt633(layer.Material).K > ModelReportMath.AbsorbingK633; } catch { absorbing = false; }
@@ -3913,15 +4663,15 @@ public sealed partial class AnalysisSession
                 int lvlN = nHalf <= tightN ? 0 : nHalf <= looseN ? 1 : 2;
                 int lvl = Math.Max(lvlT, lvlN);
                 worst = Math.Max(worst, lvl);
-                layerLevel[layer.Name] = Math.Max(layerLevel.TryGetValue(layer.Name, out var lv) ? lv : 0, lvl);
+                layerLevel[name] = Math.Max(layerLevel.TryGetValue(name, out var lv) ? lv : 0, lvl);
                 static string Pm(double v) => !double.IsFinite(v) ? "?" : v < 0.01 ? "<0.01" : v < 0.1 ? $"{v:0.00}" : $"{v:0.0}";
                 // the index band is the joint fit's (shared optics): once per layer
-                bool firstForLayer = band != null && nShown.Add(layer.Name);
+                bool firstForLayer = band != null && nShown.Add(name);
                 string n = firstForLayer
                     ? $"   n(633) {band.N633:F3} " + (nHalf < 0.001 ? "±<0.001" : $"± {nHalf:0.000}")
                     : "";
-                parts.Add($"{CleanLayerName(layer.Name)}{(own ? $" ({label})" : "")}\t{d:F1} ± {Pm(e)} nm{n}");
-                precision.Add(new LayerPrecision(CleanLayerName(layer.Name), own ? label : null,
+                parts.Add($"{CleanLayerName(name)}{(own ? $" ({label})" : "")}\t{d:F1} ± {Pm(e)} nm{n}");
+                precision.Add(new LayerPrecision(CleanLayerName(name), own ? label : null,
                     $"±{Pm(e)} nm ({(double.IsPositiveInfinity(ratio) ? "∞" : ratio.ToString("0.#"))}×)",
                     $"A ≥ {ModelReportMath.WellDeterminedRatio:0}× · B ≥ {ModelReportMath.DeterminedRatio:0}× error", lvlT,
                     firstForLayer ? (nHalf < 0.001 ? "±<0.001" : $"±{nHalf:0.000}") : null,
@@ -4116,7 +4866,7 @@ public sealed partial class AnalysisSession
             if (smp.IsIntensity || smp.Data == null || smp.Model == null) continue;
             try
             {
-                var single = new ValidationRig { Msa = false, SingleData = smp.Data, SingleModel = ModelClone.DeepClone(smp.Model) };
+                var single = new ValidationRig { Msa = false, SingleData = smp.Data, SingleModel = ModelClone.DeepClone(smp.Model), UseRange = rig.UseRange };
                 double mse = single.Fit(60).Mse;
                 mse = Math.Min(mse, single.Fit(60).Mse);
                 if (double.IsFinite(mse)) mses.Add(mse);
@@ -4150,20 +4900,6 @@ public sealed partial class AnalysisSession
            && EnumerateMaterialsDeep(m.Layers[fp.LayerIndex].Material).OfType<OscillatorModel>()
                .Any(o => o.Params.Oscillators.Any(x => x.Parameters.Any(q => ReferenceEquals(q, fp.Ref))));
 
-    /// <summary>
-    /// The grade (user scale):
-    /// <list type="bullet">
-    /// <item>A: good model, no adjustments necessary.</item>
-    /// <item>B: good model, small correlation (correlated but determined parameters, a removable term, a parameter at
-    /// its limit); model stack correct.</item>
-    /// <item>C: good model, large correlation (parameters the data cannot determine, exact degeneracy, a top film too
-    /// thin for its index) or a small tested addition that fits better; model stack likely correct.</item>
-    /// <item>D: marginal fit (fair RMSE), unphysical values, or a tested change that halves the misfit: major
-    /// adjustments needed (non-ideal sample, wrong structure).</item>
-    /// <item>F: poor fit: the model structure needs to be adjusted.</item>
-    /// </list>
-    /// Returns the grade, a one-line recommendation and whether pursuing a new model is advised (D and F).
-    /// </summary>
     /// <summary>What the fit-quality criterion judges: the RMSE, the value compared with the limits (multi-sample
     /// allowance applied), the sparse-data scale and its reason, the noise floor.</summary>
     private sealed record FitJudgement(double Rmse, double Judged, double Scale, string ScaleReason, double EffFloor,
@@ -4326,7 +5062,7 @@ public sealed partial class AnalysisSession
             tRow.Measured.Add(p.ThicknessMeasured);
             if (p.ThicknessLevel > 0)
             {
-                tRow.Cap = p.ThicknessLevel == 1 ? "B" : "C";
+                tRow.Cap = ModelReportMath.Worse(tRow.Cap, p.ThicknessLevel == 1 ? "B" : "C");   // a row never improves
                 if (notes != null) tRow.Info += " Correlated: " + notes;
                 if (p.ThicknessLevel == 2) tRow.Action = addDataAction;   // another sample narrows the ranges
             }
@@ -4343,7 +5079,7 @@ public sealed partial class AnalysisSession
             nRow.Measured.Add(p.IndexMeasured);
             if (p.IndexLevel > 0)
             {
-                nRow.Cap = p.IndexLevel == 1 ? "B" : "C";
+                nRow.Cap = ModelReportMath.Worse(nRow.Cap, p.IndexLevel == 1 ? "B" : "C");
                 if (notes != null && p.ThicknessLevel == 0) nRow.Info += " Correlated: " + notes;
                 if (p.IndexLevel == 2 && p.ThicknessLevel < 2) nRow.Action = addDataAction;
             }
@@ -4501,7 +5237,8 @@ public sealed partial class AnalysisSession
 
     /// <summary>
     /// The 90 % confidence range of each film's n and k at every wavelength, from the posterior of the fit's parameters.
-    /// Target: p(θ | data) ∝ exp(−Δχ²(θ)/2σ²) inside the parameter bounds and with k ≥ 0, where Δχ² comes from the RMSE and
+    /// Target: p(θ | data) ∝ exp(−Δχ²(θ)/2σ²) inside the parameter bounds and with k ≥ −<see cref="ModelReportMath.NegativeKFail"/>
+    /// (the physical-values limit), where Δχ² comes from the RMSE and
     /// σ² = χ²_min/(N − M) — the scaling the error bars use, so a set that fits badly is improbable. Sampled by adaptive
     /// Metropolis (Markov-chain Monte Carlo): from the fitted solution, steps θ' = θ + ε·A·z (z ~ N(0, I)) with A from the
     /// fit's covariance (every fitted parameter, thickness included, with its correlations), ε tuned to ~30 % acceptance,
@@ -4520,11 +5257,29 @@ public sealed partial class AnalysisSession
 
         var primary = rig.Primary;
         var meta = Optimize.CollectAllParamsForModel(primary);
+        var metas = rig.Models.Select(Optimize.CollectAllParamsForModel).ToList();
+        // Every fitted variable: a shared one is every model's copy, moving together; a joint fit's per-sample one
+        // ("<key> [<label>]") is that sample's own copy, whose spread (a per-sample thickness) widens the shared optics' band.
         var idx = new List<int>();
+        var refList = new List<Parameter[]>();
+        var leadList = new List<Parameter>();
         for (int i = 0; i < c.Names.Length; i++)
-            if (!c.Names[i].Contains('[') && meta.ContainsKey(c.Names[i])
-                && errors.TryGetValue(c.Names[i], out var e) && e > 0 && double.IsFinite(e))
+        {
+            if (!errors.TryGetValue(c.Names[i], out var e) || !(e > 0) || !double.IsFinite(e)) continue;
+            if (!c.Names[i].Contains('['))
+            {
+                if (!meta.TryGetValue(c.Names[i], out var fp)) continue;
                 idx.Add(i);
+                leadList.Add(fp.Ref);
+                refList.Add(metas.Select(m => m.TryGetValue(c.Names[i], out var f) ? f.Ref : null).Where(p => p != null).ToArray());
+            }
+            else if (SampleVariable(rig, metas, c.Names[i]) is { } own)
+            {
+                idx.Add(i);
+                leadList.Add(own);
+                refList.Add(new[] { own });
+            }
+        }
         if (idx.Count == 0) return bands;
 
         var films = new List<int>();
@@ -4532,17 +5287,15 @@ public sealed partial class AnalysisSession
         {
             var layer = primary.Layers[li];
             if (layer.IsSubstrate || layer.Material is EMAModel { IsRoughness: true }) continue;
-            if (idx.Any(i => meta[c.Names[i]].LayerIndex == li && !ReferenceEquals(meta[c.Names[i]].Ref, layer.Thickness)))
+            if (idx.Any(i => !c.Names[i].Contains('[') && meta[c.Names[i]].LayerIndex == li && !ReferenceEquals(meta[c.Names[i]].Ref, layer.Thickness)))
                 films.Add(li);
         }
 
         if (films.Count == 0) return bands;
 
-        // every model's copy of each parameter (a multi-sample fit keeps one per sample; shared ones move together)
         int n = idx.Count;
-        var metas = rig.Models.Select(Optimize.CollectAllParamsForModel).ToList();
-        var refs = idx.Select(i => metas.Select(m => m.TryGetValue(c.Names[i], out var fp) ? fp.Ref : null).Where(p => p != null).ToArray()).ToArray();
-        var lead = idx.Select(i => meta[c.Names[i]].Ref).ToArray();
+        var refs = refList.ToArray();
+        var lead = leadList.ToArray();
         var v0 = lead.Select(p => p.Value).ToArray();
         var sigma = idx.Select(i => errors[c.Names[i]] / Optimize.Confidence90).ToArray();
 
@@ -4563,9 +5316,11 @@ public sealed partial class AnalysisSession
         int dof = Math.Max(1, rows - c.Names.Length);
         double chi2Min = rows * Math.Pow(rmse0 / 1000.0, 2);
         double sigma2 = Optimize.ErrorBarChi2(chi2Min) / dof;
-        bool weighted = double.IsFinite(rmse0) && rmse0 > 0 && rows > 0 && sigma2 > 0;
+        // An exact fit (RMSE 0) still has the error bars' floor; without residual rows there is no likelihood to sample, and
+        // a flat one would spread the band over the whole bounds: no band.
+        if (!(double.IsFinite(rmse0) && rows > 0 && sigma2 > 0)) return bands;
         double LogLikelihood(double rmse) => !double.IsFinite(rmse) ? double.NegativeInfinity
-            : weighted ? -0.5 * rows * (Math.Pow(rmse / 1000.0, 2) - chi2Min / rows) / sigma2 : 0;
+            : -0.5 * rows * (Math.Pow(rmse / 1000.0, 2) - chi2Min / rows) / sigma2;
 
         var rng = new Random(12345);
         double Gauss()
@@ -4596,7 +5351,9 @@ public sealed partial class AnalysisSession
                 try
                 {
                     var (nn, kk) = ComputeLayerNkWithContext(primary, li, wl);
-                    if (!nn.All(double.IsFinite) || !kk.All(double.IsFinite) || kk.Any(v => v < -1e-6)) return (double.NegativeInfinity, null);
+                    // k down to the physical-values limit: a fit a hair below zero (a negligible negative term) can move
+                    if (!nn.All(double.IsFinite) || !kk.All(double.IsFinite) || kk.Any(v => v < -ModelReportMath.NegativeKFail))
+                        return (double.NegativeInfinity, null);
                     nk[li] = (nn, kk);
                 }
                 catch
@@ -4611,7 +5368,7 @@ public sealed partial class AnalysisSession
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var cur = (double[])v0.Clone();
         var (curLogP, curNk) = Evaluate(cur);
-        if (curNk == null) { curLogP = 0; curNk = films.ToDictionary(li => li, li => ComputeLayerNkWithContext(primary, li, wl)); }
+        if (curNk == null) return bands;   // the fit itself is outside the allowed region (unphysical k): no band, not a frozen chain
         double eps = 2.38 / Math.Sqrt(n);   // the optimal random-walk scale for a Gaussian target, relative to Σ
         var samples = new List<Dictionary<int, (double[] N, double[] K)>>();
         var history = new List<double[]>();
@@ -4700,13 +5457,44 @@ public sealed partial class AnalysisSession
             var kCol = Enumerable.Range(0, Pts + 1).Select(j => samples.Select(x => x[li].K[j]).ToList()).ToArray();
             // effective sample size from the autocorrelation of n at 633 nm
             int ess = EffectiveSampleSize(nCol[Pts]);
-            bands.Add(new NkBand(primary.Layers[li].Name, wl.Take(Pts).ToArray(),
+            bands.Add(new NkBand(ReportLayerName(primary, li), wl.Take(Pts).ToArray(),
                 bestN.Take(Pts).ToArray(), nCol.Take(Pts).Select(col => Pct(col, 0.05)).ToArray(), nCol.Take(Pts).Select(col => Pct(col, 0.95)).ToArray(),
                 bestK.Take(Pts).ToArray(), kCol.Take(Pts).Select(col => Pct(col, 0.05)).ToArray(), kCol.Take(Pts).Select(col => Pct(col, 0.95)).ToArray(),
                 bestN[Pts], Pct(nCol[Pts], 0.05), Pct(nCol[Pts], 0.95), ess));
         }
 
         return bands;
+    }
+
+    /// <summary>The parameter behind a joint fit's per-sample variable ("Thickness.Layer2 [wafer B]", OptimizeMSA's name): that
+    /// key in the sample with that label ("Sample{i}" when it has none). Null when it can't be told: no such key, or two
+    /// samples share the label.</summary>
+    private static Parameter SampleVariable(ValidationRig rig, List<Dictionary<string, FitParameter>> metas, string name)
+    {
+        if (!rig.Msa) return null;
+        int open = name.LastIndexOf(" [", StringComparison.Ordinal);
+        if (open <= 0 || !name.EndsWith(']')) return null;
+        string key = name[..open], label = name[(open + 2)..^1];
+        var hits = Enumerable.Range(0, rig.Samples.Count)
+            .Where(i => (string.IsNullOrWhiteSpace(rig.Samples[i].Label) ? $"Sample{i}" : rig.Samples[i].Label) == label).ToList();
+        return hits.Count == 1 && hits[0] < metas.Count && metas[hits[0]].TryGetValue(key, out var fp) ? fp.Ref : null;
+    }
+
+    /// <summary>A layer's name in the report, with its number when another layer has the same name ("SiO2 (L3)"): each film
+    /// gets its own criteria rows, index band and correlation alert.</summary>
+    private static string ReportLayerName(ModelObject m, int li)
+    {
+        string clean = CleanLayerName(m.Layers[li].Name);
+        bool shared = m.Layers.Where((l, i) => i != li && CleanLayerName(l.Name) == clean).Any();
+        return shared ? $"{m.Layers[li].Name} (L{LayerFactory.DisplayNumber(m, li)})" : m.Layers[li].Name;   // the number users see
+    }
+
+    /// <summary>The layer a <see cref="ReportLayerName"/> names; -1 when none.</summary>
+    private static int ReportLayerIndex(ModelObject m, string name)
+    {
+        for (int i = 0; i < m.Layers.Count; i++)
+            if (ReportLayerName(m, i) == name) return i;
+        return -1;
     }
 
     /// <summary>Markov-chain lengths: adaptation steps (each phase), recorded steps, and the time budget per report.</summary>
@@ -4769,7 +5557,7 @@ public sealed partial class AnalysisSession
         {
             if (!rig.Msa)
             {
-                var o = new Optimize(rig.SingleData, ModelClone.DeepClone(rig.SingleModel), maxIter: 0);
+                var o = new Optimize(rig.SingleData, ModelClone.DeepClone(rig.SingleModel), maxIter: 0, useRangeFilter: rig.UseRange);
                 o.RunFit();
                 return o.LastFitRows;
             }
@@ -4777,7 +5565,7 @@ public sealed partial class AnalysisSession
             int rows = 0;
             foreach (var smp in rig.Samples.Where(x => !x.IsIntensity && x.Data != null && x.Model != null))
             {
-                var o = new Optimize(smp.Data, ModelClone.DeepClone(smp.Model), maxIter: 0);
+                var o = new Optimize(smp.Data, ModelClone.DeepClone(smp.Model), maxIter: 0, useRangeFilter: rig.UseRange);
                 o.RunFit();
                 rows += o.LastFitRows;
             }
@@ -4794,25 +5582,20 @@ public sealed partial class AnalysisSession
     /// Thickness uniqueness: RMSE against each fitted film thickness (up to two films) over ±40 %, with every other
     /// parameter refit at each fixed thickness (warm-started from the neighbouring point, outward from the solution) —
     /// an eval-only sweep with everything else frozen makes the minimum look sharper than it is. Several near-equal
-    /// minima (fringe-order ambiguity) become a finding. Multi-sample fits keep the eval-only check.
+    /// minima (fringe-order ambiguity) become a finding. Single-sample rigs only: the joint multi-sample report has no
+    /// thickness scans (it judges every sample's thickness on its error bars), and each sample's own report is single.
     /// </summary>
     private List<ThicknessScan> ScanThicknesses(ValidationRig rig, double convergedMse, List<ModelFinding> findings,
         Action<string> progress, CancellationToken ct)
     {
         var scans = new List<ThicknessScan>();
-        if (rig.Msa)
-        {
-            AddThicknessUniquenessFindings(rig, convergedMse, findings, ct);
-            return scans;
-        }
-
         var baseline = rig.Serialize();
         var primary = rig.Primary;
         var names = Optimize.CollectAllParamsForModel(primary)
             .Where(kv => kv.Value.Ref.Fit && kv.Value.LayerIndex >= 0 && kv.Value.LayerIndex < primary.Layers.Count
                          && ReferenceEquals(kv.Value.Ref, primary.Layers[kv.Value.LayerIndex].Thickness)
                          && primary.Layers[kv.Value.LayerIndex].Material is not EMAModel { IsRoughness: true })
-            .Select(kv => (kv.Key, primary.Layers[kv.Value.LayerIndex].Name, kv.Value.LayerIndex)).Take(2).ToList();
+            .Select(kv => (kv.Key, ReportLayerName(primary, kv.Value.LayerIndex), kv.Value.LayerIndex)).Take(2).ToList();
 
         // n,k at 633 nm of the scanned film in the refit model at each point: the index range is the spread over the
         // points inside the thickness range (nonlinear, unlike the linearized Monte Carlo band).
@@ -5127,11 +5910,6 @@ public sealed partial class AnalysisSession
         return i >= 0 ? friendly[(i + 3)..] : friendly;
     }
 
-    /// <summary>
-    /// The report in a few lines: how good the fit is, the most likely reason when it is not good (missing physics, a
-    /// missing layer, the substrate, a non-uniform film), whether the parameters are determined, and what to do about
-    /// correlation (more data). Each line carries its one-click fix when there is one.
-    /// </summary>
     /// <summary>"Amp.2:Eg.2 = 0.999": the strongest correlations (|ρ| ≥ 0.9, top 3; else the top 2) among pairs touching
     /// the given parameters. A parameter of another layer says so: the roughness as "Rough", others with ".L&lt;n&gt;".</summary>
     private static string CorrelatedPairs(ModelObject primary, (string[] Names, double[,] Rho)? corrMatrix,
@@ -5163,6 +5941,11 @@ public sealed partial class AnalysisSession
         return string.Join("   ", top.Select(t => $"{t.Item1} = {t.Item2:0.000}"));
     }
 
+    /// <summary>
+    /// The report in a few lines: how good the fit is, the most likely reason when it is not good (missing physics, a
+    /// missing layer, the substrate, a non-uniform film), whether the parameters are determined, and what to do about
+    /// correlation (more data). Each line carries its one-click fix when there is one.
+    /// </summary>
     private List<ReportBullet> BuildReportSummary(double mse, double bandMse, int msaCount, double effFloor, bool dense,
         string detLevel, string detLine, int mightWork, string modelsLine, List<ModelFinding> findings,
         List<ParamDiagnostic> diagnostics, List<string> undetermined, List<string> loose, HashSet<string> insensitive,
@@ -5172,7 +5955,7 @@ public sealed partial class AnalysisSession
         var meta = Optimize.CollectAllParamsForModel(primary);
         string Pairs(Func<string, bool> involves, int alertLayer = -1) => CorrelatedPairs(primary, corrMatrix, involves, alertLayer);
 
-        int LayerIndexOf(string name) => primary.Layers.FindIndex(l => l.Name == name);
+        int LayerIndexOf(string name) => ReportLayerIndex(primary, name);
 
         var bullets = new List<ReportBullet>();
         string Names(IEnumerable<string> keys)
@@ -5287,7 +6070,9 @@ public sealed partial class AnalysisSession
 
         void AccEll(EllipsometryData d, ModelObject m, double weight)
         {
-            if (d?.Wavelengths == null || d.Wavelengths.Length < ModelReportMath.DenseMinWavelengths) return;
+            if (d?.Wavelengths == null) return;
+            var keep = rig.UseRange ? FitWavelengthIndices(d) : null;   // only the points the fit uses
+            if ((keep?.Length ?? d.Wavelengths.Length) < ModelReportMath.DenseMinWavelengths) return;
             anyDense = true;
             var angles = d.SelectedAngles.Count > 0 ? d.SelectedAngles : d.AnglesOfIncidence;
             foreach (var ang in angles)
@@ -5296,8 +6081,9 @@ public sealed partial class AnalysisSession
                 if (ai < 0) ai = 0;
                 void Chan(List<double[]> ch)
                 {
-                    if (ch == null || ai >= ch.Count) return;
-                    double s = ModelReportMath.EstimateChannelNoise(ch[ai]);
+                    if (ch == null || ai >= ch.Count || ch[ai] == null) return;
+                    var y = keep == null ? ch[ai] : keep.Where(i => i < ch[ai].Length).Select(i => ch[ai][i]).ToArray();
+                    double s = ModelReportMath.EstimateChannelNoise(y);
                     if (s > 0) sigmas.Add((s, weight));
                 }
 
@@ -5323,6 +6109,16 @@ public sealed partial class AnalysisSession
 
         double floor = ModelReportMath.CombineFloors(sigmas);
         return (floor, anyDense && floor > 0);
+    }
+
+    /// <summary>The wavelength indices a range-filtered fit of <paramref name="d"/> uses (its range minus the unticked
+    /// LEDs, as the optimizer picks them), or null for all of them.</summary>
+    private static int[] FitWavelengthIndices(EllipsometryData d)
+    {
+        var r = d?.SelectedRange;
+        if (r == null || !(r.MaxWavelength > r.MinWavelength && r.MinWavelength > 0)) return null;
+        var keep = Enumerable.Range(0, d.Wavelengths.Length).Where(i => r.Includes(d.Wavelengths[i])).ToArray();
+        return keep.Length > 0 && keep.Length < d.Wavelengths.Length ? keep : null;
     }
 
     private static (double Rho, string Partner) WorstCorrelation((string[] Names, double[,] Rho)? corr, string name)
@@ -5413,67 +6209,6 @@ public sealed partial class AnalysisSession
     private static bool IsGradientKey(string key)
         => key.StartsWith("Inhomog.", StringComparison.Ordinal) || key.StartsWith("GradTop.", StringComparison.Ordinal)
            || key.StartsWith("GradBot.", StringComparison.Ordinal);
-
-    /// <summary>Eval-only ±40% sweep of each fit-enabled film thickness (others pinned at the
-    /// converged values): several near-degenerate minima = fringe-order ambiguity.</summary>
-    private void AddThicknessUniquenessFindings(ValidationRig rig, double convergedMse,
-        List<ModelFinding> findings, CancellationToken ct)
-    {
-        var names = Optimize.CollectAllParamsForModel(rig.Primary)
-            .Where(kv => kv.Key.StartsWith("Thickness.Layer", StringComparison.Ordinal) && kv.Value.Ref.Fit)
-            .Select(kv => kv.Key).Take(3).ToList();
-
-        foreach (var name in names)
-        {
-            ct.ThrowIfCancellationRequested();
-
-            // The same parameter object on every rig model (shared across MSA samples).
-            var refs = rig.Models
-                .Select(m => Optimize.CollectAllParamsForModel(m).TryGetValue(name, out var fp) ? fp.Ref : null)
-                .Where(p => p != null).ToList();
-            if (refs.Count == 0) continue;
-
-            double x0 = refs[0].Value;
-            if (x0 <= 0) continue;
-            double lo = Math.Max(refs[0].Min, 0.6 * x0), hi = Math.Min(refs[0].Max, 1.4 * x0);
-            if (!(hi > lo)) continue;
-
-            const int Pts = 41;
-            var xs = new double[Pts];
-            var ms = new double[Pts];
-            for (int i = 0; i < Pts; i++)
-            {
-                xs[i] = lo + (hi - lo) * i / (Pts - 1);
-                foreach (var p in refs) p.Value = xs[i];
-                ms[i] = rig.CurrentMse();
-            }
-
-            foreach (var p in refs) p.Value = x0;   // restore
-
-            double gmin = ms.Min();
-            var minima = new List<double>();
-            for (int i = 1; i < Pts - 1; i++)
-                if (ms[i] <= ms[i - 1] && ms[i] <= ms[i + 1] && ms[i] <= 1.1 * gmin)
-                    minima.Add(xs[i]);
-
-            // Distinct minima separated by more than 2% of the value.
-            var distinct = new List<double>();
-            foreach (var m in minima)
-                if (distinct.All(d => Math.Abs(d - m) > 0.02 * x0)) distinct.Add(m);
-
-            if (distinct.Count >= 2)
-            {
-                findings.Add(new ModelFinding(ReportCategory.Reliability, 1,
-                    $"Multiple thickness solutions: {FriendlyParameterName(name)}",
-                    $"Near-equally good fits exist at {string.Join(", ", distinct.Select(d => d.ToString("F1")))} nm " +
-                    "(interference fringe-order ambiguity). Add another angle of incidence or a wider wavelength " +
-                    "range to select the true solution.", null)
-                {
-                    Measured = $"{string.Join(" / ", distinct.Select(d => d.ToString("F1")))} nm",
-                });
-            }
-        }
-    }
 
     /// <summary>Add-probes (missing physics) + Occam removals (unjustified physics), each on a
     /// fresh restore of the converged rig, judged by the established variance gates.</summary>
@@ -5800,21 +6535,23 @@ public sealed partial class AnalysisSession
         {
             double eMin = 1239.84193 / wls.Max();
             double pin = Math.Round(eMin - EgBelowSpectrumEv, 2);
-            foreach (var kv in meta)
-            {
-                if (!kv.Value.Ref.Fit || kv.Value.Ref.Value >= eMin) continue;
-                if (kv.Value.LayerIndex < 0 || kv.Value.LayerIndex >= m.Layers.Count) continue;
-                bool isEg = EnumerateMaterialsDeep(m.Layers[kv.Value.LayerIndex].Material).OfType<OscillatorModel>()
+            bool EgBelow(ModelObject mm, Optimization.FitParameter fp) =>
+                fp.Ref.Fit && !(fp.Ref.Value >= eMin) && fp.LayerIndex >= 0 && fp.LayerIndex < mm.Layers.Count
+                && EnumerateMaterialsDeep(mm.Layers[fp.LayerIndex].Material).OfType<OscillatorModel>()
                     .SelectMany(o => o.Params.Oscillators.OfType<TaucLorentzOscillator>())
-                    .Any(tl => tl.Enabled && ReferenceEquals(tl.Eg, kv.Value.Ref));
-                if (!isEg) continue;
+                    .Any(tl => tl.Enabled && ReferenceEquals(tl.Eg, fp.Ref));
+            // By key: each test below restores the rig to new model objects, so every Eg is looked up again in the current one.
+            var egKeys = meta.Where(kv => EgBelow(m, kv.Value)).Select(kv => kv.Key).ToList();
+            foreach (string egKey in egKeys)
+            {
+                m = rig.Primary;
+                if (!Optimize.CollectAllParamsForModel(m).TryGetValue(egKey, out var egParam) || !EgBelow(m, egParam)) continue;
 
                 // Only when pinning costs little: a free Eg that beats the pinned fit by the add gate (25 % lower Fit
                 // Diff) sees the edge and stays free (2L-07 a-Si: 4.67 free, 11.46 pinned).
-                double egFit = kv.Value.Ref.Value;   // before the pin below changes this same parameter
+                double egFit = egParam.Ref.Value;   // before the pin below changes this same parameter
                 var snap = rig.Serialize();
                 double free = rig.CurrentMse();
-                string egKey = kv.Key;
                 rig.MutateAll(mm =>
                 {
                     if (Optimize.CollectAllParamsForModel(mm).TryGetValue(egKey, out var fe)) { fe.Ref.SetValueSilently(pin); fe.Ref.Fit = false; }
@@ -5824,10 +6561,10 @@ public sealed partial class AnalysisSession
                 m = rig.Primary;
                 if (double.IsFinite(free) && double.IsFinite(pinnedMse) && free <= (1 - EgFreeGate) * pinnedMse) continue;
 
-                var egAction = new ReportAction(ReportActionKind.PinEgOutsideSpectrum, kv.Key, Value: pin);
+                var egAction = new ReportAction(ReportActionKind.PinEgOutsideSpectrum, egKey, Value: pin);
                 if (findings.Any(f => f.Action != null && f.Action == egAction)) continue;   // a negative Eg is already pinned
                 findings.Add(new ModelFinding(ReportCategory.Reliability, 1,
-                    $"Eg below the spectrum: {FriendlyParameterName(kv.Key)}",
+                    $"Eg below the spectrum: {FriendlyParameterName(egKey)}",
                     $"Eg fitted to {egFit:0.##} eV, below the lowest measured photon energy ({eMin:0.##} eV). " +
                     $"The data sees no onset there; fix it at {pin:0.##} eV, just outside the spectrum.",
                     egAction)
@@ -5990,16 +6727,16 @@ public sealed partial class AnalysisSession
         {
             string path = Services.PortablePath.Combine(MaterialLibrary.FolderPath, file);
             if (!System.IO.File.Exists(path)) continue;
-            IMaterialModel probeMat;
-            try { probeMat = MaterialFileLoader.Load(path).material; }
+            (IMaterialModel Material, string Label) probe;
+            try { probe = LoadSubstrateMaterial(path); }
             catch { continue; }
-            var (n, k) = NkAt633(probeMat);
+            var (n, k) = NkAt633(probe.Material);
             if (Math.Abs(n - nSub) < 0.03 && Math.Abs(k - kSub) < 0.03) continue;   // the same substrate
 
             ct.ThrowIfCancellationRequested();
             progress?.Invoke($"Structure: is the substrate {name}?");
             rig.Restore(baseline);
-            rig.MutateAll(m => SwapSubstrate(m, path));
+            rig.MutateAll(m => SwapSubstrate(m, probe.Material.DeepClone(), probe.Label));
             double mse = Fit2();
             rig.Restore(baseline);
             tested?.Add($"substrate {name}");
@@ -6122,17 +6859,28 @@ public sealed partial class AnalysisSession
         LayerFactory.RecalculateLayerIndices(m);
     }
 
-    /// <summary>Replaces the substrate with a library file; a transparent one gets fitted backside reflection, an
-    /// opaque one none.</summary>
-    private static bool SwapSubstrate(ModelObject m, string path)
+    /// <summary>A library material file for the substrate probes and fixes (its fits off).</summary>
+    private static (IMaterialModel Material, string Label) LoadSubstrateMaterial(string path)
     {
-        int si = m.Layers.FindIndex(l => l.IsSubstrate);
-        if (si < 0) return false;
         var (mat, label) = MaterialFileLoader.Load(path);
         LayerFactory.DisableFits(mat);
-        var layer = LayerFactory.CreateSubstrate(mat, label);
-        layer.Thickness.Value = m.Layers[si].Thickness?.Value ?? layer.Thickness.Value;
-        m.Layers[si] = layer;
+        return (mat, label);
+    }
+
+    /// <summary>Gives the substrate <paramref name="mat"/> (the substrate layer and its thickness stay, so couplings to
+    /// it keep pointing at it); a transparent one gets fitted backside reflection, an opaque one none.</summary>
+    private static bool SwapSubstrate(ModelObject m, IMaterialModel mat, string label)
+    {
+        int si = m.Layers.FindIndex(l => l.IsSubstrate);
+        if (si < 0 || mat == null) return false;
+        var sub = m.Layers[si];
+        sub.Material = mat;
+        sub.Name = LayerFactory.FormatName(true, label);
+        if (sub.MissingMaterial != null)
+        {
+            sub.MissingMaterial = null;   // an FS-1 placeholder substrate has its material now
+            sub.LayerColor = LayerFactory.DefaultColor(sub);
+        }
         var (_, k) = NkAt633(mat);
         if (m.TransmissionEllipsometry) { }
         else if (k < 1e-3)
@@ -6179,11 +6927,16 @@ public sealed partial class AnalysisSession
     }
 
     /// <summary>Negative roughness → index grading of the film it sat on, seeded with a HIGHER index at the top (what a
-    /// negative roughness mimics).</summary>
+    /// negative roughness mimics). A film that mirrors another sample's only loses the roughness (every sample keeps one
+    /// stack): it reads the grading of the film it mirrors.</summary>
     private static bool ReplaceRoughnessWithGrading(ModelObject m, int filmIdx)
     {
-        RemoveRoughnessFrom(m);   // the roughness is on top: the indices below it do not move
-        if (filmIdx < 0 || filmIdx >= m.Layers.Count || m.Layers[filmIdx].IsSubstrate) return false;
+        // Checked first, so a change that can't be made leaves the roughness in place. The roughness is on top: the
+        // indices below it do not move when it goes.
+        if (filmIdx < 0 || filmIdx >= m.Layers.Count || m.Layers[filmIdx].IsSubstrate || m.Layers[filmIdx].Material is EMAModel { IsRoughness: true })
+            return false;
+        RemoveRoughnessFrom(m);
+        if (MirrorsOtherSample(m, filmIdx)) return true;
         if (m.Layers[filmIdx].Material is GradedModel existing)
         {
             existing.Inhomogeneity.Fit = existing.Type != GradeType.Standard;
@@ -6194,6 +6947,18 @@ public sealed partial class AnalysisSession
         graded.Inhomogeneity.Value = 5.0;   // +: index higher at the top
         graded.Inhomogeneity.Fit = true;
         m.Layers[filmIdx].Material = graded;
+        return true;
+    }
+
+    /// <summary>Wraps layer <paramref name="li"/> in an index gradient (8 %, fitted) — not a layer that mirrors another
+    /// sample's.</summary>
+    private static bool AddGradingTo(ModelObject m, int li)
+    {
+        if (li < 0 || li >= m.Layers.Count || m.Layers[li].Material is GradedModel || MirrorsOtherSample(m, li)) return false;
+        var graded = new GradedModel(m.Layers[li].Material);
+        graded.Inhomogeneity.Value = 8.0;
+        graded.Inhomogeneity.Fit = true;
+        m.Layers[li].Material = graded;
         return true;
     }
 
@@ -6471,10 +7236,10 @@ public sealed partial class AnalysisSession
     /// Tauc-Lorentz band edge at the data's UV edge or a Gaussian at the requested energy. The
     /// caller re-fits afterwards (auto-correct verifies and rolls back a bad conversion).
     /// </summary>
-    private bool ConvertCauchyLayer(int layerIndex, bool taucLorentz, double gaussianEnEv)
+    private bool ConvertCauchyLayer(ModelObject m, int layerIndex, bool taucLorentz, double gaussianEnEv)
     {
-        if (layerIndex < 0 || layerIndex >= Model.Layers.Count) return false;
-        var layer = Model.Layers[layerIndex];
+        if (layerIndex < 0 || layerIndex >= m.Layers.Count) return false;
+        var layer = m.Layers[layerIndex];
         var wrap = layer.Material as GradedModel;
         var inner = wrap?.Inner ?? layer.Material;
         if (inner is not CauchyModel cauchy) return false;
@@ -6497,17 +7262,9 @@ public sealed partial class AnalysisSession
         }
 
         var osc = new OscillatorModel(p);
-        if (wrap != null)
-        {
-            var newWrap = new GradedModel(osc) { Type = wrap.Type, Profile = wrap.Profile };
-            newWrap.Inhomogeneity.Value = wrap.Inhomogeneity.Value;
-            newWrap.Inhomogeneity.Fit = wrap.Inhomogeneity.Fit;
-            layer.Material = newWrap;
-        }
-        else
-        {
-            layer.Material = osc;
-        }
+        // A graded film keeps its grading as it is (every grade setting with its fit flags): only the host changes.
+        if (wrap != null) wrap.Inner = osc;
+        else layer.Material = osc;
 
         layer.Name = taucLorentz ? "Tauc-Lorentz" : "Oscillator";
         return true;
@@ -6536,10 +7293,18 @@ public sealed partial class AnalysisSession
 
     /// <summary>Applies one report recommendation to the LIVE model (user-triggered only): sets
     /// Fit flags / toggles features / adds structures, snapshots for undo, and re-syncs samples.
-    /// Never runs a fit (RefitModel is handled by the UI calling FitAsync).</summary>
-    public bool ApplyReportAction(ReportAction action)
+    /// In multi-sample mode a change to the structure (a layer, the substrate, roughness, grading, a
+    /// dispersion, an oscillator switched off) is made on every sample's model in place, as the
+    /// report's probes made it, so each keeps its own per-sample values; couplings follow the layers.
+    /// Never runs a fit (RefitModel is handled by the UI calling FitAsync). False while another operation is changing the
+    /// model (<see cref="IsBusy"/>).</summary>
+    public bool ApplyReportAction(ReportAction action) => ApplyReportAction(action, ownSample: false);
+
+    /// <param name="ownSample">The action is from one sample's own report: a per-sample value it resets is reset on the
+    /// active sample only (the joint report's resets were tested on every sample).</param>
+    private bool ApplyReportAction(ReportAction action, bool ownSample)
     {
-        if (action == null || Model == null) return false;
+        if (action == null || Model == null || !MayChangeModel) return false;
 
         bool ok = true;
         switch (action.Kind)
@@ -6557,21 +7322,31 @@ public sealed partial class AnalysisSession
                 if (ok) fpv.Ref.Value = Math.Clamp(action.Value, fpv.Ref.Min, fpv.Ref.Max);
                 break;
             case ReportActionKind.ConvertCauchyToTaucLorentz:
-                ok = ConvertCauchyLayer(action.LayerIndex, taucLorentz: true, gaussianEnEv: 0);
+                ok = ChangeEverySample(m => ConvertCauchyLayer(m, action.LayerIndex, taucLorentz: true, gaussianEnEv: 0));
                 break;
             case ReportActionKind.ConvertCauchyToOscillator:
-                ok = ConvertCauchyLayer(action.LayerIndex, taucLorentz: false, action.EnergyEv);
+                ok = ChangeEverySample(m => ConvertCauchyLayer(m, action.LayerIndex, taucLorentz: false, action.EnergyEv));
                 break;
             case ReportActionKind.ConvertDrudeToIrPole:
-                ok = ConvertDrudeToIrPole(Model, action.ParamName);
+                ok = ChangeEverySample(m => ConvertDrudeToIrPole(m, action.ParamName));
                 break;
             case ReportActionKind.RemoveUnphysicalOscillator:
             case ReportActionKind.RemoveUnphysicalTerm:
             case ReportActionKind.ResetParameter:
-                // Back to the parameter's "off" state; without one, just out of the fit at its current value.
+                // Back to the parameter's "off" state (on every sample, as the report tested it); without one, just out
+                // of the fit at its current value. A sample's own report resets its own per-sample value only; removing
+                // the roughness is a structure change, every sample's.
                 ok = Optimize.CollectAllParamsForModel(Model).TryGetValue(action.ParamName ?? "", out var fpr)
                      || action.ParamName is "NonUniformityPct" or "AngleSpread" or "BacksidePct";
-                if (ok && NeutralReset(Model, action.ParamName, apply: true) == null && fpr != null) fpr.Ref.Fit = false;
+                bool ownValue = ownSample && fpr is { Ref.IsMSA: true }
+                                && !(fpr.LayerIndex >= 0 && fpr.LayerIndex < Model.Layers.Count && ReferenceEquals(fpr.Ref, Model.Layers[fpr.LayerIndex].Thickness));
+                if (ok && NeutralReset(Model, action.ParamName, apply: false) != null)
+                {
+                    if (ownValue) NeutralReset(Model, action.ParamName, apply: true);
+                    else ChangeEverySample(m => NeutralReset(m, action.ParamName, apply: true) != null);
+                }
+                else if (ok && fpr != null)
+                    fpr.Ref.Fit = false;
                 break;
             case ReportActionKind.RestorePhysicalValue:
                 // a parameter at an unphysical position (a UV pole inside the spectrum): set to its physical value, fixed
@@ -6585,17 +7360,21 @@ public sealed partial class AnalysisSession
                 }
                 break;
             case ReportActionKind.EnableRoughness:
-                ok = AddPhysicalRoughness(Model, 2.0);
+                ok = ChangeEverySample(m => AddPhysicalRoughness(m, 2.0));
                 break;
             case ReportActionKind.RemoveRoughness:
             case ReportActionKind.RemoveNegativeRoughness:
-                RemoveRoughnessFrom(Model);
+                ChangeEverySample(m =>
+                {
+                    RemoveRoughnessFrom(m);
+                    return true;
+                });
                 break;
             case ReportActionKind.ReplaceRoughnessWithGrading:
-                ok = ReplaceRoughnessWithGrading(Model, action.LayerIndex);
+                ok = ChangeEverySample(m => ReplaceRoughnessWithGrading(m, action.LayerIndex));
                 break;
             case ReportActionKind.ReplaceRoughnessWithSurfaceLayer:
-                ok = ReplaceRoughnessWithSurfaceLayer(Model, action.Value);
+                ok = ChangeEverySample(m => ReplaceRoughnessWithSurfaceLayer(m, action.Value));
                 break;
             case ReportActionKind.EnableNonUniformity:
                 Model.ThicknessNonUniformityEnabled = true;
@@ -6612,23 +7391,23 @@ public sealed partial class AnalysisSession
                 NeutralReset(Model, "BacksidePct", apply: true);
                 break;
             case ReportActionKind.AddGrading:
-                if (action.LayerIndex >= 0 && action.LayerIndex < Model.Layers.Count
-                    && Model.Layers[action.LayerIndex].Material is not GradedModel)
-                {
-                    Model.Layers[action.LayerIndex].Material = new GradedModel(Model.Layers[action.LayerIndex].Material);
-                    ((GradedModel)Model.Layers[action.LayerIndex].Material).Inhomogeneity.Value = 8.0;
-                    ((GradedModel)Model.Layers[action.LayerIndex].Material).Inhomogeneity.Fit = true;
-                }
-                else ok = false;
+                ok = ChangeEverySample(m => AddGradingTo(m, action.LayerIndex));
                 break;
             case ReportActionKind.RemoveGrading:
-                if (action.LayerIndex >= 0 && action.LayerIndex < Model.Layers.Count
-                    && Model.Layers[action.LayerIndex].Material is GradedModel gr)
-                    Model.Layers[action.LayerIndex].Material = gr.Inner;
-                else ok = false;
+                ok = ChangeEverySample(m =>
+                {
+                    if (action.LayerIndex < 0 || action.LayerIndex >= m.Layers.Count
+                        || m.Layers[action.LayerIndex].Material is not GradedModel gr) return false;
+                    m.Layers[action.LayerIndex].Material = gr.Inner;
+                    return true;
+                });
                 break;
             case ReportActionKind.AddOscillator:
-                AddProbeOscillator(Model, action.LayerIndex, action.EnergyEv);
+                ChangeEverySample(m =>
+                {
+                    AddProbeOscillator(m, action.LayerIndex, action.EnergyEv);
+                    return true;
+                });
                 break;
             case ReportActionKind.DisableAngleSpread:
                 NeutralReset(Model, "AngleSpread", apply: true);
@@ -6642,12 +7421,21 @@ public sealed partial class AnalysisSession
                 }
                 break;
             case ReportActionKind.AddLayer:
-                InsertProbeLayer(Model, action.LayerIndex, Math.Max(0.5, action.Value), action.Value2 > 1 ? action.Value2 : 1.6);
+                ChangeEverySample(m =>
+                {
+                    InsertProbeLayer(m, action.LayerIndex, Math.Max(0.5, action.Value), action.Value2 > 1 ? action.Value2 : 1.6);
+                    return true;
+                });
                 break;
             case ReportActionKind.ReplaceSubstrate:
             {
                 string path = Services.PortablePath.Combine(MaterialLibrary.FolderPath, action.ParamName ?? "");
-                ok = System.IO.File.Exists(path) && SwapSubstrate(Model, path);
+                ok = System.IO.File.Exists(path);
+                if (ok)
+                {
+                    var (mat, label) = LoadSubstrateMaterial(path);   // once; every other sample gets its own copy
+                    ok = ChangeEverySample(m => SwapSubstrate(m, ReferenceEquals(m, Model) ? mat : mat.DeepClone(), label));
+                }
                 break;
             }
             case ReportActionKind.RefitModel:
@@ -6662,7 +7450,7 @@ public sealed partial class AnalysisSession
 
         EnsureSharedStructureAcrossSamples();
         SyncSharedParametersToAllSamples();
-        CaptureSnapshot($"Model report: {action.Kind}", ComputeCurrentMse());
+        CaptureSnapshot($"Model report: {action.Kind}", ComputeCurrentMse(VisibleRangeSet));
         NotifyParameterValuesChanged();
         ModelChanged?.Invoke(this, EventArgs.Empty);
         return true;
@@ -6679,6 +7467,8 @@ public sealed partial class AnalysisSession
     /// </summary>
     public async Task<ModelCorrectionResult> AutoCorrectModelAsync(Action<string> progress, CancellationToken ct)
     {
+        using var op = BeginOperation();
+        ct = op.Cancellable(ct);
         var report = await RunModelReportAsync(progress, ct);
         if (report == null) return null;
 
@@ -6686,7 +7476,7 @@ public sealed partial class AnalysisSession
         var rounds = new List<CorrectionRound>();
         var tried = new HashSet<ReportAction>();
         bool reverted = false;
-        CaptureSnapshot("Before auto-correct", ComputeCurrentMse());
+        CaptureSnapshot("Before auto-correct", ComputeCurrentMse(VisibleRangeSet));
 
         for (int round = 1; round <= 6; round++)
         {
@@ -6704,13 +7494,13 @@ public sealed partial class AnalysisSession
             tried.Add(finding.Action);
 
             progress?.Invoke($"Auto-correct {round}: {finding.Title}");
-            string preJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
-            double before = Math.Min(report.ConvergedMse, ComputeCurrentMse());
+            var preJson = CaptureModelState();
+            double before = Math.Min(report.ConvergedMse, ComputeCurrentMse(VisibleRangeSet));
             int paramsBefore = CountFitParameters();
             if (!ApplyReportAction(finding.Action)) continue;
 
             progress?.Invoke($"Auto-correct {round}: re-fitting…");
-            double after = await FitSteadyAsync();
+            double after = await FitSteadyAsync(ct);
 
             int paramsAfter = CountFitParameters();
             bool keep = finding.Action.IsPhysicalityFix
@@ -6722,7 +7512,7 @@ public sealed partial class AnalysisSession
                 RestoreModelJson(preJson);
                 NotifyParameterValuesChanged();
                 ModelChanged?.Invoke(this, EventArgs.Empty);
-                CaptureSnapshot("Auto-correct: rolled back", ComputeCurrentMse());
+                CaptureSnapshot("Auto-correct: rolled back", ComputeCurrentMse(VisibleRangeSet));
                 rounds.Add(new CorrectionRound(round, finding.Title, finding.Action, report.Score, report.Score, after,
                     before, paramsBefore, paramsAfter, Kept: false));
                 reverted = true;
@@ -6742,14 +7532,14 @@ public sealed partial class AnalysisSession
     }
 
     /// <summary>Fits the live model until a pass improves the RMSE by under 0.5 % (at most 3 passes): a structural
-    /// change can need more than one pass to settle. Returns the RMSE.</summary>
-    private async Task<double> FitSteadyAsync()
+    /// change can need more than one pass to settle. Returns the RMSE, over the analysis window the fit used.</summary>
+    private async Task<double> FitSteadyAsync(CancellationToken ct = default)
     {
         double prev = double.PositiveInfinity, mse = double.NaN;
         for (int pass = 0; pass < 3; pass++)
         {
-            await FitAsync();
-            mse = ComputeCurrentMse();
+            ct.ThrowIfCancellationRequested();
+            mse = (await FitAsync(ct: ct)).Mse;
             if (!(mse < prev * 0.995)) break;
             prev = mse;
         }
@@ -6764,16 +7554,18 @@ public sealed partial class AnalysisSession
 
     /// <summary>
     /// Each sample's per-sample thicknesses: from its own fit in <paramref name="seeds"/> when the film count matches
-    /// (matched top-down); else the global minimum of a 1 nm scan per thickness, the others held — thinnest first, then
-    /// a second pass. An appended sample starts at the first sample's thickness, which can be far from its own, and the
-    /// joint fit would stop in a fringe-order local minimum; scanning the thick SiO2 under a TiN at the wrong thickness
-    /// landed on another fringe (2563 nm for 1004).
+    /// (matched top-down); else the global minimum of a scan per thickness (10 nm, then 1 nm around the three best
+    /// minima), the others held — thinnest first, then a second pass. An appended sample starts at the first sample's
+    /// thickness, which can be far from its own, and the joint fit would stop in a fringe-order local minimum; scanning
+    /// the thick SiO2 under a TiN at the wrong thickness landed on another fringe (2563 nm for 1004).
     /// </summary>
     private void SeedPerSampleThickness(IReadOnlyDictionary<EllipsometryData, ModelObject> seeds = null) =>
-        SeedThickness(Store.Samples, seeds);
+        SeedThickness(Store.Samples, seeds, VisibleRangeSet, CancellationToken.None);
 
-    /// <summary><see cref="SeedPerSampleThickness"/> on any sample list (the live store, or trial copies).</summary>
-    private static void SeedThickness(IEnumerable<SampleEntry> samples, IReadOnlyDictionary<EllipsometryData, ModelObject> seeds)
+    /// <summary><see cref="SeedPerSampleThickness"/> on any sample list (the live store, or trial copies).
+    /// <paramref name="useRange"/>: score over each dataset's range, as the fit does.</summary>
+    private static void SeedThickness(IEnumerable<SampleEntry> samples, IReadOnlyDictionary<EllipsometryData, ModelObject> seeds,
+        bool useRange, CancellationToken ct)
     {
         foreach (var smp in samples)
         {
@@ -6798,9 +7590,10 @@ public sealed partial class AnalysisSession
 
             double Mse()
             {
+                ct.ThrowIfCancellationRequested();
                 try
                 {
-                    var o = new Optimize(smp.Data, smp.Model, maxIter: 1);
+                    var o = new Optimize(smp.Data, smp.Model, maxIter: 1, useRangeFilter: useRange);
                     return o.ComputeMSE(o.ComputeModel());
                 }
                 catch
@@ -6814,12 +7607,26 @@ public sealed partial class AnalysisSession
             {
                 double best = t.Value, bestMse = Mse();
                 double lo = Math.Max(t.Min, 1.0), hi = Math.Min(t.Max, Math.Max(2000.0, 3 * t.Value));
-                for (double d = lo; d <= hi; d += 1.0)
+
+                // 10 nm steps (a fringe-order basin is wider), then 1 nm around the three best local minima
+                var coarse = new List<(double D, double Mse)>();
+                for (double d = lo; d <= hi; d += 10.0)
                 {
                     t.SetValueSilently(d);
-                    double mse = Mse();
-                    if (mse < bestMse) { bestMse = mse; best = d; }
+                    coarse.Add((d, Mse()));
                 }
+
+                var minima = coarse
+                    .Where((c, i) => double.IsFinite(c.Mse)
+                                     && (i == 0 || c.Mse <= coarse[i - 1].Mse) && (i == coarse.Count - 1 || c.Mse <= coarse[i + 1].Mse))
+                    .OrderBy(c => c.Mse).Take(3).ToList();
+                foreach (var (center, _) in minima)
+                    for (double d = Math.Max(lo, center - 10.0); d <= Math.Min(hi, center + 10.0); d += 1.0)
+                    {
+                        t.SetValueSilently(d);
+                        double mse = Mse();
+                        if (mse < bestMse) { bestMse = mse; best = d; }
+                    }
 
                 t.SetValueSilently(best);
             }
@@ -6829,15 +7636,16 @@ public sealed partial class AnalysisSession
     /// <summary>
     /// Auto MSA (the Add-data flow without new data): with two or more samples loaded, film thickness becomes
     /// per-sample (seeded by a scan), then <see cref="SearchMsaParametersAsync"/> picks the other per-sample parameters.
-    /// Null with fewer than two samples.
+    /// Null with fewer than two samples; <see cref="BusyMessage"/> (InvalidOperationException) while another operation runs.
     /// </summary>
     public async Task<MsaSearchResult> AutoMsaAsync(Action<string> progress, CancellationToken ct,
         IReadOnlyDictionary<EllipsometryData, ModelObject> seeds = null)
     {
         if (Store.Count < 2 || Model == null) return null;
+        using var op = BeginOperation();
+        ct = op.Cancellable(ct);
         progress?.Invoke("Fitting thickness for each sample…");
-        await Task.Yield();
-        SetupThicknessMsa(seeds);
+        await SetupThicknessMsaAsync(seeds, ct);
         var r = await SearchMsaParametersAsync(progress, ct);
         if (r == null) return null;
 
@@ -6854,11 +7662,11 @@ public sealed partial class AnalysisSession
         foreach (var key in lossless)
             foreach (var m in models)
                 ConvertDrudeToIrPole(m, key);
-        CaptureSnapshot("Lossless Drude → IR pole (multi-sample)", ComputeCurrentMse());
+        CaptureSnapshot("Lossless Drude → IR pole (multi-sample)", ComputeCurrentMse(VisibleRangeSet));
         NotifyParameterValuesChanged();
         ModelChanged?.Invoke(this, EventArgs.Empty);
         progress?.Invoke("Fitting…");
-        double mse = await FitSteadyAsync();
+        double mse = await FitSteadyAsync(ct);
         return r with { Added = r.Added.Append("Drude → IR pole").ToList(), MseAfter = double.IsFinite(mse) ? mse : r.MseAfter };
     }
 
@@ -6871,13 +7679,13 @@ public sealed partial class AnalysisSession
     /// </summary>
     public int FreeAiStackOptics()
     {
-        if (Model == null) return 0;
+        if (Model == null || !MayChangeModel) return 0;
         double eMin0 = MeasuredData?.Wavelengths is { Length: > 0 } w0 ? 1239.84193 / w0.Max() : 0;
         int n = FreeStackOptics(Model, Store.Samples.Select(x => x.Model).Append(Model).Where(x => x != null).Distinct().ToList(), eMin0);
         if (n > 0)
         {
             SyncSharedParametersToAllSamples();
-            CaptureSnapshot("Under-layer optics fitted (multi-sample)", ComputeCurrentMse());
+            CaptureSnapshot("Under-layer optics fitted (multi-sample)", ComputeCurrentMse(VisibleRangeSet));
             NotifyParameterValuesChanged();
             ModelChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -6973,6 +7781,8 @@ public sealed partial class AnalysisSession
     public async Task<MsaSearchResult> SearchMsaParametersAsync(Action<string> progress, CancellationToken ct)
     {
         if (!UseMsaPath || Model == null) return null;
+        using var op = BeginOperation();
+        ct = op.Cancellable(ct);
         var rig = BuildValidationRig();
         if (rig is not { Msa: true }) return null;
 
@@ -6982,7 +7792,9 @@ public sealed partial class AnalysisSession
         // from its pre-search state with every new per-sample term at once can land elsewhere (nitrides: 141 → 187).
         foreach (var rs in rig.Samples)
         {
-            var live = Store.Samples.FirstOrDefault(s => ReferenceEquals(s.Data, rs.Data) && s.Model != null);
+            // by both datasets: every reflectance/transmittance sample has Data == null
+            var live = Store.Samples.FirstOrDefault(s => ReferenceEquals(s.Data, rs.Data) && ReferenceEquals(s.Intensity, rs.Intensity)
+                                                         && s.Model != null);
             if (live == null) continue;
             var src = Optimize.CollectAllParamsForModel(rs.Model);
             foreach (var kv in Optimize.CollectAllParamsForModel(live.Model))
@@ -6995,13 +7807,13 @@ public sealed partial class AnalysisSession
         if (added.Count > 0)
         {
             SyncSharedParametersToAllSamples();
-            CaptureSnapshot("Per-sample parameters (multi-sample)", ComputeCurrentMse());
+            CaptureSnapshot("Per-sample parameters (multi-sample)", ComputeCurrentMse(VisibleRangeSet));
             NotifyParameterValuesChanged();
             ModelChanged?.Invoke(this, EventArgs.Empty);
         }
 
         progress?.Invoke("Fitting…");
-        double final = await FitSteadyAsync();
+        double final = await FitSteadyAsync(ct);
         return new MsaSearchResult(added.Select(ShortParameterName).ToList(), before, double.IsFinite(final) ? final : after);
     }
 
@@ -7131,6 +7943,7 @@ public sealed partial class AnalysisSession
         var src = Store.GetFitSamples().Where(x => !x.IsIntensity && x.Data != null).ToList();
         if (src.Count < 2 || start == null) return Task.FromResult(double.NaN);
         double eMin = MeasuredData?.Wavelengths is { Length: > 0 } w ? 1239.84193 / w.Max() : 0;
+        bool useRange = VisibleRangeSet;
         return Task.Run(() =>
         {
             var clones = src.Select(x =>
@@ -7143,7 +7956,7 @@ public sealed partial class AnalysisSession
                     FitWeightPercent = x.FitWeightPercent, IsSelected = x.IsSelected, Label = x.Label,
                 };
             }).ToList();
-            var rig = new ValidationRig { Msa = true, Samples = clones };
+            var rig = new ValidationRig { Msa = true, Samples = clones, UseRange = useRange };
             // no shared fit first: one thickness for every sample wrecks a stack (SiO2/SiNx map: 2.6 → 378)
             FreeStackOptics(rig.Primary, rig.Models.ToList(), eMin);         // both films' optics, a parameterized stack
             foreach (var m in rig.Models)                                    // thickness per sample (roughness stays shared)
@@ -7151,7 +7964,7 @@ public sealed partial class AnalysisSession
                     if (!layer.IsSubstrate && layer.Material is not EMAModel { IsRoughness: true } && layer.Thickness is { Fit: true } t
                         && string.IsNullOrEmpty(t.CoupledTo))
                         t.IsMSA = true;
-            SeedThickness(clones, seeds);
+            SeedThickness(clones, seeds, useRange, ct);
             return SearchOnRig(rig, null, ct).Cur;
         }, ct);
     }
@@ -7168,6 +7981,60 @@ public sealed partial class AnalysisSession
     /// </summary>
     public int SetupThicknessMsa(IReadOnlyDictionary<EllipsometryData, ModelObject> seeds = null)
     {
+        int n = MarkFilmThicknessPerSample();
+        if (n > 0)
+        {
+            SeedPerSampleThickness(seeds);
+            ThicknessPerSampleDone();
+        }
+
+        return n;
+    }
+
+    /// <summary><see cref="SetupThicknessMsa"/> with the thickness scan on copies, off the UI thread and cancellable (a
+    /// cancelled scan leaves every sample as it was).</summary>
+    private async Task<int> SetupThicknessMsaAsync(IReadOnlyDictionary<EllipsometryData, ModelObject> seeds, CancellationToken ct)
+    {
+        var before = CaptureModelState();
+        int n = MarkFilmThicknessPerSample();
+        if (n == 0) return 0;
+
+        var copies = Store.Samples.Select(s => new SampleEntry
+        {
+            DataType = s.DataType, Data = s.Data, Intensity = s.Intensity,
+            Model = s.Model == null ? null : ModelClone.DeepClone(s.Model),
+        }).ToList();
+        Optimize.BindCrossSampleLayerCouplings(copies.Select(c => c.Model).ToList());   // the worker reads no live model
+        bool useRange = VisibleRangeSet;
+        try
+        {
+            await Task.Run(() => SeedThickness(copies, seeds, useRange, ct), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            RestoreModelJson(before);
+            throw;
+        }
+
+        // the chosen per-sample thicknesses onto the live samples (the copies have the same layers)
+        for (int i = 0; i < copies.Count && i < Store.Samples.Count; i++)
+        {
+            var from = copies[i].Model;
+            var to = Store.Samples[i].Model;
+            if (from == null || to == null) continue;
+            for (int li = 0; li < to.Layers.Count && li < from.Layers.Count; li++)
+                if (to.Layers[li].Thickness is { IsMSA: true } t)
+                    t.SetValueSilently(from.Layers[li].Thickness.Value);
+        }
+
+        ThicknessPerSampleDone();
+        return n;
+    }
+
+    /// <summary>Marks every fitted, uncoupled film thickness per sample (roughness stays shared) and gives the other
+    /// samples the designation. Returns how many.</summary>
+    private int MarkFilmThicknessPerSample()
+    {
         if (Model == null) return 0;
         int n = 0;
         foreach (var layer in Model.Layers)
@@ -7178,19 +8045,22 @@ public sealed partial class AnalysisSession
             n++;
         }
 
-        if (n > 0)
-        {
-            SyncSharedParametersToAllSamples();
-            SeedPerSampleThickness(seeds);
-            CaptureSnapshot("Thickness per sample (multi-sample)", ComputeCurrentMse());
-            NotifyParameterValuesChanged();
-            ModelChanged?.Invoke(this, EventArgs.Empty);
-        }
-
+        if (n > 0) SyncSharedParametersToAllSamples();
         return n;
     }
 
-    public double ComputeCurrentMse()
+    private void ThicknessPerSampleDone()
+    {
+        CaptureSnapshot("Thickness per sample (multi-sample)", ComputeCurrentMse(VisibleRangeSet));
+        NotifyParameterValuesChanged();
+        ModelChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public double ComputeCurrentMse() => ComputeCurrentMse(useRange: false);
+
+    /// <summary>The current model's RMSE (no fit). <paramref name="useRange"/>: over each dataset's range (the analysis
+    /// window and unticked LEDs the fit used), so it compares with a fit's RMSE.</summary>
+    private double ComputeCurrentMse(bool useRange)
     {
         bool hasData = MeasuredData != null || Store.Count > 0;
         if (!hasData || Model == null || Model.Layers.Count == 0) return double.NaN;
@@ -7199,36 +8069,15 @@ public sealed partial class AnalysisSession
             if (UseMsaPath)
             {
                 // Combined weighted MSE across all datasets included in the fit (joint-LM metric).
-                var fitSamples = Store.GetFitSamples();
-                if (fitSamples.Count > 0)
-                {
-                    foreach (var fs in fitSamples)
-                        if (fs.Model == null) fs.Model = ModelClone.DeepClone(Model);
-                    return new OptimizeMSA(fitSamples).CurrentMse();
-                }
-
-                var s = Store.ActiveSample ?? Store.GetSelectedSamples().FirstOrDefault();
-                if (s == null) return double.NaN;
-                var m = s.Model ?? Model;
-
-                if (s.DataType == SampleDataType.Reflection && s.Intensity != null)
-                {
-                    var d = s.Intensity;
-                    var angles = d.SelectedAngles.Count > 0 ? d.SelectedAngles : d.AnglesOfIncidence;
-                    var calc = Optimize.ComputeReflectance(m, d.Wavelengths, angles, m.LedCorrectionEnabled, d.LedLineshapes);
-                    return Optimize.ComputeIntensityMSE(d, calc);
-                }
-
-                if (s.Data != null)
-                {
-                    var optMsa = new Optimize(s.Data, m, maxIter: 1);
-                    return optMsa.ComputeMSE(optMsa.ComputeModel());
-                }
-
-                return double.NaN;
+                var fitSamples = FitSampleSet();
+                if (fitSamples.Count == 0) return double.NaN;   // nothing is fitted (only R/T data, intensity fit off)
+                var all = Store.Samples.ToList();
+                foreach (var fs in all)
+                    if (fs.Model == null) fs.Model = ModelClone.DeepClone(Model);
+                return JointFit(all, fitSamples, useRange: useRange).CurrentMse();
             }
 
-            var opt = new Optimize(MeasuredData, Model, maxIter: 1);
+            var opt = new Optimize(MeasuredData, Model, maxIter: 1, useRangeFilter: useRange);
             return opt.ComputeMSE(opt.ComputeModel());
         }
         catch
@@ -7288,13 +8137,15 @@ public sealed partial class AnalysisSession
         bool hasData = MeasuredData != null || Store.Count > 0;
         if (!hasData) return;
         if (method == ExtractMethod.PointByPoint) RequireReflectionEllipsometry();
+        using var op = BeginOperation();
+        ct = op.Cancellable(ct);
 
         // Extraction always spans the full measured range (the user zooms into the transparent region
         // only to watch the fit; it should not limit which wavelengths are extracted).
         var (fullMin, fullMax) = FullMeasuredWavelengthSpan();
 
         CaptureSnapshot("Before extraction", ComputeCurrentMse());
-        Optimize.IsFitting = true;
+        var userFit = CaptureFitConfig(Model);
 
         // n,k extraction shouldn't run (or be skewed by) the depolarizing forward-model features.
         // Disabling them avoids the per-evaluation cost multiplier (e.g. the 9-point non-uniformity
@@ -7364,9 +8215,10 @@ public sealed partial class AnalysisSession
             Model.AngleSpreadEnabled = savedSpread;
             Model.IncludeBacksideReflection = savedBackside;
             Model.IncludeDepolarization = savedDepol;
-            Optimize.IsFitting = false;
+            RestoreFitConfigOutsideLayer(userFit, layerIndex);
         }
 
+        AlignSamplesToLiveModel();   // the other samples get the switches back before the RMSE is taken
         CaptureSnapshot("After extraction", ComputeCurrentMse());
         NotifyParameterValuesChanged();
         ModelChanged?.Invoke(this, EventArgs.Empty);
@@ -7390,6 +8242,7 @@ public sealed partial class AnalysisSession
         if (!(minNm > 0) || !(maxNm > minNm)) return;
         double minEv = EvNm / maxNm;
         double maxEv = EvNm / minNm;
+        using var op = BeginOperation();
 
         CaptureSnapshot("Before B-spline convert", ComputeCurrentMse());
 
@@ -7427,7 +8280,7 @@ public sealed partial class AnalysisSession
         // Transparent region = the user's current visible range (they zoom there first). Its
         // short-wavelength edge marks where absorption begins; the background fit spans from there to
         // the longest data wavelength.
-        double transparentMinWl = ResolveTransparentEdgeWl(dataMinWl, dataMaxWl);
+        double transparentMinWl = ResolveTransparentEdgeWl(dataMinWl, dataMaxWl, progress);
         double transparentMaxWl = dataMaxWl;
 
         // Seed the background to the starting (Cauchy) dispersion, then refine to the data.
@@ -7526,7 +8379,7 @@ public sealed partial class AnalysisSession
 
         // Transparent (Cauchy) region = the user's visible/zoom window out to the longest wavelength;
         // its short-wavelength edge is where absorption begins and the n,k march starts.
-        double transparentMinWl = ResolveTransparentEdgeWl(dataMinWl, dataMaxWl);
+        double transparentMinWl = ResolveTransparentEdgeWl(dataMinWl, dataMaxWl, progress);
         double transparentMaxWl = dataMaxWl;
 
         var grid = FullWavelengthsSorted();
@@ -7563,13 +8416,17 @@ public sealed partial class AnalysisSession
     /// a KK B-spline. Works through the same joint (MSA) fit as the other extractions, so reflectance +
     /// ellipsometry are fit simultaneously.
     /// </summary>
-    private async Task ExtractBSplineMarchAsync(int layerIndex, double spacingEv, double dataMinWl, double dataMaxWl, Action<string> progress, System.Threading.CancellationToken ct = default)
+    private async Task ExtractBSplineMarchAsync(int layerIndex, double spacingEv, double dataMinWl, double dataMaxWl, Action<string> progress, System.Threading.CancellationToken ct = default,
+        double transparentEdgeWl = double.NaN)
     {
         if (!double.IsFinite(spacingEv) || spacingEv <= 0) spacingEv = 0.25;
 
         // Transparent (Cauchy) region = the user's visible/zoom window; its short-wavelength edge is
-        // where absorption begins and the node march starts.
-        double transparentMinWl = ResolveTransparentEdgeWl(dataMinWl, dataMaxWl);
+        // where absorption begins and the node march starts. A pipeline passes the edge it resolved
+        // before its Stage 0 refit, so every stage uses the same one.
+        double transparentMinWl = double.IsFinite(transparentEdgeWl)
+            ? transparentEdgeWl
+            : ResolveTransparentEdgeWl(dataMinWl, dataMaxWl, progress);
 
         // B-spline node spacing: always the FINEST spacing the data supports (~4 data points per node),
         // independent of the user's oscillator resolution. The spline is an intermediate dispersion -
@@ -7621,7 +8478,7 @@ public sealed partial class AnalysisSession
         // NOTE: no transparent k=0 hold here - the point-by-point n,k stage (RunWholeSpectrumNkAsync) runs
         // AFTER this B-spline and overwrites the dispersion, so the k=0 hold there is what fixes the final
         // transparent eps2. Touching the B-spline would not change the end result.
-        string preMarchJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+        var preMarchJson = CaptureModelState();
         double preMse = ComputeCurrentMse();
         var bspResult = await BSplineExtractor.MarchAsync(Model, layerIndex, opt,
             (a, b, c) => FitWindow(a, b, c), progress, ct);
@@ -7636,7 +8493,7 @@ public sealed partial class AnalysisSession
         if (!ct.IsCancellationRequested && !opt.GreedyMarch && (collapsed || stalled))
         {
             progress?.Invoke($"B-spline joint fit {(collapsed ? "collapsed" : "stalled")} (RMSE {jointMse:F2} from {preMse:F2}); retrying with the greedy march");
-            string jointJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+            var jointJson = CaptureModelState();
             RestoreModelJson(preMarchJson);
             opt.GreedyMarch = true;
             await BSplineExtractor.MarchAsync(Model, layerIndex, opt,
@@ -7673,17 +8530,19 @@ public sealed partial class AnalysisSession
         bool hasData = MeasuredData != null || Store.Count > 0;
         if (!hasData) return;
         if (!double.IsFinite(spacingEv) || spacingEv <= 0) spacingEv = 0.25;
+        using var op = BeginOperation();
+        ct = op.Cancellable(ct);
 
         // Smoothing resolution for the n,k inversion: half the oscillator spacing (the empirical sweet
         // spot - the n,k resolves a bit finer than the oscillator basis). NaN => per-wavelength solver.
         double nkSmoothResEv = smoothNk ? 0.5 * spacingEv : double.NaN;
 
         var (fullMin, fullMax) = FullMeasuredWavelengthSpan();
-        double transparentMinWl = ResolveTransparentEdgeWl(fullMin, fullMax);
+        double transparentMinWl = ResolveTransparentEdgeWl(fullMin, fullMax, progress);
         double transparentMaxWl = fullMax;
 
         CaptureSnapshot("Before multi-step extraction", ComputeCurrentMse());
-        Optimize.IsFitting = true;
+        var userFit = CaptureFitConfig(Model);
 
         bool savedTnu = Model.ThicknessNonUniformityEnabled;
         bool savedSpread = Model.AngleSpreadEnabled;
@@ -7715,24 +8574,24 @@ public sealed partial class AnalysisSession
             }
 
             _transparentKZeroWls = FullWavelengthsSorted().Where(w => w >= transparentMinWl).ToHashSet();
-            if (ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested) goto finish;
 
             // 1) B-spline UV march.
             progress?.Invoke("Stage 1/6: B-spline UV march");
-            await ExtractBSplineMarchAsync(layerIndex, spacingEv, fullMin, fullMax, progress, ct);
-            if (ct.IsCancellationRequested) return;
+            await ExtractBSplineMarchAsync(layerIndex, spacingEv, fullMin, fullMax, progress, ct, transparentMinWl);
+            if (ct.IsCancellationRequested) goto finish;
 
             // 2) Auto-oscillator from the B-spline dispersion.
             progress?.Invoke("Stage 2/6: auto-oscillator from B-spline");
-            if (!await BuildAndReplaceOscillatorAsync(layerIndex, spacingEv, transparentMinWl, transparentMaxWl, progress, ct)) return;
-            if (ct.IsCancellationRequested) return;
+            if (!await BuildAndReplaceOscillatorAsync(layerIndex, spacingEv, transparentMinWl, transparentMaxWl, progress, ct)) goto finish;
+            if (ct.IsCancellationRequested) goto finish;
 
             // 3) Fit the oscillators to the data. Track this Oscillator + its MSE as the running best.
             progress?.Invoke("Stage 3: fit oscillators");
             await FitOscillatorOscillatorsAsync(layerIndex, fullMin, fullMax);
-            if (ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested) goto finish;
             double bestMse = ComputeCurrentMse();
-            string bestJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+            var bestJson = CaptureModelState();
 
             // 4) Repeat the cycle point-by-point n,k -> auto-oscillator -> fit until the MSE stops
             // improving. Each pass reseeds the inversion from the improving Oscillator and converges down
@@ -7766,7 +8625,7 @@ public sealed partial class AnalysisSession
                 {
                     // Strictly better - always keep it as the running best.
                     bestMse = mse;
-                    bestJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+                    bestJson = CaptureModelState();
                 }
 
                 if (relGain >= NkMinRelGain)
@@ -7837,11 +8696,14 @@ public sealed partial class AnalysisSession
             Model.AngleSpreadEnabled = savedSpread;
             Model.IncludeBacksideReflection = savedBackside;
             Model.IncludeDepolarization = savedDepol;
-            Optimize.IsFitting = false;
             _transparentKZeroWls = null;   // don't leak the hold-k=0 set into later interactive extractions
+            RestoreFitConfigOutsideLayer(userFit, layerIndex);
         }
 
-        CaptureSnapshot("After multi-step extraction", ComputeCurrentMse());
+    finish:
+        // Every run ends here, a cancelled one too: the layer rows must rebind to the model the stages left.
+        AlignSamplesToLiveModel();   // the other samples get the switches back before the RMSE is taken
+        CaptureSnapshot(ct.IsCancellationRequested ? "After multi-step extraction (cancelled)" : "After multi-step extraction", ComputeCurrentMse());
         NotifyParameterValuesChanged();
         ModelChanged?.Invoke(this, EventArgs.Empty);
         await GenerateAsync();
@@ -7868,13 +8730,15 @@ public sealed partial class AnalysisSession
         bool hasData = MeasuredData != null || Store.Count > 0;
         if (!hasData) return;
         if (!double.IsFinite(spacingEv) || spacingEv <= 0) spacingEv = 0.25;
+        using var op = BeginOperation();
+        ct = op.Cancellable(ct);
 
         var (fullMin, fullMax) = FullMeasuredWavelengthSpan();
-        double transparentMinWl = ResolveTransparentEdgeWl(fullMin, fullMax);
+        double transparentMinWl = ResolveTransparentEdgeWl(fullMin, fullMax, progress);
         double transparentMaxWl = fullMax;
 
         CaptureSnapshot("Before B-spline extraction", ComputeCurrentMse());
-        Optimize.IsFitting = true;
+        var userFit = CaptureFitConfig(Model);
 
         bool savedTnu = Model.ThicknessNonUniformityEnabled;
         bool savedSpread = Model.AngleSpreadEnabled;
@@ -7947,7 +8811,7 @@ public sealed partial class AnalysisSession
                 }
 
                 double plainMse = await TransparentFitAsync();
-                string plainJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+                var plainJson = CaptureModelState();
 
                 // A real film's surface roughness shifts the transparent-window phase enough to strand
                 // the plain Cauchy fit in a wrong thickness basin (TiO2: RMSE 51 at 193 nm without
@@ -7958,7 +8822,7 @@ public sealed partial class AnalysisSession
                 // anchor into over-fitted wrong-thickness basins (verified on Si3N4: grading in the
                 // anchor slid d to 118 nm vs the true 126 and the whole extraction collapsed) - the
                 // grading decision belongs to the try-alternate-models gates at the end.
-                if (!ct.IsCancellationRequested && LayerFactory.AddRoughness(Model, 2.0))
+                if (!ct.IsCancellationRequested && AddPhysicalRoughness(Model, 2.0))
                 {
                     foreach (var l in Model.Layers)
                         if (l.Material is EMAModel { IsRoughness: true }) l.Thickness.Fit = true;
@@ -7973,17 +8837,17 @@ public sealed partial class AnalysisSession
                 progress?.Invoke($"Stage 0: thickness {Model.Layers[layerIndex].Thickness.Value:F2} nm");
             }
 
-            if (ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested) goto finish;
 
-            string anchorJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+            var anchorJson = CaptureModelState();
 
             // 1) B-spline march: fixed node grid, transparent nodes pinned at zero, one node at a time.
             progress?.Invoke("Stage 1/4: B-spline march");
-            await ExtractBSplineMarchAsync(layerIndex, spacingEv, fullMin, fullMax, progress, ct);
-            if (ct.IsCancellationRequested) return;
+            await ExtractBSplineMarchAsync(layerIndex, spacingEv, fullMin, fullMax, progress, ct, transparentMinWl);
+            if (ct.IsCancellationRequested) goto finish;
 
             double splineMse = ComputeCurrentMse();
-            string splineJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+            var splineJson = CaptureModelState();
             bool dispersionIsBspline = true;
 
             // 1b) Point-by-point rescue. The joint spline fit can strand in a wrong basin far above
@@ -8005,11 +8869,11 @@ public sealed partial class AnalysisSession
 
                 RestoreModelJson(anchorJson);
                 double nkMse = double.NaN;
-                string nkJson = null;
+                ModelUndoState nkJson = null;
                 if (await RunWholeSpectrumNkAsync(layerIndex, progress, ct, holdKZeroWls: holdK))
                 {
                     nkMse = ComputeCurrentMse();
-                    nkJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+                    nkJson = CaptureModelState();
 
                     double nkResEv = Math.Max(0.05, 0.5 * spacingEv);
                     if (await RunWholeSpectrumNkAsync(layerIndex, progress, ct, smoothResEv: nkResEv, holdKZeroWls: holdK))
@@ -8018,7 +8882,7 @@ public sealed partial class AnalysisSession
                         if (double.IsFinite(smoothMse) && smoothMse < nkMse * 1.2)
                         {
                             nkMse = Math.Min(nkMse, smoothMse);
-                            nkJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+                            nkJson = CaptureModelState();
                         }
                     }
                 }
@@ -8039,7 +8903,7 @@ public sealed partial class AnalysisSession
                     await GenerateAsync();
                 }
             }
-            if (ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested) goto finish;
 
             // 2+3) Convert the dispersion to a minimal Oscillator and fit it (one retryable unit).
             // No UV-pole force-seed: the dispersion already carries above-range absorption in its
@@ -8066,7 +8930,7 @@ public sealed partial class AnalysisSession
                 if (!ct.IsCancellationRequested)
                 {
                     double mseIn = ComputeCurrentMse();
-                    string jsonIn = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+                    var jsonIn = CaptureModelState();
                     var mat3 = Model.Layers[layerIndex].Material is GradedModel g3 ? g3.Inner : Model.Layers[layerIndex].Material;
                     if (mat3 is OscillatorModel osc3
                         && osc3.Params.Oscillators.Count == 1
@@ -8102,7 +8966,7 @@ public sealed partial class AnalysisSession
             progress?.Invoke("Stage 2/4: oscillator from B-spline");
             progress?.Invoke("Stage 3/4: fit oscillators");
             double mse3 = await BuildAndFitOscillatorAsync(extendBeyondData: false);
-            if (ct.IsCancellationRequested || !double.IsFinite(mse3)) return;
+            if (ct.IsCancellationRequested || !double.IsFinite(mse3)) goto finish;
 
             // Retry with sampling beyond the data edge when the oscillator UNDERPERFORMS the very
             // B-spline it was built from - the signature of a band truncated by the measured range
@@ -8112,7 +8976,7 @@ public sealed partial class AnalysisSession
             // when the source dispersion IS a B-spline (a tabulated n,k has no external nodes).
             if (!ct.IsCancellationRequested && dispersionIsBspline && double.IsFinite(splineMse) && mse3 > splineMse * 1.1)
             {
-                string jsonUnextended = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+                var jsonUnextended = CaptureModelState();
                 RestoreModelJson(splineJson);
                 progress?.Invoke("Stage 2 retry: sampling the dispersion beyond the data edge");
                 double mseExt = await BuildAndFitOscillatorAsync(extendBeyondData: true);
@@ -8121,7 +8985,7 @@ public sealed partial class AnalysisSession
             }
 
             double bestMse = ComputeCurrentMse();
-            string bestJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+            var bestJson = CaptureModelState();
             progress?.Invoke($"Oscillator fit: RMSE {bestMse:F3}");
 
             // 3c) Misfit-guided oscillator refine - the "too few oscillators" catcher. When the fitted
@@ -8153,10 +9017,14 @@ public sealed partial class AnalysisSession
             Model.AngleSpreadEnabled = savedSpread;
             Model.IncludeBacksideReflection = savedBackside;
             Model.IncludeDepolarization = savedDepol;
-            Optimize.IsFitting = false;
+            RestoreFitConfigOutsideLayer(userFit, layerIndex);
         }
 
-        CaptureSnapshot("After B-spline extraction", ComputeCurrentMse());
+    finish:
+        // Every run ends here, a cancelled one or one that built no oscillator too: the stages leave a restored copy of
+        // the model, which the layer rows must rebind to.
+        AlignSamplesToLiveModel();   // the other samples get the switches back before the RMSE is taken
+        CaptureSnapshot(ct.IsCancellationRequested ? "After B-spline extraction (cancelled)" : "After B-spline extraction", ComputeCurrentMse());
         NotifyParameterValuesChanged();
         ModelChanged?.Invoke(this, EventArgs.Empty);
         await GenerateAsync();
@@ -8174,9 +9042,9 @@ public sealed partial class AnalysisSession
     /// otherwise). A small absolute floor keeps noise-level "wins" on near-perfect fits from adding
     /// structure.
     /// </summary>
-    private async Task<(double Mse, string Json)> TryAlternateModelsAsync(
+    private async Task<(double Mse, ModelUndoState Json)> TryAlternateModelsAsync(
         int layerIndex, double fullMin, double fullMax, double absorbingMaxWl,
-        double baseMse, string baseJson, Action<string> progress, System.Threading.CancellationToken ct)
+        double baseMse, ModelUndoState baseJson, Action<string> progress, System.Threading.CancellationToken ct)
     {
         // Gates are applied on the VARIANCE (chi-squared) scale - RMSE is an RMS, so "cuts the
         // RMSE by 25% / 50%" is evaluated as cutting the SQUARED RMSE (the residual variance)
@@ -8192,11 +9060,12 @@ public sealed partial class AnalysisSession
         // remember it so the variant with the SAME structure can warm-start from it instead of being
         // rebuilt cold from the stripped baseline (a cold rebuild loses a converged optimum to LM
         // path dependence - seen on TiO2: warm 18.59 vs cold 19.86 across a 18.79 gate).
-        string incomingJson = baseJson;
+        var incomingJson = baseJson;
         double incomingMse = baseMse;
         RestoreModelJson(baseJson);
         bool incomingRough = Model.Layers.Any(l => l.Material is EMAModel { IsRoughness: true });
         bool incomingGrade = Model.Layers[layerIndex].Material is GradedModel;
+        bool incomingNegative = HasNegativeRoughness(Model);   // never kept: negative roughness is unphysical
 
         // Clean baseline: strip roughness and grading, refit.
         bool stripped = false;
@@ -8207,7 +9076,7 @@ public sealed partial class AnalysisSession
             progress?.Invoke("Alternate models: baseline (no roughness, no grading)...");
             await FitOscillatorOscillatorsAsync(layerIndex, fullMin, fullMax, absorbingMaxWl, steadyState: true, seedUvPole: false, holdWeakOscillatorsFirst: true);
             baseMse = ComputeCurrentMse();
-            baseJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+            baseJson = CaptureModelState();
         }
 
         progress?.Invoke($"Alternate models: baseline RMSE {baseMse:F3}");
@@ -8229,7 +9098,7 @@ public sealed partial class AnalysisSession
 
             if (!matchesIncoming)
             {
-                if (addRough && !LayerFactory.AddRoughness(Model, addGrade ? 4.0 : 2.0)) continue;
+                if (addRough && !AddPhysicalRoughness(Model, addGrade ? 4.0 : 2.0)) continue;
                 if (addGrade)
                 {
                     if (Model.Layers[layerIndex].Material is not GradedModel)
@@ -8239,12 +9108,16 @@ public sealed partial class AnalysisSession
                     ((GradedModel)Model.Layers[layerIndex].Material).Inhomogeneity.Value = 8.0;
                 }
             }
+            else if (addRough)
+            {
+                AddPhysicalRoughness(Model, 0);   // a roughness carried in (the user's own) may not go negative either
+            }
 
             progress?.Invoke($"Alternate model: {name}...");
             await FitOscillatorOscillatorsAsync(layerIndex, fullMin, fullMax, absorbingMaxWl, steadyState: true, fitGradient: addGrade, seedUvPole: false, holdWeakOscillatorsFirst: true);
 
             double mse = ComputeCurrentMse();
-            string candJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+            var candJson = CaptureModelState();
 
             // The band and the structure are COUPLED: without the index gradient a far-UV band loses
             // to the squeezed in-range band, and without the far-UV band the gradient cannot show its
@@ -8276,12 +9149,12 @@ public sealed partial class AnalysisSession
                     if (double.IsFinite(mseAlt) && mseAlt < mse)
                     {
                         mse = mseAlt;
-                        candJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+                        candJson = CaptureModelState();
                     }
                 }
             }
 
-            if (matchesIncoming && double.IsFinite(incomingMse) && incomingMse < mse)
+            if (matchesIncoming && !incomingNegative && double.IsFinite(incomingMse) && incomingMse < mse)
             {
                 mse = incomingMse;      // the refit drifted; the converged incoming model stands
                 candJson = incomingJson;
@@ -8303,15 +9176,26 @@ public sealed partial class AnalysisSession
         return (best.Mse, best.Json);
     }
 
-    /// <summary>Restores the model from a serialized snapshot (used to keep the best pass) and re-aligns
+    /// <summary>Restores the models from a keep-best or rollback point (<see cref="CaptureModelState"/>) — in
+    /// multi-sample mode every sample's own model, so a rejected trial's per-sample values go too — and re-aligns
     /// the MSA sample models.</summary>
-    private void RestoreModelJson(string json)
+    private void RestoreModelJson(ModelUndoState st)
     {
-        if (string.IsNullOrEmpty(json)) return;
-        var restored = JsonConvert.DeserializeObject<ModelObject>(json, ModelJsonSettings);
-        if (restored == null) return;
-        Model = restored;
-        if (Store.ActiveSample != null) Store.ActiveSample.Model = Model;
+        if (st == null) return;
+        if (st.Samples is { Length: > 0 })
+        {
+            RestoreSampleModels(st);
+            if (Store.ActiveSample?.Model is not { } active) return;
+            Model = active;
+        }
+        else
+        {
+            var restored = st.Active == null ? null : JsonConvert.DeserializeObject<ModelObject>(st.Active, ModelJsonSettings);
+            if (restored == null) return;
+            Model = restored;
+            if (Store.ActiveSample != null) Store.ActiveSample.Model = Model;
+        }
+
         EnsureSharedStructureAcrossSamples();
         SyncSharedParametersToAllSamples();
     }
@@ -8572,46 +9456,45 @@ public sealed partial class AnalysisSession
 
         var (fullMin, fullMax) = FullMeasuredWavelengthSpan();
         double brEv = spacingEv > 0 ? spacingEv : 0.3;
-        double transparentMinWl = ResolveTransparentEdgeWl(fullMin, fullMax);
+        double transparentMinWl = ResolveTransparentEdgeWl(fullMin, fullMax, progress);
         double transparentMaxWl = fullMax;
 
-        Optimize.IsFitting = true;
-        try
-        {
-            await FitOscillatorOscillatorsAsync(layerIndex, fullMin, fullMax, transparentMinWl);
-            double bestMse = ComputeCurrentMse();
-            string bestJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
-            progress?.Invoke($"Misfit refine: start RMSE {bestMse:F2}");
-            (bestMse, bestJson) = await RefineByMisfitCoreAsync(
-                layerIndex, brEv, maxAdd, fullMin, fullMax, bestMse, bestJson, progress, ct,
-                absorbingMaxWl: transparentMinWl);
+        using var op = BeginOperation();
+        ct = op.Cancellable(ct);
+        var userFit = CaptureFitConfig(Model);
+        await FitOscillatorOscillatorsAsync(layerIndex, fullMin, fullMax, transparentMinWl);
+        double bestMse = ComputeCurrentMse();
+        var bestJson = CaptureModelState();
+        progress?.Invoke($"Misfit refine: start RMSE {bestMse:F2}");
+        (bestMse, bestJson) = await RefineByMisfitCoreAsync(
+            layerIndex, brEv, maxAdd, fullMin, fullMax, bestMse, bestJson, progress, ct,
+            absorbingMaxWl: transparentMinWl);
 
-            // Finish like the multi-step extraction: consolidate the over-placed oscillators to the
-            // minimal BIC set (and fit the eps1 background), then settle on the data - keeping the
-            // misfit-refined model if the consolidation regresses the fit (it can, on a noisy dispersion).
-            // This is what turns a ~5-12 misfit result into the clean ~3 model the user fits by hand.
+        // Finish like the multi-step extraction: consolidate the over-placed oscillators to the
+        // minimal BIC set (and fit the eps1 background), then settle on the data - keeping the
+        // misfit-refined model if the consolidation regresses the fit (it can, on a noisy dispersion).
+        // This is what turns a ~5-12 misfit result into the clean ~3 model the user fits by hand.
+        if (!ct.IsCancellationRequested)
+        {
+            progress?.Invoke("Consolidate oscillators + final fit");
+            await BuildAndReplaceOscillatorAsync(layerIndex, spacingEv, transparentMinWl, transparentMaxWl, progress, ct);
             if (!ct.IsCancellationRequested)
             {
-                progress?.Invoke("Consolidate oscillators + final fit");
-                await BuildAndReplaceOscillatorAsync(layerIndex, spacingEv, transparentMinWl, transparentMaxWl, progress, ct);
-                if (!ct.IsCancellationRequested)
+                await FitOscillatorOscillatorsAsync(layerIndex, fullMin, fullMax, transparentMinWl, steadyState: true);
+                PruneZeroAmplitudeOscillators(layerIndex);
+            }
+            if (bestJson != null)
+            {
+                double afterMse = ComputeCurrentMse();
+                if (!double.IsFinite(afterMse) || afterMse > Math.Max(4.0, bestMse + 1.0))
                 {
-                    await FitOscillatorOscillatorsAsync(layerIndex, fullMin, fullMax, transparentMinWl, steadyState: true);
-                    PruneZeroAmplitudeOscillators(layerIndex);
-                }
-                if (bestJson != null)
-                {
-                    double afterMse = ComputeCurrentMse();
-                    if (!double.IsFinite(afterMse) || afterMse > Math.Max(4.0, bestMse + 1.0))
-                    {
-                        progress?.Invoke($"Consolidation regressed (RMSE {afterMse:F2} vs best {bestMse:F2}); restoring misfit model");
-                        RestoreModelJson(bestJson);
-                    }
+                    progress?.Invoke($"Consolidation regressed (RMSE {afterMse:F2} vs best {bestMse:F2}); restoring misfit model");
+                    RestoreModelJson(bestJson);
                 }
             }
         }
-        finally { Optimize.IsFitting = false; }
 
+        RestoreFitConfigOutsideLayer(userFit, layerIndex);
         CaptureSnapshot("After misfit refine", ComputeCurrentMse());
         NotifyParameterValuesChanged();
         ModelChanged?.Invoke(this, EventArgs.Empty);
@@ -8622,12 +9505,12 @@ public sealed partial class AnalysisSession
     /// <summary>
     /// Core of the misfit-guided refine: repeatedly adds a Gaussian at the worst-misfit wavelength and
     /// refits, keeping the best model. Assumes the layer is an already-fitted Oscillator and the CALLER
-    /// manages <see cref="Optimize.IsFitting"/>, snapshots and the secondary-effect toggles. Leaves the
+    /// holds the operation (<see cref="BeginOperation"/>), snapshots and the secondary-effect toggles. Leaves the
     /// best model installed and returns its MSE and serialized form.
     /// </summary>
-    private async Task<(double bestMse, string bestJson)> RefineByMisfitCoreAsync(
+    private async Task<(double bestMse, ModelUndoState bestJson)> RefineByMisfitCoreAsync(
         int layerIndex, double brEv, int maxAdd, double fullMin, double fullMax,
-        double bestMse, string bestJson, Action<string> progress, System.Threading.CancellationToken ct,
+        double bestMse, ModelUndoState bestJson, Action<string> progress, System.Threading.CancellationToken ct,
         double absorbingMaxWl = double.PositiveInfinity, bool seedUvPole = true, bool holdWeakOscillatorsFirst = false)
     {
         const double EvNm = 1239.84193;
@@ -8706,7 +9589,7 @@ public sealed partial class AnalysisSession
             if (double.IsFinite(mse) && mse < bestMse - 1e-6 && significant)
             {
                 bestMse = mse;
-                bestJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+                bestJson = CaptureModelState();
             }
             else if (bestJson != null)
             {
@@ -8729,7 +9612,7 @@ public sealed partial class AnalysisSession
         // (e.g. an IR one parked at the energy-clamp edge) inflates the floor and prunes real,
         // contributing oscillators - which detonates the MSE (observed: a 4.2 model pruned down to 2
         // oscillators jumped to >200). Revert to the un-pruned model in that case.
-        string prePruneJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+        var prePruneJson = CaptureModelState();
         double prePruneMse = ComputeCurrentMse();
         if (PruneZeroAmplitudeOscillators(layerIndex) > 0 &&
             ComputeCurrentMse() > Math.Max(prePruneMse, bestMse) + 1e-6)
@@ -8742,14 +9625,11 @@ public sealed partial class AnalysisSession
                 progress, ct, seedUvPole, holdWeakOscillatorsFirst) > 0)
         {
             bestMse = ComputeCurrentMse();
-            bestJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+            bestJson = CaptureModelState();
         }
         return (bestMse, bestJson);
     }
 
-    /// <summary>Removes Gaussian oscillators whose amplitude is negligible relative to the largest one:
-    /// the misfit refine and the fit can leave such oscillators behind (they contribute ~nothing but
-    /// inflate the count and clutter the model). Returns the number removed.</summary>
     /// <summary>One-line progress description of the layer's oscillator set (type, energy, amplitude,
     /// broadening) plus the eps1 background - the extraction pipeline's per-stage trace.</summary>
     private string DescribeLayerOscillators(int layerIndex)
@@ -8767,6 +9647,10 @@ public sealed partial class AnalysisSession
         return $"{string.Join(" ", parts)}  Einf={osc.Params.Background.Einf.Value:F2} UVAmp={osc.Params.Background.UVAmp.Value:F2}";
     }
 
+    /// <summary>Removes the layer's oscillators whose peak eps2 over the measured range is negligible (below an absolute
+    /// floor or a small fraction of the dominant band, which always stays): the misfit refine and the fit can leave such
+    /// oscillators behind (they contribute ~nothing but inflate the count and clutter the model). Returns the number
+    /// removed.</summary>
     private int PruneZeroAmplitudeOscillators(int layerIndex)
     {
         if (layerIndex < 0 || layerIndex >= Model.Layers.Count) return 0;
@@ -8793,10 +9677,11 @@ public sealed partial class AnalysisSession
         double maxPeak = peak.Max();
         if (maxPeak <= 0) return 0;
         double floor = Math.Max(0.01, 0.007 * maxPeak);
+        int dominant = Array.IndexOf(peak, maxPeak);   // kept even below the absolute floor
 
         int removed = 0;
         for (int i = g.Params.Oscillators.Count - 1; i >= 0 && g.Params.Oscillators.Count > 1; i--)
-            if (peak[i] < floor) { g.Params.Oscillators.RemoveAt(i); removed++; }
+            if (i != dominant && peak[i] < floor) { g.Params.Oscillators.RemoveAt(i); removed++; }
 
         if (removed > 0)
         {
@@ -8896,6 +9781,8 @@ public sealed partial class AnalysisSession
     public async Task<int> PruneUnphysicalOscillatorsAsync(int layerIndex, Action<string> progress = null,
         System.Threading.CancellationToken ct = default)
     {
+        using var op = BeginOperation();
+        ct = op.Cancellable(ct);
         var (mn, mx) = FullMeasuredWavelengthSpan();
         return await PruneUnphysicalOscillatorsAsync(layerIndex, mn, mx, double.PositiveInfinity, progress, ct);
     }
@@ -8954,7 +9841,7 @@ public sealed partial class AnalysisSession
                     : null;
                 if (reason == null) continue;
 
-                string preJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+                var preJson = CaptureModelState();
                 double preMse = ComputeCurrentMse();
                 g.Params.Oscillators.RemoveAt(idx);
                 EnsureSharedStructureAcrossSamples();
@@ -8972,19 +9859,12 @@ public sealed partial class AnalysisSession
                 }
 
                 RestoreModelJson(preJson);   // the data genuinely used it — keep it
+                g = Gen();                   // the restore replaced Model; the old g is an orphan
             }
         }
         return removedKept;
     }
 
-    /// <summary>
-    /// Resolves the film's transparent edge wavelength (nm) - the short-wavelength boundary of the
-    /// non-absorbing region, where the n,k / B-spline node march starts. Prefers the user's visible/zoom
-    /// range; otherwise DETECTS it from the data. The old fallback was a blind range-MIDPOINT, which for a
-    /// UV-absorbing dielectric like TiO2 (transparent down to ~380 nm) sat ~945 nm deep inside the
-    /// transparent visible and let the march lay spurious eps2 across the whole visible -> over-population
-    /// + bad MSE. Falls back to the midpoint only when no clear edge is found.
-    /// </summary>
     /// <summary>
     /// Public wrapper around <see cref="ResolveTransparentEdgeWl"/> over the full measured wavelength
     /// span, so the Oscillator editor can seed its draggable fit window from the Cauchy transparent edge.
@@ -8999,11 +9879,32 @@ public sealed partial class AnalysisSession
         return ResolveTransparentEdgeWl(fullMin, fullMax);
     }
 
-    private double ResolveTransparentEdgeWl(double dataMinWl, double dataMaxWl)
+    /// <summary>
+    /// Resolves the film's transparent edge wavelength (nm) - the short-wavelength boundary of the
+    /// non-absorbing region, where the n,k / B-spline node march starts. Prefers the user's visible/zoom
+    /// range; otherwise DETECTS it from the data. The old fallback was a blind range-MIDPOINT, which for a
+    /// UV-absorbing dielectric like TiO2 (transparent down to ~380 nm) sat ~945 nm deep inside the
+    /// transparent visible and let the march lay spurious eps2 across the whole visible -> over-population
+    /// + bad MSE. Falls back to the midpoint only when no clear edge is found.
+    /// </summary>
+    private double ResolveTransparentEdgeWl(double dataMinWl, double dataMaxWl, Action<string> progress = null)
     {
-        if (double.IsFinite(VisibleRangeMin) && double.IsFinite(VisibleRangeMax) && VisibleRangeMax > VisibleRangeMin)
-            return Math.Clamp(VisibleRangeMin, dataMinWl, dataMaxWl);
-        return DetectTransparentEdgeWl(dataMinWl, dataMaxWl);
+        // The plot's X range is always set (unzoomed it is the axis's nice bounds clamped to the data), so it
+        // marks the transparent region only when its short end is clearly inside the data.
+        var wls = FullWavelengthsSorted();
+        double second = wls.Length > 1 ? wls[1] : dataMinWl;
+        double zoomFloor = Math.Max(dataMinWl + 0.01 * (dataMaxWl - dataMinWl), second);
+        double edge = double.IsFinite(VisibleRangeMin) && VisibleRangeMin > zoomFloor
+            ? Math.Clamp(VisibleRangeMin, dataMinWl, dataMaxWl)
+            : DetectTransparentEdgeWl(dataMinWl, dataMaxWl);
+        if (progress != null && edge <= second)
+        {
+            const string note = "No absorption edge found: the whole spectrum is treated as transparent. " +
+                                "Zoom the plot to the transparent region and run it again to set the edge.";
+            AppLog.Warn(note);
+            progress(note);
+        }
+        return edge;
     }
 
     /// <summary>
@@ -9051,12 +9952,9 @@ public sealed partial class AnalysisSession
     /// Per-wavelength data misfit (sum of squared residuals over N/C/S channels and/or reflectance,
     /// across every selected sample/angle), used by <see cref="RefineByMisfitAsync"/> to locate the
     /// worst-fit wavelength. Wavelengths are keyed exactly; samples on different grids accumulate
-    /// independently and the global worst is taken.
+    /// independently and the global worst is taken. Over the live model and samples.
     /// </summary>
-    /// <summary>Per-wavelength squared misfit. By default over the LIVE model/samples; the Model
-    /// Report passes clone overrides so its probes never touch the live state.</summary>
-    private List<(double wl, double misfit)> ComputePerWavelengthMisfit(
-        List<SampleEntry> samplesOverride = null, ModelObject modelOverride = null)
+    private List<(double wl, double misfit)> ComputePerWavelengthMisfit()
     {
         var acc = new Dictionary<double, double>();
 
@@ -9099,22 +9997,9 @@ public sealed partial class AnalysisSession
             }
         }
 
-        if (samplesOverride != null)
+        if (UseMsaPath)
         {
-            foreach (var s in samplesOverride)
-            {
-                var m = s.Model ?? modelOverride ?? Model;
-                if (s.DataType == SampleDataType.Reflection && s.Intensity != null) AccRefl(s.Intensity, m);
-                else if (s.Data != null) AccEll(s.Data, m);
-            }
-        }
-        else if (modelOverride != null)
-        {
-            if (MeasuredData != null) AccEll(MeasuredData, modelOverride);
-        }
-        else if (UseMsaPath)
-        {
-            foreach (var s in Store.GetFitSamples())
+            foreach (var s in FitSampleSet())
             {
                 var m = s.Model ?? Model;
                 if (s.DataType == SampleDataType.Reflection && s.Intensity != null) AccRefl(s.Intensity, m);
@@ -9265,7 +10150,7 @@ public sealed partial class AnalysisSession
         int n = 0;
         if (UseMsaPath)
         {
-            foreach (var s in Store.GetFitSamples())
+            foreach (var s in FitSampleSet())
             {
                 if (s.IsIntensity && s.Intensity != null)
                     n += s.Intensity.Wavelengths?.Length ?? 0;
@@ -9287,11 +10172,6 @@ public sealed partial class AnalysisSession
         return n;
     }
 
-    /// <summary>
-    /// Point-by-point n,k extraction of one layer over the whole measured spectrum (no sub-range, so
-    /// every wavelength is a normal fit seeded from the current model). Installs the tabulated
-    /// result on the layer and returns true on success.
-    /// </summary>
     /// <summary>
     /// Additional open ellipsometry datasets (beyond <paramref name="primary"/>), each paired with a
     /// CLONE of its own sample model, so the n,k extraction fits ALL open data jointly (one shared n,k;
@@ -9328,6 +10208,10 @@ public sealed partial class AnalysisSession
                 "fit a dispersion model (e.g. Cauchy or oscillators) instead.");
     }
 
+    /// <summary>
+    /// Point-by-point n,k extraction of one layer over the whole measured spectrum (with every other open ellipsometry
+    /// dataset fitted jointly). Installs the tabulated result on the layer and returns true on success.
+    /// </summary>
     private async Task<bool> RunWholeSpectrumNkAsync(int layerIndex, Action<string> progress, System.Threading.CancellationToken ct, double selMin = double.NaN, double selMax = double.NaN, double smoothResEv = double.NaN, IReadOnlyCollection<double> holdKZeroWls = null)
     {
         RequireReflectionEllipsometry();
@@ -9533,31 +10417,33 @@ public sealed partial class AnalysisSession
     /// Runs one fit on the current model/datasets (joint LM for combined data), returning the MSE.
     /// When <paramref name="smoothLayerIndex"/> is set, the joint (MSA) fit applies an
     /// amplitude-curvature smoothness penalty to that layer's Gaussian oscillators.
+    /// <paramref name="gridSearchStart"/>: false for a later pass of a multi-pass fit (no new grid search).
     /// </summary>
-    private async Task<double> RunFitStepAsync(int maxIter, bool useRange, int smoothLayerIndex = -1, double smoothWeight = 0)
+    private async Task<double> RunFitStepAsync(int maxIter, bool useRange, int smoothLayerIndex = -1, double smoothWeight = 0,
+        bool gridSearchStart = true)
     {
         if (UseMsaPath)
         {
             EnsureSharedStructureAcrossSamples();
             SyncSharedParametersToAllSamples();
-            var fitSamples = Store.GetFitSamples();
-            foreach (var s in fitSamples)
+            var fitSamples = FitSampleSet();
+            if (fitSamples.Count == 0) return double.NaN;   // nothing is fitted (only R/T data, intensity fit off)
+            var all = Store.Samples.ToList();
+            foreach (var s in all)
                 if (s.Model == null) s.Model = ModelClone.DeepClone(Model);
             return await Task.Run(() =>
             {
-                var msa = new OptimizeMSA(fitSamples, maxIter: maxIter, useRangeFilter: useRange)
-                {
-                    SmoothLayerIndex = smoothLayerIndex,
-                    SmoothWeight = smoothWeight,
-                };
-                return msa.RunFit().Item2;
+                var msa = JointFit(all, fitSamples, maxIter, useRange);
+                msa.SmoothLayerIndex = smoothLayerIndex;
+                msa.SmoothWeight = smoothWeight;
+                return msa.RunFit(gridSearchStart).Item2;
             });
         }
 
         var data = MeasuredData;
         var model = Model;
         if (data == null) return double.NaN;
-        return await Task.Run(() => new Optimize(data, model, maxIter: maxIter, useRangeFilter: useRange).RunFit().Item2);
+        return await Task.Run(() => new Optimize(data, model, maxIter: maxIter, useRangeFilter: useRange).RunFit(gridSearchStart).Item2);
     }
 
     /// <summary>
@@ -9575,20 +10461,20 @@ public sealed partial class AnalysisSession
         System.Threading.CancellationToken ct = default)
     {
         double best = ComputeCurrentMse();
-        string bestJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+        var bestJson = CaptureModelState();
 
         for (int pass = 0; pass < maxPasses; pass++)
         {
             if (ct.IsCancellationRequested) break;
 
-            double mse = await RunFitStepAsync(maxIterPerPass, useRange);
+            double mse = await RunFitStepAsync(maxIterPerPass, useRange, gridSearchStart: pass == 0);
             if (!double.IsFinite(mse)) { RestoreModelJson(bestJson); break; }
 
             if (mse < best - 1e-12)
             {
                 double rel = (best - mse) / Math.Max(1e-9, best);
                 best = mse;
-                bestJson = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+                bestJson = CaptureModelState();
                 progress?.Invoke($"Fit pass {pass + 1}: RMSE {mse:F3}");
                 if (rel < relTol) break;            // settled - further passes would not move it
             }
@@ -9608,13 +10494,14 @@ public sealed partial class AnalysisSession
     public void CaptureSnapshot(string label, double mse)
     {
         if (Model == null) return;
+        AlignSamplesToLiveModel();   // the snapshot and the undo baseline record states the samples can be in
         try
         {
             var json = JsonConvert.SerializeObject(Model, ModelJsonSettings);
             string change = History.Count > 0 ? DescribeModelChange(History[^1].ModelJson, Model) : string.Empty;
             History.Add(new ModelSnapshot { Label = label, Mse = mse, ModelJson = json, Change = change, SampleModelJsons = CaptureSampleModelJsons() });
             while (History.Count > MaxHistory) History.RemoveAt(0);
-            _resetCursor = -1;
+            SetResetCursor(-1);
             HistoryChanged?.Invoke(this, EventArgs.Empty);
             AppendStepLog(label, mse, json);
         }
@@ -9640,11 +10527,20 @@ public sealed partial class AnalysisSession
 
     // ---- Global undo (Ctrl+Z / Ctrl+Y) -----------------------------------
 
-    /// <summary>All samples' models as JSON (null slot = shares the active model object).</summary>
+    /// <summary>
+    /// The models as JSON (an undo state, or a pipeline's keep-best / rollback point). With a sample store: every
+    /// sample's model by store index (the active sample's is the live model) and the samples they belong to, so each
+    /// model goes back into its own sample — never into whichever sample is active now. Without a store (and for a
+    /// System Model chip): the live model.
+    /// </summary>
     private sealed class ModelUndoState
     {
         public string Active;
         public string[] Samples;
+
+        /// <summary>The store's samples when recorded: an undo entry restores only into the same samples, in the same
+        /// order.</summary>
+        public SampleEntry[] Owners;
 
         /// <summary>System Model mode: the beam-splitter chip <see cref="Active"/> belongs to (-1 = the System chip);
         /// -2 outside the mode. An entry only restores into the chip it was recorded on.</summary>
@@ -9654,56 +10550,108 @@ public sealed partial class AnalysisSession
     private object _undoBaseline;
     private bool _restoringUndo;
     private string _pendingUndoLabel;
+    private int _undoSampleSet;   // counts the sets of samples undo has seen (rapid edits coalesce only within one)
 
-    private object CaptureModelUndoState()
+    private object CaptureModelUndoState() => CaptureModelState();
+
+    private ModelUndoState CaptureModelState()
     {
         var st = new ModelUndoState
         {
-            Active = JsonConvert.SerializeObject(Model, ModelJsonSettings),
+            Owners = Store.Samples.ToArray(),
             SystemChip = IsSystemMode ? SystemActiveChip : -2,
         };
-        st.Samples = Store.Samples
-            .Select(s => s.Model == null || ReferenceEquals(s.Model, Model)
-                ? null
-                : JsonConvert.SerializeObject(s.Model, ModelJsonSettings))
-            .ToArray();
+        int active = Store.ActiveSampleIndex;
+        if (st.Owners.Length == 0 || active < 0 || active >= st.Owners.Length)
+            st.Active = JsonConvert.SerializeObject(Model, ModelJsonSettings);
+        else
+            st.Samples = st.Owners
+                .Select((s, i) => i == active ? JsonConvert.SerializeObject(Model, ModelJsonSettings)
+                    : s.Model == null ? null : JsonConvert.SerializeObject(s.Model, ModelJsonSettings))
+                .ToArray();
         return st;
+    }
+
+    /// <summary>Two recorded sample sets are the same samples (the same objects, in the same order).</summary>
+    private static bool SameSamples(IReadOnlyList<SampleEntry> a, IReadOnlyList<SampleEntry> b)
+    {
+        int n = a?.Count ?? 0;
+        if (n != (b?.Count ?? 0)) return false;
+        for (int i = 0; i < n; i++)
+            if (!ReferenceEquals(a[i], b[i])) return false;
+        return true;
+    }
+
+    /// <summary>Puts each recorded sample model back into its own sample (the samples still loaded).</summary>
+    private void RestoreSampleModels(ModelUndoState st)
+    {
+        var owners = st.Owners ?? Array.Empty<SampleEntry>();
+        for (int i = 0; i < Store.Samples.Count; i++)
+        {
+            int j = Array.IndexOf(owners, Store.Samples[i]);
+            if (j >= 0 && j < st.Samples.Length && st.Samples[j] != null
+                && JsonConvert.DeserializeObject<ModelObject>(st.Samples[j], ModelJsonSettings) is { } m)
+                Store.Samples[i].Model = m;
+        }
+    }
+
+    /// <summary>
+    /// Multi-sample: the other samples take the live model's structure and shared values now, as the next generate gives
+    /// them. Done before every undo state (and snapshot) is taken, so each recorded state is one the samples can be in and
+    /// undoing it restores it exactly — a state taken before that sync made every Ctrl+Z push the sync as a new entry and
+    /// undo it, never reaching the real one.
+    /// </summary>
+    private void AlignSamplesToLiveModel()
+    {
+        if (IsSystemMode || IsElementMode || !UseMsaPath || Model == null || Model.Layers.Count == 0
+            || (MeasuredData == null && Store.Count == 0))
+            return;
+        EnsureSharedStructureAcrossSamples();
+        SyncSharedParametersToAllSamples();
     }
 
     private void RestoreModelUndoState(object state)
     {
-        if (state is not ModelUndoState st || st.Active == null || Model == null) return;
+        // Never alongside a running fit or extraction: it would keep fitting the models this replaces.
+        if (state is not ModelUndoState st || Model == null || !MayChangeModel) return;
+
+        // Recorded with another set of samples (other data opened, a sample added or removed since): there is nothing
+        // to restore it into. Throwing drops the entry; UndoService then tries the next one.
+        if (!SameSamples(st.Owners, Store.Samples))
+            throw new InvalidOperationException("The samples have changed since this step.");
+
         _restoringUndo = true;
         try
         {
-            var model = JsonConvert.DeserializeObject<ModelObject>(st.Active, ModelJsonSettings);
-            if (model == null) return;
-
             if (st.SystemChip != (IsSystemMode ? SystemActiveChip : -2))
             {
                 // Recorded on another beam-splitter chip: restore that chip's plate (the edited chip is unchanged).
-                if (CurrentSystemModel is { } sys && st.SystemChip >= 0 && st.SystemChip < sys.BeamSplitters.Count)
+                if (st.Active != null && CurrentSystemModel is { } sys && st.SystemChip >= 0 && st.SystemChip < sys.BeamSplitters.Count
+                    && JsonConvert.DeserializeObject<ModelObject>(st.Active, ModelJsonSettings) is { } plate)
                 {
-                    sys.BeamSplitters[st.SystemChip].Model = model;
+                    sys.BeamSplitters[st.SystemChip].Model = plate;
                     GenerateSystem();
                 }
                 return;
             }
 
-            // Per-sample models (MSA) restore too, as long as the sample set still matches.
-            if (st.Samples != null && st.Samples.Length == Store.Samples.Count)
+            ModelObject model;
+            if (st.Samples is { Length: > 0 })
             {
-                for (int i = 0; i < st.Samples.Length; i++)
-                {
-                    if (st.Samples[i] == null) continue;
-                    var m = JsonConvert.DeserializeObject<ModelObject>(st.Samples[i], ModelJsonSettings);
-                    if (m != null) Store.Samples[i].Model = m;
-                }
+                RestoreSampleModels(st);   // each sample's own model; the active one's becomes the live model
+                model = Store.ActiveSample?.Model;
             }
+            else
+            {
+                model = st.Active == null ? null : JsonConvert.DeserializeObject<ModelObject>(st.Active, ModelJsonSettings);
+            }
+            if (model == null) return;
 
             SetModel(model);
+            if (!IsSystemMode && !IsElementMode) EnsureSharedStructureAcrossSamples();
             SyncSharedParametersToAllSamples();
-            _undoBaseline = st;   // the applied snapshot IS the new baseline — no re-serialize
+            // The state as applied (the samples aligned to it) is the new baseline: the generate below records nothing.
+            _undoBaseline = CaptureModelState();
             _ = GenerateAsync();
         }
         catch
@@ -9720,17 +10668,24 @@ public sealed partial class AnalysisSession
     /// Records the current model state as an undo point when it differs from the baseline.
     /// Called from ModelChanged (structural edits, fit completion) and from GenerateAsync
     /// (debounced parameter edits, which regenerate without raising ModelChanged). Diff-based,
-    /// so double notifications are harmless; rapid edits coalesce into one entry.
+    /// so double notifications are harmless; rapid edits coalesce into one entry. Switching the
+    /// active sample changes no model, so it records nothing.
     /// </summary>
     internal void RecordUndoPoint()
     {
-        if (_restoringUndo || Model == null) return;
+        // From outside a running operation (Ctrl+Z, a timed generate): its half-done state is no undo point, and aligning
+        // the samples would write into models it is fitting. The operation records its own steps.
+        if (_restoringUndo || Model == null || !MayChangeModel) return;
         try
         {
-            var current = (ModelUndoState)CaptureModelUndoState();
-            if (_undoBaseline is not ModelUndoState baseline)
+            AlignSamplesToLiveModel();
+            var current = CaptureModelState();
+            if (_undoBaseline is not ModelUndoState baseline || !SameSamples(baseline.Owners, current.Owners))
             {
-                _undoBaseline = current;   // first sighting: nothing to diff against yet
+                // First sighting, or another set of samples (an entry with the old ones could not be undone into
+                // these): nothing to diff against yet, and the next edit starts a new burst.
+                if (_undoBaseline != null) _undoSampleSet++;
+                _undoBaseline = current;
                 return;
             }
 
@@ -9740,11 +10695,16 @@ public sealed partial class AnalysisSession
             string desc = _pendingUndoLabel ?? "model edit";
             _pendingUndoLabel = null;
             // System Model mode: the entry's redo state is ITS chip's plate, whichever chip is edited when it is undone.
+            // Ctrl+Z / Ctrl+Y pressed while an operation runs restores nothing (RestoreModelUndoState): the entry it moves
+            // keeps the state from before that operation, never a half-done one.
             int chip = SystemActiveChip;
-            Func<object> capture = IsSystemMode ? () => CaptureSystemChipUndoState(chip) : CaptureModelUndoState;
+            Func<object> capture = IsSystemMode ? () => CaptureSystemChipUndoState(chip)
+                : () => MayChangeModel ? CaptureModelUndoState() : _undoBaseline;
+            // Edits coalesce only within one set of samples: merged into an entry of the old set, an edit could not be
+            // undone (that entry no longer restores).
             Services.UndoService.Instance.Push(
                 desc, baseline, capture, RestoreModelUndoState,
-                coalesceKey: desc == "model edit" ? "model-edit" : null);
+                coalesceKey: desc == "model edit" ? $"model-edit:{_undoSampleSet}" : null);
             _undoBaseline = current;
         }
         catch
@@ -9767,7 +10727,7 @@ public sealed partial class AnalysisSession
 
     private static bool SampleJsonsEqual(string[] a, string[] b)
     {
-        if (a == null || b == null) return a == b;
+        if ((a?.Length ?? 0) == 0 || (b?.Length ?? 0) == 0) return (a?.Length ?? 0) == (b?.Length ?? 0);
         if (a.Length != b.Length) return false;
         for (int i = 0; i < a.Length; i++)
             if (!string.Equals(a[i], b[i], StringComparison.Ordinal)) return false;
@@ -9856,6 +10816,9 @@ public sealed partial class AnalysisSession
 
     private static readonly object StepLogLock = new();
 
+    /// <summary>Past this size the step log starts over; the previous one is kept beside it (".1.jsonl").</summary>
+    private const long StepLogMaxBytes = 20L * 1024 * 1024;
+
     /// <summary>Appends without deduplication (caller already deduped); safe from any thread.</summary>
     private void AppendStepLogRaw(string label, double mse, string modelJson)
     {
@@ -9867,6 +10830,9 @@ public sealed partial class AnalysisSession
             lock (StepLogLock)
             {
                 System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(StepLogPath)!);
+                var info = new System.IO.FileInfo(StepLogPath);
+                if (info.Exists && info.Length > StepLogMaxBytes)
+                    System.IO.File.Move(StepLogPath, System.IO.Path.ChangeExtension(StepLogPath, ".1.jsonl"), overwrite: true);
                 System.IO.File.AppendAllText(StepLogPath, rec + Environment.NewLine);
             }
         }
@@ -9920,10 +10886,14 @@ public sealed partial class AnalysisSession
 
     public void RestoreSnapshot(ModelSnapshot snapshot)
     {
-        if (snapshot == null) return;
+        if (snapshot == null || !MayChangeModel) return;   // a running fit or extraction finishes first
         if (IsSystemMode || !string.IsNullOrEmpty(snapshot.SystemSetupJson))
         {
-            if (IsSystemMode) RestoreSystemSnapshot(snapshot);
+            if (IsSystemMode)
+            {
+                RestoreSystemSnapshot(snapshot);
+                SetResetCursor(History.IndexOf(snapshot));   // as below: a left-click reset continues back from here
+            }
             return;
         }
         try
@@ -9963,7 +10933,7 @@ public sealed partial class AnalysisSession
 
             SetModel(model);
             SyncSharedParametersToAllSamples();
-            _resetCursor = History.IndexOf(snapshot);   // a left-click reset after a list pick continues back from here
+            SetResetCursor(History.IndexOf(snapshot));   // a left-click reset after a list pick continues back from here
             _ = GenerateAsync();
         }
         catch
@@ -9987,13 +10957,16 @@ public sealed partial class AnalysisSession
         return all;
     }
 
-    /// <summary>Captures each parameter's Fit flag and grid-search Increment, keyed by parameter name.</summary>
+    /// <summary>Captures each parameter's Fit flag and grid-search Increment, keyed by parameter name (a Mueller element
+    /// model's by term and parameter).</summary>
     private static Dictionary<string, (bool Fit, double Increment)> CaptureFitConfig(ModelObject model)
     {
         var map = new Dictionary<string, (bool, double)>();
         if (model == null) return map;
         foreach (var kv in Optimize.CollectAllParamsForModel(model))
             map[kv.Key] = (kv.Value.Ref.Fit, kv.Value.Ref.Increment);
+        foreach (var (key, p) in ElementParameters(model))
+            map[key] = (p.Fit, p.Increment);
         return map;
     }
 
@@ -10001,12 +10974,65 @@ public sealed partial class AnalysisSession
     private static void ApplyFitConfig(ModelObject model, Dictionary<string, (bool Fit, double Increment)> map)
     {
         if (model == null || map == null) return;
-        foreach (var kv in Optimize.CollectAllParamsForModel(model))
+        var parameters = Optimize.CollectAllParamsForModel(model).Select(kv => (kv.Key, P: kv.Value.Ref)).Concat(ElementParameters(model));
+        foreach (var (key, p) in parameters)
+            if (map.TryGetValue(key, out var cfg))
+            {
+                p.Fit = cfg.Fit;
+                p.Increment = cfg.Increment;
+            }
+    }
+
+    /// <summary>A Mueller element model's parameters (every mode of every term, so the modes not in use keep their setup
+    /// too), keyed "Element.{term}.{parameter}"; none for a layer model.</summary>
+    private static IEnumerable<(string Key, Parameter P)> ElementParameters(ModelObject model)
+    {
+        if (model?.Element?.Terms is not { } terms) yield break;
+        foreach (var t in terms)
+        {
+            for (int i = 0; i < t.PerLed.Count; i++) yield return ($"Element.{t.Key}.PerLed{i}", t.PerLed[i]);
+            foreach (var (name, p) in new[] { ("Constant", t.Constant), ("C0", t.C0), ("C1", t.C1), ("C2", t.C2),
+                                              ("Amplitude", t.Amplitude), ("Peaks", t.Peaks), ("Phase", t.Phase) })
+                if (p != null) yield return ($"Element.{t.Key}.{name}", p);
+        }
+    }
+
+    /// <summary>A model's JSON without its fit setup (every parameter's Fit flag and grid step), which a reset keeps: two
+    /// states that differ only there restore to the same model.</summary>
+    private static string WithoutFitSetup(string json)
+    {
+        if (string.IsNullOrEmpty(json)) return json;
+        try
+        {
+            var root = Newtonsoft.Json.Linq.JToken.Parse(json);
+            if (root is Newtonsoft.Json.Linq.JContainer c)
+                foreach (var p in c.Descendants().OfType<Newtonsoft.Json.Linq.JProperty>().Where(p => p.Name is "Fit" or "Increment").ToList())
+                    p.Remove();
+            return root.ToString(Formatting.None);
+        }
+        catch
+        {
+            return json;
+        }
+    }
+
+    /// <summary>End of an extraction: the fit setup captured at its start comes back for every parameter outside the
+    /// extracted layer and the surface roughness (which the extraction decides). Its fits clear every Fit flag and a
+    /// History reset keeps the current ones, so an under-layer or the angle offset would otherwise stop fitting.</summary>
+    private void RestoreFitConfigOutsideLayer(Dictionary<string, (bool Fit, double Increment)> map, int layerIndex)
+    {
+        if (Model == null || map == null) return;
+        foreach (var kv in Optimize.CollectAllParamsForModel(Model))
+        {
+            int li = kv.Value.LayerIndex;
+            if (li == layerIndex || li >= 0 && li < Model.Layers.Count && Model.Layers[li].Material is EMAModel { IsRoughness: true })
+                continue;
             if (map.TryGetValue(kv.Key, out var cfg))
             {
                 kv.Value.Ref.Fit = cfg.Fit;
                 kv.Value.Ref.Increment = cfg.Increment;
             }
+        }
     }
 
     /// <summary>Renames the newest history entry when it is <paramref name="expected"/> (e.g. the AI fit's "After fit"
@@ -10033,28 +11059,32 @@ public sealed partial class AnalysisSession
     /// </summary>
     public bool RestoreMostRecent()
     {
-        if (History.Count == 0 || Model == null) return false;
-        int start = _resetCursor > 0 && _resetCursor < History.Count ? _resetCursor - 1 : History.Count - 1;
-        if (_resetCursor == 0) return false;   // already at the oldest state
+        if (History.Count == 0 || Model == null || !MayChangeModel) return false;
+        int cursor = ValidResetCursor;
+        int start = cursor > 0 ? cursor - 1 : History.Count - 1;
+        if (cursor == 0) return false;   // already at the oldest state
+        // The fit setup is left out of the comparison: the restore keeps it (RestoreSnapshot), so a state that differs from
+        // the current one only in Fit flags or grid steps would restore to what is there now — a click that does nothing.
         string current;
         string[] currentSamples = null;
         try
         {
-            current = IsSystemMode ? CaptureSystemSetupJson(CurrentSystemModel) : JsonConvert.SerializeObject(Model, ModelJsonSettings);
-            if (!IsSystemMode) currentSamples = CaptureSampleModelJsons();
+            current = IsSystemMode ? CaptureSystemSetupJson(CurrentSystemModel) : WithoutFitSetup(JsonConvert.SerializeObject(Model, ModelJsonSettings));
+            if (!IsSystemMode) currentSamples = CaptureSampleModelJsons()?.Select(WithoutFitSetup).ToArray();
         }
         catch { current = null; }
 
         for (int i = start; i >= 0; i--)
         {
-            string saved = IsSystemMode ? History[i].SystemSetupJson : History[i].ModelJson;
+            string saved = IsSystemMode ? History[i].SystemSetupJson : WithoutFitSetup(History[i].ModelJson);
             // Multi-sample: a state differs when ANY sample's model does (an MSA fit moves the others' values too).
             bool samplesDiffer = !IsSystemMode && currentSamples != null && History[i].SampleModelJsons is { } hs
-                && (hs.Length != currentSamples.Length || !hs.SequenceEqual(currentSamples, StringComparer.Ordinal));
+                && (hs.Length != currentSamples.Length || !hs.Select(WithoutFitSetup).SequenceEqual(currentSamples, StringComparer.Ordinal));
             if (current == null || samplesDiffer || !string.Equals(saved, current, StringComparison.Ordinal))
             {
-                RestoreSnapshot(History[i]);
-                _resetCursor = i;
+                var target = History[i];
+                RestoreSnapshot(target);
+                SetResetCursor(History.IndexOf(target));
                 return true;
             }
         }
@@ -10064,7 +11094,8 @@ public sealed partial class AnalysisSession
     /// <summary>
     /// Wavelengths (nm) left out of the fit although inside the range: the LEDs unticked in Data Info
     /// for Film Sense data. Session-level so they survive dynamic/map slices (fresh data objects) and
-    /// are pushed onto every dataset with the range. Cleared when a new dataset is opened.
+    /// are pushed with the range onto every ellipsometry dataset and LED reflectance/transmittance (not
+    /// onto spectrophotometer R/T). Cleared when a new dataset is opened.
     /// </summary>
     public List<double> ExcludedWavelengths { get; private set; } = new();
 
@@ -10083,6 +11114,8 @@ public sealed partial class AnalysisSession
             if (d?.SelectedRange == null) return;
             d.SelectedRange.MinWavelength = min;
             d.SelectedRange.MaxWavelength = max;
+            // The unticked LEDs, for LED data only: a spectrophotometer grid point can sit at an LED wavelength.
+            if (d.LedLineshapes is { Count: > 0 }) d.SelectedRange.ExcludedWavelengths = ExcludedWavelengths;
         }
 
         Apply(MeasuredData);
@@ -10307,36 +11340,14 @@ public sealed partial class AnalysisSession
     /// <summary>Raised when <see cref="DynamicFitResults"/> changes (a dynamic fit completed or cleared).</summary>
     public event EventHandler DynamicResultsChanged;
 
-    /// <summary>
-    /// Fits one materialized time-point slice against a CLONE of <paramref name="sourceModel"/> (the live
-    /// model is never touched) and returns the fitted MODEL PARAMETER values + MSE. Used by the live
-    /// per-point auto-fit during a scan. Returns an empty dictionary + NaN on failure.
-    /// </summary>
-    internal static (Dictionary<string, double> values, double mse) FitSliceParams(
-        EllipsometryData slice, ModelObject sourceModel, int maxIter = 40)
-    {
-        if (slice == null || sourceModel == null || sourceModel.Layers.Count == 0)
-            return (new Dictionary<string, double>(), double.NaN);
-        try
-        {
-            var work = ModelClone.DeepClone(sourceModel);
-            var opt = new Optimize(slice, work, maxIter: maxIter);
-            var r = opt.RunFit();
-            return (r.Item1, r.Item2);
-        }
-        catch
-        {
-            return (new Dictionary<string, double>(), double.NaN);
-        }
-    }
-
-    /// <summary>Builds a single-time-point slice of the loaded dynamic series (for the live per-point fit).</summary>
+    /// <summary>Builds a single-time-point slice of the loaded dynamic series on the session's fit window (the Model
+    /// Report's dynamic point).</summary>
     public EllipsometryData BuildDynamicSlice(EllipsometryData full, int i) =>
         SliceDynamicDataset(full, i, VisibleRangeMin, VisibleRangeMax);
 
     /// <summary>
     /// Sequentially fits the current model to every time point of the loaded dynamic series, warm-starting
-    /// each point from the previous point's fit (exactly like the map "fit point by point"). When
+    /// each point from the previous point's fit (<see cref="SeedGuard"/>). When
     /// <paramref name="backwards"/> is true it walks last→first instead of first→last. All fit-parameter
     /// values + MSE are stored per time point on <see cref="DynamicFitResults"/>; the model is left at the
     /// final fitted point and that point becomes the active slice.
@@ -10349,6 +11360,8 @@ public sealed partial class AnalysisSession
             throw new InvalidOperationException("No dynamic time series is loaded.");
         if (Model == null || Model.Layers.Count == 0)
             throw new InvalidOperationException("Load a model before fitting dynamic data.");
+        using var op = BeginOperation();
+        ct = op.Cancellable(ct);
 
         // One time point at a time: end multi-sample mode up front (see FitMapAsync).
         if (Store.Count > 1) ClearStoreForSingle();
@@ -10357,6 +11370,7 @@ public sealed partial class AnalysisSession
         double rmin = VisibleRangeMin, rmax = VisibleRangeMax;
         bool useRange = !double.IsNaN(rmin) && !double.IsNaN(rmax) && rmax > rmin;
 
+        CaptureSnapshot("Before dynamic fit", ComputeCurrentMse(VisibleRangeSet));
         var names = new List<string>();
         var perPoint = new double[n][];
         var mseArr = new double[n];
@@ -10365,7 +11379,7 @@ public sealed partial class AnalysisSession
         var guard = new SeedGuard();
 
         long lastCursor = 0;
-        int done = 0;
+        int done = 0, lastDone = -1, startSel = _selectedDynamicIndex;
         for (int step = 0; step < n; step++)
         {
             if (ct.IsCancellationRequested) break;
@@ -10386,8 +11400,23 @@ public sealed partial class AnalysisSession
             var model = Model; // fit the LIVE model in place => point i warm-starts from point i-1's result
             var (result, mse) = await Task.Run(() =>
             {
-                var slice = SliceDynamicDataset(full, idx, rmin, rmax);
-                return guard.Fit(model, () => new Optimize(slice, model, maxIter: 100, useRangeFilter: useRange).RunFit(), r => r.Item2);
+                // A point whose fit throws (a degenerate slice) is stored as NaN and the walk goes on from the last
+                // good point, instead of one bad point discarding every result.
+                Tuple<Dictionary<string, double>, double> FitPoint()
+                {
+                    try
+                    {
+                        var slice = SliceDynamicDataset(full, idx, rmin, rmax);
+                        return new Optimize(slice, model, maxIter: 100, useRangeFilter: useRange).RunFit();
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Error($"Dynamic fit of time point {idx + 1} failed", ex);
+                        return Tuple.Create(new Dictionary<string, double>(), double.NaN);
+                    }
+                }
+
+                return guard.Fit(model, FitPoint, r => r.Item2);
             }, System.Threading.CancellationToken.None);
 
             if (names.Count == 0 && result.Count > 0)
@@ -10399,6 +11428,7 @@ public sealed partial class AnalysisSession
             perPoint[i] = vals;
             mseArr[i] = mse;
             done++;
+            lastDone = i;
         }
 
         // Reshape into name -> per-time-point series (+ MSE).
@@ -10417,94 +11447,11 @@ public sealed partial class AnalysisSession
         DynamicResultsChanged?.Invoke(this, EventArgs.Empty);
         NotifyParameterValuesChanged();
         ModelChanged?.Invoke(this, EventArgs.Empty);
-        SetSelectedDynamicPoint(backwards ? 0 : n - 1); // leave selection on the final fitted point
+        // the selection goes to the last point fitted (a cancelled walk stops early), so the data matches the model
+        SetSelectedDynamicPoint(lastDone >= 0 ? lastDone : startSel);
+        CaptureSnapshot(done < n ? "After dynamic fit (cancelled)" : "After dynamic fit", ComputeCurrentMse(VisibleRangeSet));
         await GenerateAsync();
         return done;
-    }
-
-    /// <summary>
-    /// Fits the current analysis model to each time-point of a loaded dynamic series and returns the
-    /// resulting parameter values over time (n, k, thickness of the top film, and MSE). The model is
-    /// warm-started from the previous point for speed and continuity. Returns null when there is no
-    /// dynamic data or no model with layers. Runs the fits on a background thread.
-    /// </summary>
-    public async Task<DynamicAnalysisResults> ComputeDynamicResultsAsync()
-    {
-        var data = CurrentDynamic ?? MeasuredData;
-        var model = Model;
-        // Wavelengths.Length>0 guard: a scalars-only dynamic series (model params / scalars, no spectrum)
-        // has N populated with empty arrays, so it would pass the Count check yet have nothing to fit.
-        if (data?.N is not { Count: > 1 } || data.Wavelengths is not { Length: > 0 } || model == null || model.Layers.Count == 0)
-        {
-            Services.AppLog.Info($"Dynamic results skipped: points={data?.N?.Count ?? 0}, wavelengths={data?.Wavelengths?.Length ?? 0}, layers={model?.Layers.Count ?? 0}.");
-            return null;
-        }
-
-        int count = data.N.Count;
-        Services.AppLog.Info($"Dynamic results: fitting {count} points (layers={model.Layers.Count}).");
-        double rmin = VisibleRangeMin, rmax = VisibleRangeMax;
-        bool useRange = !double.IsNaN(rmin) && !double.IsNaN(rmax) && rmax > rmin;
-
-        return await Task.Run(() =>
-        {
-            double refWl = PickReferenceWavelength(data.Wavelengths);
-
-            // Top film (topmost non-substrate layer); fall back to the last layer.
-            var work = ModelClone.DeepClone(model);
-            int topIdx = work.Layers.Count - 1;
-            for (int l = work.Layers.Count - 1; l >= 0; l--)
-                if (!work.Layers[l].IsSubstrate) { topIdx = l; break; }
-
-            var nS = new double[count];
-            var kS = new double[count];
-            var thS = new double[count];
-            var mseS = new double[count];
-
-            var guard = new SeedGuard();
-            for (int i = 0; i < count; i++)
-            {
-                var slice = SliceDynamicDataset(data, i, rmin, rmax);
-                try
-                {
-                    var (_, mse) = guard.Fit(work, () => new Optimize(slice, work, maxIter: 40, useRangeFilter: useRange).RunFit(), r => r.Item2);
-
-                    var top = work.Layers[topIdx];
-                    var (nArr, kArr, _) = top.Material.CalculateOpticalConstants(new[] { refWl });
-                    nS[i] = nArr.Length > 0 ? nArr[0] : double.NaN;
-                    kS[i] = kArr.Length > 0 ? kArr[0] : double.NaN;
-                    thS[i] = top.Thickness.Value;
-                    mseS[i] = mse;
-                }
-                catch
-                {
-                    nS[i] = kS[i] = thS[i] = mseS[i] = double.NaN;
-                }
-            }
-
-            var series = new Dictionary<string, double[]>(StringComparer.Ordinal)
-            {
-                ["n"] = nS,
-                ["k"] = kS,
-                ["Thickness"] = thS,
-                ["RMSE"] = mseS,
-            };
-            var names = new List<string> { "n", "k", "Thickness", "RMSE" };
-            return new DynamicAnalysisResults(names, series, count);
-        });
-    }
-
-    private static double PickReferenceWavelength(double[] wls)
-    {
-        if (wls == null || wls.Length == 0) return 632.8;
-        const double target = 632.8;
-        double best = wls[0], bestD = Math.Abs(wls[0] - target);
-        foreach (var w in wls)
-        {
-            double d = Math.Abs(w - target);
-            if (d < bestD) { bestD = d; best = w; }
-        }
-
-        return best;
     }
 
     private EllipsometryData SliceDynamicDataset(EllipsometryData data, int i, double rmin, double rmax)
@@ -10544,23 +11491,52 @@ public sealed partial class AnalysisSession
         if (Model == null || Model.Layers.Count == 0 || wavelengthsNm == null || wavelengthsNm.Length == 0)
             return string.Empty;
 
-        var material = Model.Layers[OpticalLayerIndex()].Material;
-        var (n, k, _) = material.CalculateOpticalConstants(wavelengthsNm);
+        // As the n/k plot computes them: through the stack (a coupled layer or the EMA roughness reads its target), a
+        // uniaxial layer by the direction plotted (both: the ordinary, then the extraordinary columns).
+        int idx = OpticalLayerIndex();
+        double[] n, k, nz = null, kz = null;
+        try
+        {
+            if (Model.Layers[idx].Material is UniaxialModel uni)
+            {
+                if (OpticalPropertiesAxis == OpticalAxis.Z) (n, k, _) = uni.CalculateExtraordinaryOpticalConstants(wavelengthsNm);
+                else (n, k, _) = uni.CalculateOpticalConstants(wavelengthsNm);
+                if (OpticalPropertiesAxis == OpticalAxis.Both) (nz, kz, _) = uni.CalculateExtraordinaryOpticalConstants(wavelengthsNm);
+            }
+            else
+            {
+                if (Store.Count > 0)
+                    Optimize.BindCrossSampleLayerCouplings(Store.Samples.Select(s => s.Model).ToList());
+                (n, k) = ComputeLayerNkWithContext(Model, idx, wavelengthsNm);
+            }
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"The optical constants of {Model.Layers[idx].Name} could not be computed: {ex.Message}", ex);
+        }
+
         var (primary, secondary) = Services.UnitConverter.OpticalToDisplay(n, k);
+        var (primaryZ, secondaryZ) = nz != null ? Services.UnitConverter.OpticalToDisplay(nz, kz) : (null, null);
 
         var sb = new System.Text.StringBuilder();
         sb.Append("Wavelength_").Append(Services.UnitConverter.WavelengthSuffix)
           .Append('\t').Append(Services.UnitConverter.PrimaryOpticalLabel)
-          .Append('\t').Append(Services.UnitConverter.SecondaryOpticalLabel)
-          .AppendLine();
+          .Append('\t').Append(Services.UnitConverter.SecondaryOpticalLabel);
+        if (primaryZ != null)
+            sb.Append('\t').Append(Services.UnitConverter.PrimaryOpticalLabel).Append(" (Z)")
+              .Append('\t').Append(Services.UnitConverter.SecondaryOpticalLabel).Append(" (Z)");
+        sb.AppendLine();
 
         for (int i = 0; i < wavelengthsNm.Length; i++)
         {
             double wlDisp = Services.UnitConverter.WavelengthToDisplay(wavelengthsNm[i]);
             sb.Append(wlDisp.ToString("G", System.Globalization.CultureInfo.InvariantCulture))
               .Append('\t').Append(Services.UnitConverter.Format(primary[i]))
-              .Append('\t').Append(Services.UnitConverter.Format(secondary[i]))
-              .AppendLine();
+              .Append('\t').Append(Services.UnitConverter.Format(secondary[i]));
+            if (primaryZ != null)
+                sb.Append('\t').Append(Services.UnitConverter.Format(primaryZ[i]))
+                  .Append('\t').Append(Services.UnitConverter.Format(secondaryZ[i]));
+            sb.AppendLine();
         }
 
         return sb.ToString();
@@ -10592,10 +11568,36 @@ public sealed partial class AnalysisSession
 
     // ---- Project save / open --------------------------------------------
 
+    /// <summary>Writes a file through a temp file beside it, then moves that over the old file: a write that fails (a full
+    /// disk, a locked file) leaves the old file as it was.</summary>
+    private static void WriteFileReplacing(string filePath, byte[] bytes)
+    {
+        string temp = filePath + ".tmp";
+        try
+        {
+            using (var fs = new System.IO.FileStream(temp, System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.None))
+            {
+                fs.Write(bytes);
+                fs.Flush(flushToDisk: true);
+            }
+            System.IO.File.Move(temp, filePath, overwrite: true);
+        }
+        catch
+        {
+            try { System.IO.File.Delete(temp); } catch { }
+            throw;
+        }
+    }
+
+    /// <summary><see cref="WriteFileReplacing(string, byte[])"/> for text (UTF-8, as File.WriteAllText writes it).</summary>
+    private static void WriteFileReplacing(string filePath, string text) =>
+        WriteFileReplacing(filePath, new System.Text.UTF8Encoding(false).GetBytes(text));
+
     public void SaveProject(string filePath)
     {
         var project = new ProjectData
         {
+            Version = "1.1",   // the models' intensity-fit flag is the user's (see OpenProject)
             LastFileName = LastFileName,
             ActiveSampleIndex = Store.Count > 0 ? Store.ActiveSampleIndex : 0,
             FitAngleEnabled = FitAngleEnabled,
@@ -10603,6 +11605,7 @@ public sealed partial class AnalysisSession
             LastFitMse = _lastOutcome?.Mse ?? double.NaN,
             LastFitParameters = _lastOutcome?.Parameters.Select(p => new ProjectParam { Name = p.Name, Value = p.Value }).ToList() ?? new(),
             MsaHistory = MsaHistory.ToList(),
+            MuellerText = CurrentMueller != null ? MuellerFile.Write(CurrentMueller) : null,   // the matrix, not only its N, C, S
         };
 
         if (IsSystemMode)
@@ -10621,6 +11624,8 @@ public sealed partial class AnalysisSession
                     Data = s.Data,
                     Intensity = s.Intensity,
                     ModelJson = JsonConvert.SerializeObject(s.Model ?? new ModelObject(), ModelJsonSettings),
+                    IncludeInFit = s.IncludeInFit,
+                    FitWeightPercent = s.FitWeightPercent,
                 });
         }
         else
@@ -10636,8 +11641,7 @@ public sealed partial class AnalysisSession
             });
         }
 
-        var json = JsonConvert.SerializeObject(project, Formatting.Indented);
-        System.IO.File.WriteAllText(filePath, json);
+        WriteFileReplacing(filePath, JsonConvert.SerializeObject(project, Formatting.Indented));
     }
 
     public void OpenProject(string filePath)
@@ -10646,32 +11650,56 @@ public sealed partial class AnalysisSession
         var project = JsonConvert.DeserializeObject<ProjectData>(json);
         if (project?.SystemAnalysis != null)
         {
+            if (DeferLoad(() => OpenProject(filePath))) return;   // read again once the running fit has ended
             OpenSystemProject(project);
+            SetResetCursor(-1);
+            if (double.IsNaN(project.LastFitMse)) LastFitCleared?.Invoke(this, EventArgs.Empty);   // the last fit was other data's
             return;
         }
         if (project == null || project.Samples.Count == 0) return;
 
-        ClearSystemModel();
-        Store.Clear();   // the project brings its own model and fit flags
+        // Everything is read first: a project that can't be read (a material of a newer FS Studio) leaves the analysis
+        // as it was.
+        var models = project.Samples.Select(s =>
+        {
+            var m = JsonConvert.DeserializeObject<ModelObject>(s.ModelJson, ModelJsonSettings) ?? new ModelObject();
+            m.AnchorRoughnessToLayerBelow();   // heal stale roughness coupling from older project saves
+            return m;
+        }).ToList();
+        if (project.Samples.Any(s => s.DataType != SampleDataType.Ellipsometry && s.Intensity == null))
+            throw new System.IO.InvalidDataException("A reflectance or transmittance sample in the project has no data.");
+        var mueller = string.IsNullOrEmpty(project.MuellerText) ? null
+            : MuellerFile.Parse(project.MuellerText) ?? throw new System.IO.InvalidDataException("The project's Mueller matrix measurement could not be read.");
+        if (DeferLoad(() => OpenProject(filePath))) return;   // read again once the running fit has ended
+
+        // The previous analysis goes: its samples and multi-sample record, its map or dynamic series (and their fit
+        // results), System Model mode, the Mueller view, the model curves, comparisons, history and last fit.
+        Store.Clear();   // the project brings its own model and fit flags (nothing to fix on the old model)
         _msaFitInMultiSample = false;
-        PerSampleGenerated.Clear();
-        PerSampleGeneratedIntensity.Clear();
+        MsaFixedKeys = null;
+        ClearMap();
+        ClearGeneratedCurves();
+        ClearNkComparisonsSilently();
         History.Clear();
+        SetResetCursor(-1);
+        ForgetLastFit();
 
         bool useStore = project.Samples.Count > 1 || project.Samples[0].DataType != SampleDataType.Ellipsometry;
         if (useStore)
         {
-            foreach (var s in project.Samples)
+            for (int i = 0; i < project.Samples.Count; i++)
             {
-                var model = JsonConvert.DeserializeObject<ModelObject>(s.ModelJson, ModelJsonSettings) ?? new ModelObject();
-                model.AnchorRoughnessToLayerBelow();   // heal stale roughness coupling from older project saves
+                var s = project.Samples[i];
                 if (s.DataType == SampleDataType.Ellipsometry)
-                    Store.AddSample(s.Data, s.FileName ?? s.Label ?? string.Empty, model);
+                    Store.AddSample(s.Data, s.FileName ?? s.Label ?? string.Empty, models[i]);
                 else
-                    Store.AddIntensitySample(s.Intensity, s.FileName ?? s.Label ?? string.Empty, model);
+                    Store.AddIntensitySample(s.Intensity, s.FileName ?? s.Label ?? string.Empty, models[i]);
 
-                if (Store.Samples.Count > 0)
-                    Store.Samples[^1].IsSelected = s.IsSelected;
+                var entry = Store.Samples[^1];
+                entry.IsSelected = s.IsSelected;
+                entry.IncludeInFit = s.IncludeInFit;
+                entry.FitWeightPercent = s.FitWeightPercent;
+                if (!string.IsNullOrEmpty(s.Label)) entry.Label = s.Label;   // its own name (a map point's position), not the file's
             }
 
             int idx = Math.Clamp(project.ActiveSampleIndex, 0, Store.Count - 1);
@@ -10681,10 +11709,8 @@ public sealed partial class AnalysisSession
         }
         else
         {
-            var s = project.Samples[0];
-            MeasuredData = s.Data;
-            Model = JsonConvert.DeserializeObject<ModelObject>(s.ModelJson, ModelJsonSettings) ?? new ModelObject();
-            Model.AnchorRoughnessToLayerBelow();   // heal stale roughness coupling from older project saves
+            MeasuredData = project.Samples[0].Data;
+            Model = models[0];
         }
 
         LastFileName = project.LastFileName ?? string.Empty;
@@ -10693,14 +11719,41 @@ public sealed partial class AnalysisSession
         MsaHistory.Clear();
         if (project.MsaHistory != null) MsaHistory.AddRange(project.MsaHistory);
 
-        // Intensity (R/T) data is fit when present, unless the saved model said otherwise. Older
-        // projects predate the flag (defaults off), so enable it when intensity samples are loaded.
-        if (HasIntensitySamples && !IntensityFitEnabled) SetIntensityFitEnabled(true);
+        // Intensity (R/T) data is fit when present, unless the saved model said otherwise. Projects before 1.1 predate
+        // the flag (it reads off), so their intensity samples are fit.
+        if (HasIntensitySamples && !IntensityFitEnabled && (string.IsNullOrEmpty(project.Version) || project.Version == "1.0"))
+            SetIntensityFitEnabled(true);
+
+        // The fit as saved: the active dataset's window and unticked LEDs (the data carries them from its last fit).
+        var range = MeasuredData?.SelectedRange ?? Store.ActiveSample?.Intensity?.SelectedRange;
+        ExcludedWavelengths = range?.ExcludedWavelengths?.ToList() ?? new List<double>();
+        bool window = range != null && double.IsFinite(range.MinWavelength) && double.IsFinite(range.MaxWavelength)
+                      && range.MaxWavelength > range.MinWavelength;
+        if (window)
+        {
+            VisibleRangeMin = range.MinWavelength;
+            VisibleRangeMax = range.MaxWavelength;
+        }
+
+        // A Mueller matrix measurement comes back with its matrix view (its N, C, S are the project's data).
+        if (mueller != null)
+        {
+            _muellerModelChoice = null;
+            MuellerPolarizerFit = null;
+            MuellerWaveplateFit = null;
+            MuellerWaveplateAxisDispersion = false;
+            CurrentMueller = mueller;
+        }
 
         MeasuredChanged?.Invoke(this, EventArgs.Empty);
         ModelChanged?.Invoke(this, EventArgs.Empty);
         SamplesChanged?.Invoke(this, EventArgs.Empty);
         HistoryChanged?.Invoke(this, EventArgs.Empty);
+        if (mueller != null)
+        {
+            MuellerChanged?.Invoke(this, EventArgs.Empty);
+            if (IsElementMode) GenerateElement();
+        }
 
         if (!double.IsNaN(project.LastFitMse))
         {
@@ -10710,6 +11763,7 @@ public sealed partial class AnalysisSession
             FitCompleted?.Invoke(this, outcome);
         }
 
+        if (window) RequestVisibleRange(VisibleRangeMin, VisibleRangeMax);   // the plots zoom to the saved fit window
         _ = GenerateAsync();
     }
 }

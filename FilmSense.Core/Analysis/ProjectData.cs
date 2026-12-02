@@ -10,6 +10,7 @@ namespace FilmSenseStudio.Analysis;
 /// </summary>
 public sealed class ProjectData
 {
+    /// <summary>"1.0", or "1.1" from projects whose model intensity-fit flag is the user's own (older ones predate it).</summary>
     public string Version { get; set; } = "1.0";
     public string LastFileName { get; set; } = string.Empty;
     public int ActiveSampleIndex { get; set; }
@@ -26,6 +27,9 @@ public sealed class ProjectData
 
     /// <summary>Completed multi-sample analyses (the Analysis Report notes values that came from one); empty in older projects.</summary>
     public List<MsaRecord> MsaHistory { get; set; } = new();
+
+    /// <summary>The Mueller matrix measurement shown with the data (Mueller file text), or null.</summary>
+    public string MuellerText { get; set; }
 }
 
 public sealed class ProjectSample
@@ -44,6 +48,10 @@ public sealed class ProjectSample
 
     /// <summary>The sample's optical model serialized with polymorphic type handling.</summary>
     public string ModelJson { get; set; } = string.Empty;
+
+    /// <summary>Included in the multi-sample fit, and its weight there (percent); older projects: included at 100 %.</summary>
+    public bool IncludeInFit { get; set; } = true;
+    public double FitWeightPercent { get; set; } = 100.0;
 }
 
 public sealed class ProjectParam

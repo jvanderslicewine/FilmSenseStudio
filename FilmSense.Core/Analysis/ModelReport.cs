@@ -173,6 +173,10 @@ public sealed record ModelReport(
     /// <summary>The thickness and index of each film with its 90 % range, as a table ("Layer\t30.2 ± 0.9 nm   n(633) …"):
     /// the result the user reads off the model. Null without a thickness scan.</summary>
     public string? ResultTable { get; init; }
+
+    /// <summary>The structure of the models the report was made on (layer make-up and parameter keys): its actions are
+    /// refused once the model's structure differs (AnalysisSession.IsReportCurrent). Null: not checked.</summary>
+    public string? ModelStamp { get; init; }
 }
 
 /// <summary>One model the AI fit tried: its class, final RMSE, Occam level and whether it was the pick.</summary>
@@ -180,7 +184,11 @@ public sealed record AiAlternative(string Model, double FitDiff, int Level, bool
     double Thickness = double.NaN, double N633 = double.NaN);
 
 /// <summary>One sample of a multi-sample analysis, evaluated on its own.</summary>
-public sealed record SampleReport(string Label, ModelReport Report);
+public sealed record SampleReport(string Label, ModelReport Report)
+{
+    /// <summary>The analysis's own sample the report is of: its actions apply to this sample's model.</summary>
+    public FilmSenseStudio.Data.SampleEntry? Source { get; init; }
+}
 
 /// <summary>One auto-correct attempt: the change, the RMSE and fit-parameter count before and after its refit, and
 /// whether it was kept (a rejected change is rolled back).</summary>
@@ -698,7 +706,7 @@ public static class ModelReportMath
             "n at 633 nm of the refit models inside the thickness range; ± = half their spread (nonlinear: it follows the fit, " +
             $"not a linear error estimate). A: ± ≤ {TightN}. B: ± ≤ {LooseN}. Wider → C. Absorbing film: A ≤ {AbsorbingTightN}, B ≤ {AbsorbingLooseN}.\n" +
             "The index plot's shaded band is the pointwise 90 % confidence range of n and k from the posterior of the fit's " +
-            "parameters, p(θ) ∝ exp(−Δχ²/2σ²) with σ² = χ²/(N − M) as for the error bars, inside the bounds and with k ≥ 0. It is " +
+            $"parameters, p(θ) ∝ exp(−Δχ²/2σ²) with σ² = χ²/(N − M) as for the error bars, inside the bounds and with k ≥ −{NegativeKFail}. It is " +
             "sampled by adaptive Metropolis: a Markov chain from the fit with steps θ' = θ + ε·A·z (A·Aᵀ = the fit's covariance, " +
             "every fitted parameter incl. thickness; ε tuned to ~30 % acceptance; A then re-learned from the chain so it follows " +
             "curved valleys); 5th–95th percentile at each wavelength. Linear in the parameters, this is exactly the covariance " +

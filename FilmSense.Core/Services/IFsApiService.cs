@@ -81,6 +81,8 @@ public sealed record FsDynamicPoint(int Index, IReadOnlyList<FsParameter> Parame
 /// Abstraction over the Film Sense Application Programming Interface (FS-API), which
 /// communicates with the ellipsometer over TCP/IP (command port 4000, async data port 4001).
 /// Implemented by the real socket client and a simulator, routed via InstrumentService.
+/// Cancelling a call stops waiting for it at once; a command already sent still runs to its end on the instrument, and
+/// the next command waits for its reply.
 /// </summary>
 public interface IFsApiService
 {
@@ -129,10 +131,11 @@ public interface IFsApiService
     /// <summary>"Set Lock Mode" (cmd 10).</summary>
     Task<bool> SetLockAsync(bool locked, CancellationToken cancellationToken = default);
 
-    /// <summary>"Get Models" (cmd 11) / "Get Models with Folders" (cmd 65).</summary>
+    /// <summary>"Get Models with Folders" (cmd 65): "(none)" first, then the top-level models, then those in folders.</summary>
     Task<IReadOnlyList<FsModel>> GetModelsAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>"Set Model Number" (cmd 12).</summary>
+    /// <summary>"Set Model Number with Folders" (cmd 66): <paramref name="modelIndex"/> is an <see cref="FsModel.Index"/> from
+    /// <see cref="GetModelsAsync"/>. False when the instrument refused it (the model it had stays loaded).</summary>
     Task<bool> SetModelAsync(int modelIndex, CancellationToken cancellationToken = default);
 
     /// <summary>"Set Acq. Time" (cmd 18), in seconds.</summary>
@@ -143,11 +146,14 @@ public interface IFsApiService
     /// so the analyzer is not driven through a full measurement). Auto-cleared when dynamic stops.
     /// <paramref name="acqTimeIndex"/>: 0⇒2.5ms, 1⇒1.3, 2⇒0.8, 3⇒0.5, 4⇒0.4.
     /// <paramref name="gainIndex"/>: 0⇒1, 1⇒3, 2⇒6, 3⇒12. <paramref name="wavelengthIndices"/> are
-    /// the LED indices to scan (shortest = 0); typically a single wavelength for the fastest rate.
+    /// the LED indices to scan (shortest = 0); typically a single wavelength for the fastest rate. More LEDs than the
+    /// instrument has, or an index past its last, returns false without sending anything; none disarms Fast Mode (the
+    /// instrument answers that as a refusal).
     /// </summary>
     Task<bool> SetFastModeAsync(bool noDarkCorrection, int acqTimeIndex, int gainIndex, IReadOnlyList<int> wavelengthIndices, CancellationToken cancellationToken = default);
 
-    /// <summary>"Get Signal Parms" (cmd 31): AveInt, AlignX, AlignY, Temp.</summary>
+    /// <summary>"Get Signal Parms" (cmd 31): AveInt, AlignX, AlignY, Temp, from a measurement it makes first (as long as a
+    /// single measurement).</summary>
     Task<FsSignalParms?> GetSignalParmsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Reads and discards from the command socket until it stays quiet, returning the
@@ -160,15 +166,17 @@ public interface IFsApiService
     /// <summary>
     /// Factory calibration: turn on ONLY the given LED (index 0 = shortest wavelength), so an
     /// external spectrometer can capture each LED's emission spectrum (normally the LEDs cycle
-    /// too fast to isolate). <paramref name="ledIndex"/> null = no LED: the instrument's dark
-    /// state when <paramref name="dark"/> is true, plain LEDs-off/idle otherwise.
+    /// too fast to isolate). <paramref name="ledIndex"/> null: all LEDs off (the dark state) when
+    /// <paramref name="dark"/> is true, otherwise every LED cycling again (the normal idle; not dark).
     /// Legacy cal service cmd 10 on port 4010 (not an FS-API command; see RealFsApiService).
     /// </summary>
     Task<bool> SetCalibrationLedAsync(int? ledIndex, bool dark = false, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Factory calibration: transmit the fitted LED lineshapes (shape + amplitude + err) to the
-    /// instrument, one legacy cal-service cmd 12 per LED in ascending-wavelength order.
+    /// instrument, one legacy cal-service cmd 12 per LED in ascending-wavelength order. A lineshape the
+    /// instrument refuses (a value not finite, P outside 250–1100 nm, W, E_L or E_R not above 0) sends
+    /// nothing: false, with the reason in <see cref="LastCalError"/>.
     /// </summary>
     Task<bool> SendLedLineshapesAsync(IReadOnlyList<Data.LedFitResult> fits, CancellationToken cancellationToken = default);
 
@@ -275,16 +283,30 @@ public interface IFsApiService
     /// <summary>"GetAlign" (v2 cmd 142): the latest alignment reading; null if unavailable.</summary>
     Task<FsAlignReading?> GetAlignAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>"StartSystemCal" (v2 cmd 150): starts System Calibration on the loaded, aligned calibration wafer.</summary>
+    /// <summary>"StartSystemCal" (v2 cmd 150): starts System Calibration on the loaded, aligned calibration wafer. With the source
+    /// waveplate rotator and the plate-mode model (firmware 9.16) it is made with the plate (saved separately from the normal
+    /// one); result 5 (with the instrument's message) when that can't run (no passed plate calibration with its position known).</summary>
     Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>"GetSystemCal" (v2 cmd 151): System Calibration progress and outcome; null if unavailable.</summary>
+    /// <summary>"GetSystemCal" (v2 cmd 151): System Calibration progress and outcome (firmware 9.16: whether it is the source
+    /// waveplate's, <see cref="FsSystemCalStatus.PlateMode"/>); null if unavailable.</summary>
     Task<FsSystemCalStatus?> GetSystemCalibrationAsync(CancellationToken cancellationToken = default);
 
     /// <summary>"StartSTCal" (v2 cmd 155, firmware 9.01+): starts Straight-Through Calibration. The source and
     /// detector units must be mounted straight-through; it waits for <see cref="StraightThroughCalibrationNextAsync"/>
-    /// before each of the 5 sets (waveplate A, B, C, D, removed). Replaces the instrument's calibration on success.</summary>
+    /// before each of the 5 sets (waveplate A, B, C, D, removed). Replaces the instrument's calibration on success.
+    /// An instrument with the source waveplate rotator (<see cref="FsApiInfo.HasSourceWaveplate"/>) refuses it (NotSupported):
+    /// its straight-through calibration is <see cref="StartWaveplateCalibrationAsync"/>.</summary>
     Task<FsApiStatus> StartStraightThroughCalibrationAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"StartSTCal" mode 1 (v2 cmd 155, firmware 9.15, <see cref="FsApiInfo.HasSourceWaveplate"/>): the source
+    /// waveplate's straight-through calibration, with the plate mounted and nothing else in the beam (no waveplate knob, no
+    /// operator steps): 8 plate orientations × the 8 polarizer calibration positions, then the plate fit. The instrument's own
+    /// calibration isn't changed. Progress and the result: <see cref="GetStraightThroughCalibrationAsync"/>
+    /// (<see cref="FsStraightThroughCalStatus.Waveplate"/>); Abort cancels. <paramref name="secondsPerPosition"/> ≤ 0 = the
+    /// standard straight-through time. The value is a refusal's reason when the instrument sends one (NotSupported: no rotator,
+    /// or not 8 polarizer positions). NotAvailable (nothing sent) without the rotator.</summary>
+    Task<FsApiResult<string>> StartWaveplateCalibrationAsync(double secondsPerPosition = 0, CancellationToken cancellationToken = default);
 
     /// <summary>"STCalNext" (v2 cmd 156): the operator has set up the next set. True if accepted (it was waiting).</summary>
     Task<bool?> StraightThroughCalibrationNextAsync(CancellationToken cancellationToken = default);
@@ -292,10 +314,50 @@ public interface IFsApiService
     /// <summary>"GetSTCal" (v2 cmd 157): Straight-Through Calibration progress and outcome; null if unavailable.</summary>
     Task<FsStraightThroughCalStatus?> GetStraightThroughCalibrationAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>"StartMueller" (v2 cmd 170, firmware 9.12): homes the polarizer, then measures at each calibration
+    /// position for <paramref name="secondsPerPosition"/>. Follow it with <see cref="GetMuellerAsync"/>; Abort cancels.
+    /// An instrument with the source waveplate rotator refuses it (NotSupported): its runs are plate runs,
+    /// <see cref="StartMuellerPlateRunAsync"/>.</summary>
+    Task<FsApiStatus> StartMuellerAsync(double secondsPerPosition, CancellationToken cancellationToken = default);
+
+    /// <summary>"StartMueller" as a source waveplate run (v2 cmd 170 flags bit 0, firmware 9.15,
+    /// <see cref="FsApiInfo.HasSourceWaveplate"/>): at each plate orientation in <paramref name="orientationMask"/> (bit k = the
+    /// plate calibration's orientation k), the polarizer positions in <paramref name="polarizerMask"/> (bit j = calibration
+    /// position j); 0 = the instrument's defaults (−90°, −45°, 0°, +45° at the calibration's best orientation pair: 8
+    /// acquisitions). The incident states then span all four Stokes components, so all 16 elements are solved. NotSupported
+    /// when the plate isn't calibrated or its position is unknown (<see cref="GetWaveplateAsync"/> says which); the value is the
+    /// refusal's reason when the instrument sends one. NotAvailable (nothing sent) without the rotator.
+    /// <paramref name="reflection"/> (flags bit 1, firmware 9.16 with <see cref="FsApiInfo.HasPlateModeModel"/>; NotAvailable
+    /// without it): a measurement in reflection, its states turned into the sample's frame by the System Calibration made with
+    /// the source waveplate (NotSupported, with the reason, when there is none). Without it, the straight-through
+    /// calibration's frame.</summary>
+    Task<FsApiResult<string>> StartMuellerPlateRunAsync(double secondsPerPosition, int polarizerMask = 0, int orientationMask = 0,
+        bool reflection = false, CancellationToken cancellationToken = default);
+
+    /// <summary>"GetMueller" (v2 cmd 171): progress, and the data once done; null if unavailable.</summary>
+    Task<FsMuellerStatus?> GetMuellerAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"GetMMCal" (v2 cmd 172, firmware 9.13): the instrument's Mueller matrix calibration; null if unavailable.
+    /// Firmware 9.15 adds the source waveplate calibration's brightness table (<see cref="FsMuellerCalibration.Waveplate"/>).</summary>
+    Task<FsMuellerCalibration?> GetMuellerCalibrationAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"GetWaveplate" (v2 cmd 173, firmware 9.15): the source waveplate rotator (present, position known, motor held,
+    /// calibrated, its count and the calibration's orientations); firmware 9.16 adds where it parks and whether a System
+    /// Calibration made with it is loaded (<see cref="FsWaveplateState.PlateMode"/>). Null if unavailable.</summary>
+    Task<FsWaveplateState?> GetWaveplateAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"WaveplateControl" (v2 cmd 174, firmware 9.15): back to the calibration's start (and release), release, hold,
+    /// or move by <paramref name="units"/> (|n| ≤ 50; a test). Busy while measuring or calibrating. Answers with the new state.</summary>
+    Task<FsApiResult<FsWaveplateState>> WaveplateControlAsync(FsWaveplateOp op, int units = 0, CancellationToken cancellationToken = default);
+
     // ---- Mapping stage (firmware 9.02+, see FsApiInfo.SupportsStage). Each call returns when the motion is done. ----
 
     /// <summary>"GetStage" (v2 cmd 137): position, range, load point, nominal Z; null if unavailable.</summary>
     Task<FsStageState?> GetStageAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>"GetStage" (v2 cmd 137) with the instrument's answer: NotSupported when it lists a mapping stage it can't drive
+    /// ('Disable Mapping Stage' set, or a manual stage); NotAvailable (nothing sent) without the command.</summary>
+    Task<FsApiResult<FsStageState>> GetStageResultAsync(CancellationToken cancellationToken = default);
 
     /// <summary>"StageMoveTo" (v2 cmd 135): absolute move to (x, y) mm in the sample frame. BadArgument outside the range.</summary>
     Task<FsApiResult<FsStageState>> StageMoveToAsync(float x, float y, CancellationToken cancellationToken = default);
@@ -362,7 +424,7 @@ public interface IFsApiService
     /// claim, and a run, for a reconnect (its lease plus a 15 s margin for the instrument noticing the loss, counted from
     /// the latest it may still be running the command in flight; extended once, by up to a lease plus 15 s, when a reconnect
     /// was taken but not served); null otherwise, and after a Disconnect that handed control back. A Disconnect after the
-    /// drop keeps it.</summary>
+    /// drop keeps it, and one that couldn't hand control back (a command still running) opens it.</summary>
     DateTime? ControlResumableUntil { get; }
 
     /// <summary>The last connect was refused by another program's claim, which expires at this time (UTC), or the instrument

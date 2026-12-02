@@ -1542,14 +1542,19 @@ def lv_notes(f: CFunc) -> str:
         if any(p.type == "fs_confirm_fn" for p in f.params):
             notes.append("With confirm = 0 the calibration goes straight on: show your own \"Load the calibration wafer\" "
                          "dialog before calling it.")
-    if any(p.type == "char*" for p in f.params):
+    if f.name == "fs_instrument_calibrate":
+        # it returns 1 or 0, not the length: calling again would calibrate again
+        notes.append("Wire 65536 as len (and as the minimum size): a smaller buffer cuts the result JSON.")
+    elif any(p.type == "char*" for p in f.params):
         notes.append("The return value is the full text length: if it is not less than the size you passed, call again "
                      "with a larger size.")
     if f.ret == "fs_handle":
         notes.append("Free the handle with <a href=\"#lv-fs_release\"><code>fs_release</code></a> when you are done.")
     if f.name in ("fs_ai_fit", "fs_instrument_align", "fs_instrument_calibrate", "fs_instrument_measure"):
         notes.append("Takes time: keep \"Run in any thread\" so the front panel stays responsive; "
-                     "<a href=\"#lv-fs_cancel\"><code>fs_cancel</code></a> stops it.")
+                     "<a href=\"#lv-fs_cancel\"><code>fs_cancel</code></a> stops it"
+                     + ("" if f.name == "fs_ai_fit" else ", and this call returns once the instrument has stopped")
+                     + (" (firmware before 9.x finishes a measurement first)" if f.name == "fs_instrument_measure" else "") + ".")
     elif f.name in ("fs_fit", "fs_instrument_connect"):
         notes.append("Takes time: keep \"Run in any thread\" so the front panel stays responsive.")
     return " ".join(notes)
@@ -1586,7 +1591,8 @@ values and returns the full count.</li>
 <li><b>Progress.</b> Functions that take time accept a verbose callback receiving one line at a time (NULL for none). The
 latest line is also kept for <a href="#{L}-fs_last_message"><code>fs_last_message</code></a>, to poll from another thread.</li>
 <li><b>Cancel.</b> <a href="#{L}-fs_cancel"><code>fs_cancel</code></a> stops whatever is running (AI fit, measurement, alignment,
-calibration); that call fails with "Cancelled."</li>
+calibration); that call fails with "Cancelled." (a calibration: "cancelled" in its result), an instrument call once the
+instrument has stopped. Firmware before 9.x can't stop a measurement: it finishes first, and its data is discarded.</li>
 <li><b>Layers.</b> Layer numbers: 0 the substrate, 1, 2, … the films upward (the roughness layer last), −1, −2, … the
 backside films.</li>
 <li><b>Parameter keys.</b> <code>{name}.Layer{n}</code>: <code>Thickness.Layer1</code>, <code>A.Layer1</code>,

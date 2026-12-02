@@ -27,6 +27,17 @@ public enum AdditionalParamKind
     AvgPolarization,
     Resistivity,
     SheetResistance,
+    RetardanceAtWavelength,
+    RetardationAtWavelength,
+    FastAxisAtWavelength,
+    RotaryPowerAtWavelength,
+    PolarizerAxisAtWavelength,
+    DiattenuationAtWavelength,
+    ExtinctionRatioAtWavelength,
+    EntranceRetardanceAtWavelength,
+    ExitRetardanceAtWavelength,
+    EntranceGammaAtWavelength,
+    ExitGammaAtWavelength,
 }
 
 /// <summary>One Additional Parameter: the kind + (for layer-dependent kinds) the layer + (for
@@ -61,7 +72,23 @@ public static class DerivedQuantities
         or AdditionalParamKind.NAtWavelength
         or AdditionalParamKind.KAtWavelength
         or AdditionalParamKind.RAtWavelength
-        or AdditionalParamKind.TAtWavelength;
+        or AdditionalParamKind.TAtWavelength
+        || IsElementKind(k);
+
+    /// <summary>The kinds of a Mueller element model (a retarder or a polarizer, <see cref="ModelObject.Element"/>): each at a
+    /// wavelength, from the model's continuous functions.</summary>
+    public static bool IsElementKind(AdditionalParamKind k) => k
+        is AdditionalParamKind.RetardanceAtWavelength
+        or AdditionalParamKind.RetardationAtWavelength
+        or AdditionalParamKind.FastAxisAtWavelength
+        or AdditionalParamKind.RotaryPowerAtWavelength
+        or AdditionalParamKind.PolarizerAxisAtWavelength
+        or AdditionalParamKind.DiattenuationAtWavelength
+        or AdditionalParamKind.ExtinctionRatioAtWavelength
+        or AdditionalParamKind.EntranceRetardanceAtWavelength
+        or AdditionalParamKind.ExitRetardanceAtWavelength
+        or AdditionalParamKind.EntranceGammaAtWavelength
+        or AdditionalParamKind.ExitGammaAtWavelength;
 
     public static string KindLabel(AdditionalParamKind k) => k switch
     {
@@ -75,6 +102,17 @@ public static class DerivedQuantities
         AdditionalParamKind.AvgPolarization => "Avg. polarization",
         AdditionalParamKind.Resistivity => "Resistivity",
         AdditionalParamKind.SheetResistance => "Sheet resistance",
+        AdditionalParamKind.RetardanceAtWavelength => "Retardance at wavelength",
+        AdditionalParamKind.RetardationAtWavelength => "Retardation at wavelength",
+        AdditionalParamKind.FastAxisAtWavelength => "Fast axis at wavelength",
+        AdditionalParamKind.RotaryPowerAtWavelength => "Rotary power at wavelength",
+        AdditionalParamKind.PolarizerAxisAtWavelength => "Polarizer axis at wavelength",
+        AdditionalParamKind.DiattenuationAtWavelength => "Diattenuation at wavelength",
+        AdditionalParamKind.ExtinctionRatioAtWavelength => "Extinction ratio at wavelength",
+        AdditionalParamKind.EntranceRetardanceAtWavelength => "Entrance retardance at wavelength",
+        AdditionalParamKind.ExitRetardanceAtWavelength => "Exit retardance at wavelength",
+        AdditionalParamKind.EntranceGammaAtWavelength => "Entrance γ at wavelength",
+        AdditionalParamKind.ExitGammaAtWavelength => "Exit γ at wavelength",
         _ => k.ToString(),
     };
 
@@ -85,6 +123,17 @@ public static class DerivedQuantities
         AdditionalParamKind.KAtWavelength => $"k at {wlNm:0.#} nm",
         AdditionalParamKind.RAtWavelength => $"R at {wlNm:0.#} nm",
         AdditionalParamKind.TAtWavelength => $"T at {wlNm:0.#} nm",
+        AdditionalParamKind.RetardanceAtWavelength => $"Retardance at {wlNm:0.#} nm",
+        AdditionalParamKind.RetardationAtWavelength => $"Retardation at {wlNm:0.#} nm",
+        AdditionalParamKind.FastAxisAtWavelength => $"Fast axis at {wlNm:0.#} nm",
+        AdditionalParamKind.RotaryPowerAtWavelength => $"Rotary power at {wlNm:0.#} nm",
+        AdditionalParamKind.PolarizerAxisAtWavelength => $"Polarizer axis at {wlNm:0.#} nm",
+        AdditionalParamKind.DiattenuationAtWavelength => $"Diattenuation at {wlNm:0.#} nm",
+        AdditionalParamKind.ExtinctionRatioAtWavelength => $"Extinction ratio at {wlNm:0.#} nm",
+        AdditionalParamKind.EntranceRetardanceAtWavelength => $"Entrance retardance at {wlNm:0.#} nm",
+        AdditionalParamKind.ExitRetardanceAtWavelength => $"Exit retardance at {wlNm:0.#} nm",
+        AdditionalParamKind.EntranceGammaAtWavelength => $"Entrance γ at {wlNm:0.#} nm",
+        AdditionalParamKind.ExitGammaAtWavelength => $"Exit γ at {wlNm:0.#} nm",
         _ => KindLabel(k),
     };
 
@@ -134,6 +183,7 @@ public static class DerivedQuantities
         EllipsometryData data, double defaultWlNm)
         => Evaluate(defs, m, data, defaultWlNm).Select(r => double.IsFinite(r.Value)
             ? new Row(r.Name, Format(r.Value, r.Unit), r.Detail)
+            : double.IsPositiveInfinity(r.Value) && r.Reason != null ? new Row(r.Name, "∞", r.Reason)
             : new Row(r.Name, "—", r.Reason ?? "Not computable with the current model / data")).ToList();
 
     /// <summary>The same entries as numbers, e.g. to map them over a wafer from each point's fitted model.</summary>
@@ -144,6 +194,8 @@ public static class DerivedQuantities
     private static string Format(double v, string unit) => unit switch
     {
         "nm" => UnitConverter.FormatThickness(v),
+        "deg" => $"{v.ToString("0.###", CultureInfo.CurrentCulture)}°",
+        "ret nm" => $"{v.ToString("0.###", CultureInfo.CurrentCulture)} nm",
         "Ohm-cm" or "Ohm/sq" => $"{v:0.###E+0} {unit}",
         _ => v.ToString("0.####", CultureInfo.CurrentCulture),
     };
@@ -198,6 +250,7 @@ public static class DerivedQuantities
         double wlNm, Complex[][] n, double angle, bool haveModel)
     {
         string baseName = KindLabel(def.Kind, wlNm);
+        if (IsElementKind(def.Kind)) return EvaluateElement(def.Kind, m?.Element, wlNm, baseName);
         bool layerDep = IsLayerDependent(def.Kind);
 
         LayerModel layer = null;
@@ -313,6 +366,59 @@ public static class DerivedQuantities
         }
 
         return new Result(name, detail, double.NaN, string.Empty);
+    }
+
+    /// <summary>An element model's quantity at a wavelength, from its continuous functions (monochromatic).</summary>
+    private static Result EvaluateElement(AdditionalParamKind kind, Model.Elements.ElementModel el, double wlNm, string name)
+    {
+        if (el == null) return new Result(name, name, double.NaN, string.Empty, "Needs a retarder or polarizer model (Model menu)");
+        if (!(wlNm > 0)) return new Result(name, name, double.NaN, string.Empty, "Needs a wavelength");
+        bool retarder = el.Kind == Model.Elements.ElementKind.Retarder;
+        bool hasRetarder = retarder || el.Concept is Model.Elements.PolarizerConcept.RetarderBefore or Model.Elements.PolarizerConcept.RetarderAfter;
+        static double Wrap90(double a)
+        {
+            double w = a % 180;
+            if (w > 90) w -= 180;
+            if (w <= -90) w += 180;
+            return w;
+        }
+        try
+        {
+            switch (kind)
+            {
+                case AdditionalParamKind.RetardanceAtWavelength when hasRetarder:
+                    return new Result(name, name + " (the linear retardance δ)", el.Retardance(wlNm), "deg");
+                case AdditionalParamKind.RetardationAtWavelength when hasRetarder:
+                    return new Result(name, name + " (δ·λ/360°)", el.Retardation(wlNm), "ret nm");
+                case AdditionalParamKind.FastAxisAtWavelength when retarder:
+                    return new Result(name, name, Wrap90(el.Axis(wlNm)), "deg");
+                case AdditionalParamKind.RotaryPowerAtWavelength when retarder:
+                    return new Result(name, name + " (the optical rotation ρ)", Wrap90(el.Rotation(wlNm)), "deg");
+                case AdditionalParamKind.PolarizerAxisAtWavelength when !retarder:
+                    return new Result(name, name, Wrap90(el.Axis(wlNm)), "deg");
+                case AdditionalParamKind.DiattenuationAtWavelength:
+                    return new Result(name, name + " (|D| of the matrix)", el.Diattenuation(wlNm), string.Empty);
+                case AdditionalParamKind.ExtinctionRatioAtWavelength:
+                {
+                    double er = el.ExtinctionRatio(wlNm);
+                    return new Result(name, name + " (Tmax/Tmin)", er, string.Empty,
+                        double.IsPositiveInfinity(er) ? "Ideal polarizer: no leak (Tmin = 0)" : null);
+                }
+                case AdditionalParamKind.EntranceRetardanceAtWavelength when double.IsFinite(el.EntranceRetardance(wlNm)):
+                    return new Result(name, name + " (the entrance-face retarder's δ)", el.EntranceRetardance(wlNm), "deg");
+                case AdditionalParamKind.ExitRetardanceAtWavelength when double.IsFinite(el.ExitRetardance(wlNm)):
+                    return new Result(name, name + " (the exit-face retarder's δ)", el.ExitRetardance(wlNm), "deg");
+                case AdditionalParamKind.EntranceGammaAtWavelength when double.IsFinite(el.EntranceGamma(wlNm)):
+                    return new Result(name, name + " (Kleim's entrance ellipticity angle, m14 = sin 2γ)", el.EntranceGamma(wlNm), "deg");
+                case AdditionalParamKind.ExitGammaAtWavelength when double.IsFinite(el.ExitGamma(wlNm)):
+                    return new Result(name, name + " (Kleim's exit ellipticity angle, m41 = sin 2γ)", el.ExitGamma(wlNm), "deg");
+            }
+        }
+        catch
+        {
+            // the dash row
+        }
+        return new Result(name, name, double.NaN, string.Empty, $"Not a quantity of this {el.Name.ToLowerInvariant()} model");
     }
 
     /// <summary>The topmost film (a surface-roughness layer is skipped); the substrate when there is no film.</summary>

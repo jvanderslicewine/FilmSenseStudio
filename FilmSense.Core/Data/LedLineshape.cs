@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace FilmSenseStudio.Data;
 
@@ -86,6 +87,36 @@ public class LedLineshape
         if (Math.Abs(denom) < 1e-30) return A;
         double u = K * (x - P) / denom;
         return A * Math.Exp(-u * u);
+    }
+
+    /// <summary>
+    /// The lineshape of an LED peaking at <paramref name="wavelength"/>, from the LEDs at <paramref name="peaks"/> with the
+    /// shapes <paramref name="shapes"/> (parallel; an LED without a shape or a finite wavelength is skipped): each shape
+    /// parameter (W, E_L, E_R, E_L2, E_R2, S) linear in wavelength between the two LEDs either side, the end LED's beyond
+    /// them, and the peak P at <paramref name="wavelength"/>. At an LED's own wavelength it is that LED's shape, and it
+    /// changes smoothly between LEDs (the nearest LED's shape would jump halfway). Null when no LED has a shape.
+    /// </summary>
+    public static LedLineshape? Interpolate(IReadOnlyList<double> peaks, IReadOnlyList<LedLineshape?> shapes, double wavelength)
+    {
+        LedLineshape? a = null, b = null;   // the nearest LEDs at or below, and at or above
+        double wa = double.NegativeInfinity, wb = double.PositiveInfinity;
+        for (int k = 0; k < peaks.Count && k < shapes.Count; k++)
+        {
+            double w = peaks[k];
+            if (shapes[k] is not { } s || !double.IsFinite(w)) continue;
+            if (w <= wavelength && w > wa) { wa = w; a = s; }
+            if (w >= wavelength && w < wb) { wb = w; b = s; }
+        }
+        a ??= b;
+        b ??= a;
+        if (a is null || b is null) return null;
+        double t = ReferenceEquals(a, b) || !(wb > wa) ? 0 : (wavelength - wa) / (wb - wa);
+        double L(double x, double y) => x + t * (y - x);
+        return new LedLineshape
+        {
+            P = wavelength, W = L(a.W, b.W), E_L = L(a.E_L, b.E_L), E_R = L(a.E_R, b.E_R),
+            E_L2 = L(a.E_L2, b.E_L2), E_R2 = L(a.E_R2, b.E_R2), S = L(a.S, b.S),
+        };
     }
 
     /// <summary>

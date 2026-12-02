@@ -36,7 +36,10 @@ public static class FsModelWriter
     private static readonly double[] Grid = Enumerable.Range(0, 906).Select(i => 190.0 + 2 * i).ToArray();   // 190-2000 nm
 
     /// <summary>Builds the export. <paramref name="samples"/> are the multi-sample set's models (for the
-    /// per-sample thicknesses); <paramref name="targetFolder"/> is where the files will go.</summary>
+    /// per-sample thicknesses); <paramref name="targetFolder"/> is where the files will go;
+    /// <paramref name="libraryFolders"/> stand for the instrument's own layer library
+    /// (<see cref="MaterialLibrary.InstrumentLibraryFolders"/>): a layer found there is referenced by name, any other
+    /// gets a layer file next to the model.</summary>
     public static FsModelExport Build(ModelObject model, string targetFolder, IReadOnlyList<string> libraryFolders,
         IReadOnlyList<ModelObject>? samples = null)
         => new Writer(model, targetFolder, libraryFolders, samples).Run();
@@ -480,8 +483,8 @@ public static class FsModelWriter
             if (_libraryTables != null) return _libraryTables;
             _libraryTables = new();
             var fs1ByFile = FsModelImporter.RenamedLayers.ToDictionary(kv => kv.Value, kv => kv.Key, StringComparer.OrdinalIgnoreCase);
-            foreach (var folder in _libraries.Where(Directory.Exists))
-                foreach (var file in Directory.EnumerateFiles(folder, "*.txt", SearchOption.AllDirectories))
+            foreach (var folder in _libraries)
+                foreach (var file in FsModelImporter.FilesUnder(folder, "*.txt"))
                 {
                     try
                     {

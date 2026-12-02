@@ -18,6 +18,8 @@ public sealed class InstrumentService : IFsApiService
 
     private IFsApiService _active;
     private bool _useSimulation;
+    private bool _requestedSimulation;   // the latest SetUseSimulationAsync request
+    private readonly SemaphoreSlim _switchGate = new(1, 1);
 
     public InstrumentService()
     {
@@ -59,18 +61,29 @@ public sealed class InstrumentService : IFsApiService
         set => _real.ClientName = value;
     }
 
-    /// <summary>Switches the active backend, disconnecting the previous one. Safe to await.</summary>
+    /// <summary>Switches the active backend, disconnecting the previous one. Safe to await. One switch at a time, and the
+    /// latest request wins: one made while an earlier switch is disconnecting decides where it ends.</summary>
     public async Task SetUseSimulationAsync(bool useSimulation)
     {
-        if (_useSimulation == useSimulation) return;
+        _requestedSimulation = useSimulation;
+        await _switchGate.WaitAsync();
+        try
+        {
+            if (_useSimulation == _requestedSimulation) return;
 
-        await _active.DisconnectAsync();
-        Unsubscribe(_active);
+            await _active.DisconnectAsync();
+            if (_useSimulation == _requestedSimulation) return;   // asked back meanwhile: it stays (disconnected)
+            Unsubscribe(_active);
 
-        _useSimulation = useSimulation;
-        _active = useSimulation ? _sim : _real;
-        Subscribe(_active);
-        ConnectionStateChanged?.Invoke(this, _active.ConnectionState);
+            _useSimulation = _requestedSimulation;
+            _active = _useSimulation ? _sim : _real;
+            Subscribe(_active);
+            ConnectionStateChanged?.Invoke(this, _active.ConnectionState);
+        }
+        finally
+        {
+            _switchGate.Release();
+        }
     }
 
     private void Subscribe(IFsApiService backend)
@@ -165,9 +178,19 @@ public sealed class InstrumentService : IFsApiService
     public Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(CancellationToken ct = default) => _active.StartSystemCalibrationAsync(ct);
     public Task<FsSystemCalStatus?> GetSystemCalibrationAsync(CancellationToken ct = default) => _active.GetSystemCalibrationAsync(ct);
     public Task<FsApiStatus> StartStraightThroughCalibrationAsync(CancellationToken ct = default) => _active.StartStraightThroughCalibrationAsync(ct);
+    public Task<FsApiResult<string>> StartWaveplateCalibrationAsync(double secondsPerPosition = 0, CancellationToken ct = default) => _active.StartWaveplateCalibrationAsync(secondsPerPosition, ct);
     public Task<bool?> StraightThroughCalibrationNextAsync(CancellationToken ct = default) => _active.StraightThroughCalibrationNextAsync(ct);
     public Task<FsStraightThroughCalStatus?> GetStraightThroughCalibrationAsync(CancellationToken ct = default) => _active.GetStraightThroughCalibrationAsync(ct);
+    public Task<FsApiStatus> StartMuellerAsync(double secondsPerPosition, CancellationToken ct = default) => _active.StartMuellerAsync(secondsPerPosition, ct);
+    public Task<FsApiResult<string>> StartMuellerPlateRunAsync(double secondsPerPosition, int polarizerMask = 0, int orientationMask = 0,
+        bool reflection = false, CancellationToken ct = default)
+        => _active.StartMuellerPlateRunAsync(secondsPerPosition, polarizerMask, orientationMask, reflection, ct);
+    public Task<FsMuellerStatus?> GetMuellerAsync(CancellationToken ct = default) => _active.GetMuellerAsync(ct);
+    public Task<FsMuellerCalibration?> GetMuellerCalibrationAsync(CancellationToken ct = default) => _active.GetMuellerCalibrationAsync(ct);
+    public Task<FsWaveplateState?> GetWaveplateAsync(CancellationToken ct = default) => _active.GetWaveplateAsync(ct);
+    public Task<FsApiResult<FsWaveplateState>> WaveplateControlAsync(FsWaveplateOp op, int units = 0, CancellationToken ct = default) => _active.WaveplateControlAsync(op, units, ct);
     public Task<FsStageState?> GetStageAsync(CancellationToken ct = default) => _active.GetStageAsync(ct);
+    public Task<FsApiResult<FsStageState>> GetStageResultAsync(CancellationToken ct = default) => _active.GetStageResultAsync(ct);
     public Task<FsApiResult<FsStageState>> StageMoveToAsync(float x, float y, CancellationToken ct = default) => _active.StageMoveToAsync(x, y, ct);
     public Task<FsApiResult<FsStageState>> StageMoveZAsync(float z, CancellationToken ct = default) => _active.StageMoveZAsync(z, ct);
     public Task<FsApiResult<FsStageState>> StageHomeAsync(FsStageHome what, CancellationToken ct = default) => _active.StageHomeAsync(what, ct);
@@ -212,6 +235,13 @@ public sealed class InstrumentService : IFsApiService
             sim.SetNextSingle(fileText);
     }
 
+    /// <summary>Simulation-only: the sample the next Mueller measurement sees (one 4×4 Mueller matrix per simulated
+    /// LED), or null for air.</summary>
+    public void ConfigureSimulatedMueller(double[][,]? perLed)
+    {
+        if (_active is SimulatedFsApiService sim)
+            sim.SetNextMueller(perLed);
+    }
     /// <summary>Simulation-only: load a model-driven dynamic stream the next dynamic run replays (per-point
     /// frames generated from the analysis model), or null to revert to the built-in film growth.</summary>
     public void ConfigureSimulatedDynamic(IReadOnlyList<IReadOnlyList<FsParameter>>? frames)

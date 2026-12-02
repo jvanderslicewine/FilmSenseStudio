@@ -77,12 +77,19 @@ public sealed partial class GraphsViewModel : ObservableObject
         };
     }
 
+    /// <summary>Set by the Graphs panel when Ctrl+P / Ctrl+D brought the spectral tab forward from another tab: that press
+    /// shows its own channel; only a press on the spectral view itself flips to the other one.</summary>
+    public bool SpectralTabJustShown { get; set; }
+
     private void ToggleSingleChannel(string channel)
     {
+        // A repeat press is one on the spectral view already showing this channel alone. Decided first: leaving Trajectory
+        // (or another tab) brings the remembered channel back, which is not what the user was looking at.
+        bool repeat = !SpectralTabJustShown && !IsTrajectory && !DoubleYAxis && SelectedDataParameter == channel;
+        SpectralTabJustShown = false;
         if (IsTrajectory) IsTrajectory = false;   // Psi/Delta live on the spectral view
 
-        string other = channel == "Psi" ? "Delta" : "Psi";
-        string target = !DoubleYAxis && SelectedDataParameter == channel ? other : channel;
+        string target = repeat ? (channel == "Psi" ? "Delta" : "Psi") : channel;
         if (DataParameters.Contains(target)) SelectedDataParameter = target;
         DoubleYAxis = false;
     }
@@ -123,7 +130,11 @@ public sealed partial class GraphsViewModel : ObservableObject
         SeriesInvalidated?.Invoke();
     }
 
-    partial void OnSelectedDataParameterChanged(string value) => SeriesInvalidated?.Invoke();
+    partial void OnSelectedDataParameterChanged(string value)
+    {
+        RememberSpectralChannel(value);
+        SeriesInvalidated?.Invoke();
+    }
     partial void OnDoubleYAxisChanged(bool value) => SeriesInvalidated?.Invoke();
     partial void OnPlotVsAngleChanged(bool value) => SeriesInvalidated?.Invoke();
     partial void OnDifferenceModeChanged(bool value) => SeriesInvalidated?.Invoke();
@@ -184,10 +195,13 @@ public sealed partial class GraphsViewModel : ObservableObject
     /// <summary>Selects every loaded sample (and enables overlay) so the spectral plot shows them all.</summary>
     public void SelectAllSamples()
     {
+        bool added = _session.Store.Samples.Any(s => !s.IsSelected);
         foreach (var s in _session.Store.Samples) s.IsSelected = true;
         GraphAllSamples = true;
         OnPropertyChanged(nameof(AllSamplesSelected));
         Invalidate();
+        // Model curves are made for the selected samples: the newly selected get theirs (a view change, not an edit).
+        if (added) _ = _session.GenerateAsync(recordUndo: false);
     }
 
     /// <summary>Re-fires the All-samples toggle state (call after a chip click changes a sample's IsSelected).</summary>
@@ -213,6 +227,7 @@ public sealed partial class GraphsViewModel : ObservableObject
     /// </summary>
     public Controls.EmptyAxesSpec EmptyMainAxes()
     {
+        if (ShowsMuellerElements && !IsDynamicMode) return MuellerEmptyAxes();
         string p = string.IsNullOrEmpty(SelectedDataParameter) ? "Psi" : SelectedDataParameter;
         if (IsTrajectory)
         {
@@ -263,7 +278,9 @@ public sealed partial class GraphsViewModel : ObservableObject
 
     public (List<PlotSeries> series, string xTitle, string dataTitle) BuildMainSeries()
     {
+        TrackGeneratedCurves();   // on every redraw, so a new publish is seen with its own selection
         if (_session.CurrentSystemModel is { } system) return BuildSystemSpectralSeries(system);
+        if (ShowsMuellerElements) return BuildMuellerSpectralSeries(_session.CurrentMueller!);   // Data Type: Mueller Matrix
 
         var series = new List<PlotSeries>();
         var pairs = GetPlotPairs();
@@ -322,7 +339,7 @@ public sealed partial class GraphsViewModel : ObservableObject
         // Bundled view channel: plot the ellipsometry datasets' attached R/T instead of Psi/Delta.
         bool bundledChannel = SelectedDataParameter is "R" or "T";
 
-        bool anyEll = false, anyInt = false;
+        bool anyEll = false, anyInt = false, anyResidual = false;
         int si = 0;   // sample index: rotates the palette so each overlaid dataset gets its own color
         foreach (var p in pairs)
         {
@@ -338,7 +355,7 @@ public sealed partial class GraphsViewModel : ObservableObject
                 else if (DifferenceMode && p.EllMeas != null && p.EllGen != null)
                 {
                     AddSpectralDifference(series, p.EllMeas, p.EllGen, p.Label, si);
-                    anyEll = true;
+                    anyEll = anyResidual = true;
                 }
                 else
                 {
@@ -361,7 +378,8 @@ public sealed partial class GraphsViewModel : ObservableObject
             si++;
         }
 
-        bool showingResidual = DifferenceMode && anyEll && !bundledChannel;
+        // Residual only where one was drawn: Difference mode with no model plots the data themselves.
+        bool showingResidual = anyResidual;
 
         // The title says WHAT is plotted and FOR WHICH data file: "Psi & Delta for Ta2O5 on SiO2".
         string fileStem = System.IO.Path.GetFileNameWithoutExtension(
@@ -390,6 +408,9 @@ public sealed partial class GraphsViewModel : ObservableObject
 
         return _session.MeasuredData;
     }
+
+    /// <summary>The spectral view's data carry Psi alone (Delta, C, S are placeholders): it has no trajectory.</summary>
+    public bool MeasuredIsPsiOnly => ActiveEllipsometry() is { HasDelta: false };
 
     /// <summary>
     /// Rebuilds the data-channel dropdown. In spectral mode the base list (Psi/Delta/N/C/S) is
@@ -423,9 +444,15 @@ public sealed partial class GraphsViewModel : ObservableObject
     private void RebuildDataParametersCore(bool resetSelection)
     {
         List<string> desired;
+        string remembered = null;   // the Spectral tab's last channel on this menu (Mueller elements or N, C, S)
         if (_session.CurrentSystemModel is { } system)
         {
             desired = SystemDataParameters(system);
+        }
+        else if (ShowsMuellerElements && !IsDynamicMode)
+        {
+            desired = MuellerDataParameters();
+            remembered = _muellerChannel;
         }
         else if (IsDynamicMode)
         {
@@ -435,7 +462,8 @@ public sealed partial class GraphsViewModel : ObservableObject
             // also carries N/C/S/DOP/Int derived from them).
             if (AppServices.Measurement.IsCapturing)
             {
-                desired = new List<string> { "Psi", "Delta", "P" };
+                desired = StreamHasLedChannels(AppServices.Measurement.Dynamic.GetNames())
+                    ? new List<string> { "Psi", "Delta", "P" } : new List<string>();
                 foreach (var s in LiveScalarNames()) if (!desired.Contains(s)) desired.Add(s);
             }
             else
@@ -463,11 +491,13 @@ public sealed partial class GraphsViewModel : ObservableObject
                 : new List<string> { "Psi", "Delta", "N", "C", "S", "DOP" };
             if (ell?.Reflectance != null) desired.Add("R");
             if (ell?.Transmittance != null) desired.Add("T");
+            remembered = _ncsChannel;
         }
 
         // Sync incrementally (do NOT Clear) so the bound ComboBox never momentarily drops its
         // selection - a full Clear() pushes SelectedItem=null back into SelectedDataParameter and
         // crashes the plot build. Remove extras, then insert missing items in the desired order.
+        string current = SelectedDataParameter;   // removing the selected entry pushes null back through the binding
         for (int i = DataParameters.Count - 1; i >= 0; i--)
             if (!desired.Contains(DataParameters[i])) DataParameters.RemoveAt(i);
 
@@ -479,8 +509,17 @@ public sealed partial class GraphsViewModel : ObservableObject
                 DataParameters.Insert(i, desired[i]);
         }
 
-        if (resetSelection || string.IsNullOrEmpty(SelectedDataParameter) || !desired.Contains(SelectedDataParameter))
-            SelectedDataParameter = desired.Count > 0 ? desired[0] : "Psi";
+        // Entries that changed order were inserted again ahead of their old place: the old ones are left past the end.
+        while (DataParameters.Count > desired.Count) DataParameters.RemoveAt(DataParameters.Count - 1);
+
+        // Back on one of the Spectral tab's menus (a new measurement clears the screen and swaps the menu twice; the Data Type
+        // switch, the Dynamic tab and Trajectory swap it too), its last channel comes back, else the first.
+        if (resetSelection || string.IsNullOrEmpty(current) || !desired.Contains(current))
+            SelectedDataParameter = remembered is not null && desired.Contains(remembered)
+                ? remembered
+                : desired.Count > 0 ? desired[0] : "Psi";
+        else if (SelectedDataParameter != current)
+            SelectedDataParameter = current;   // the selected entry was one of those removed from the end
     }
 
     /// <summary>Known non-per-wavelength stream channels surfaced as selectable dynamic params.</summary>
@@ -505,6 +544,10 @@ public sealed partial class GraphsViewModel : ObservableObject
         int sp = Math.Max(name.LastIndexOf(' '), name.LastIndexOf('_'));
         return sp > 0 && sp < name.Length - 1 && IsChannelToken(name.Substring(sp + 1));
     }
+
+    /// <summary>The live stream carries per-LED channels (Psi, Delta, ...), or nothing yet: with an instrument model it sends
+    /// that model's fit parameters instead. The main Dynamic tab and the dashboard tile offer the LED channels only then.</summary>
+    public static bool StreamHasLedChannels(IReadOnlyList<string> streamed) => streamed.Count == 0 || streamed.Any(IsLiveLedChannel);
 
     private static bool IsChannelToken(string token)
     {
@@ -543,8 +586,8 @@ public sealed partial class GraphsViewModel : ObservableObject
 
     /// <summary>
     /// Builds the dynamic time series for the selected (<paramref name="param"/>, wavelength). Routes a
-    /// per-point fit-result param to the model series (X = point #), a scalar param to its own series
-    /// (wavelength ignored), and a per-wavelength channel to one or all wavelengths overlaid (X = time).
+    /// per-point fit-result param to the model series (X = time; a live run's own fits: point #), a scalar param to its
+    /// own series (wavelength ignored), and a per-wavelength channel to one or all wavelengths overlaid (X = time).
     /// </summary>
     /// <summary>
     /// Builds the dynamic (vs-time) series for a parameter. <paramref name="wavelengths"/> selects which
@@ -679,16 +722,15 @@ public sealed partial class GraphsViewModel : ObservableObject
 
         if (_session.Store.Count > 0 && all)
         {
-            var selected = _session.Store.GetSelectedSamples();
-            for (int i = 0; i < selected.Count; i++)
-                list.Add(PairFromSample(selected[i], i));
+            foreach (var s in _session.Store.GetSelectedSamples())
+                list.Add(PairFromSample(s));
         }
         else if (_session.Store.Count > 0)
         {
             // Single view follows the active sample (defaults to sample 0: the first ellipsometry
             // dataset for appended R/T, or the reflectance dataset when opened standalone).
             var active = _session.Store.ActiveSample ?? _session.Store.Samples.FirstOrDefault();
-            if (active != null) list.Add(PairFromSample(active, IndexInSelected(active)));
+            if (active != null) list.Add(PairFromSample(active));
         }
         else if (_session.MeasuredData != null)
         {
@@ -704,28 +746,66 @@ public sealed partial class GraphsViewModel : ObservableObject
         return list;
     }
 
-    private int IndexInSelected(Data.SampleEntry sample)
+    // ---- model curves per sample ----------------------------------------
+    // The session publishes the selected samples' model curves as lists parallel to the selection its generate started
+    // from, and raises GeneratedChanged on a sample switch too, without regenerating. So each list belongs to the selection
+    // taken when its entries change (a new publish), and a sample's curve is found by identity in it: never by position in
+    // the current selection, never another sample's curve. A single dataset's model is GeneratedData alone.
+    private readonly SampleCurves<EllipsometryData> _modelCurves = new(), _smoothCurves = new();
+    private readonly SampleCurves<IntensityData> _intensityCurves = new();
+
+    // GeneratedData when last seen, and the measured data it was made for (the session's one dataset then).
+    private EllipsometryData _seenGenerated;
+    private EllipsometryData _generatedFor;
+
+    private void TrackGeneratedCurves()
     {
         var selected = _session.Store.GetSelectedSamples();
-        return selected.IndexOf(sample);
+        _modelCurves.Track(_session.PerSampleGenerated, selected);
+        _smoothCurves.Track(_session.PerSampleSmoothGenerated, selected);
+        _intensityCurves.Track(_session.PerSampleGeneratedIntensity, selected);
+        if (!ReferenceEquals(_session.GeneratedData, _seenGenerated))
+        {
+            _seenGenerated = _session.GeneratedData;
+            _generatedFor = _session.MeasuredData;
+        }
     }
 
-    private PlotPair PairFromSample(Data.SampleEntry s, int generatedIndex)
+    private sealed class SampleCurves<T> where T : class
     {
-        if (s.IsIntensity)
+        private T[] _curves = System.Array.Empty<T>();
+        private List<Data.SampleEntry> _samples = new();
+
+        /// <summary>A list whose entries changed was just published, for the current selection.</summary>
+        public void Track(List<T> list, List<Data.SampleEntry> selected)
         {
-            IntensityData gen = generatedIndex >= 0 && generatedIndex < _session.PerSampleGeneratedIntensity.Count
-                ? _session.PerSampleGeneratedIntensity[generatedIndex]
-                : _session.PerSampleGeneratedIntensity.FirstOrDefault(x => x != null);
-            return new PlotPair { Kind = s.DataType, IntMeas = s.Intensity, IntGen = gen, Label = s.Label };
+            if (list.SequenceEqual(_curves, ReferenceEqualityComparer.Instance)) return;
+            _curves = list.ToArray();
+            _samples = selected;
         }
 
-        EllipsometryData genE = generatedIndex >= 0 && generatedIndex < _session.PerSampleGenerated.Count
-            ? _session.PerSampleGenerated[generatedIndex]
-            : _session.GeneratedData;
-        EllipsometryData genS = generatedIndex >= 0 && generatedIndex < _session.PerSampleSmoothGenerated.Count
-            ? _session.PerSampleSmoothGenerated[generatedIndex]
-            : _session.SmoothGeneratedData;
+        /// <summary>The curve made for <paramref name="s"/>; null when the last publish had none for it.</summary>
+        public T For(Data.SampleEntry s)
+        {
+            int i = _samples.IndexOf(s);
+            return i >= 0 && i < _curves.Length ? _curves[i] : null;
+        }
+    }
+
+    private PlotPair PairFromSample(Data.SampleEntry s)
+    {
+        if (s.IsIntensity)
+            return new PlotPair { Kind = s.DataType, IntMeas = s.Intensity, IntGen = _intensityCurves.For(s), Label = s.Label };
+
+        var genE = _modelCurves.For(s);
+        var genS = _smoothCurves.For(s);
+        // No per-sample lists: the session generated for its one dataset (the lone sample, or the first dataset before
+        // others were appended).
+        if (_session.PerSampleGenerated.Count == 0 && _seenGenerated != null && ReferenceEquals(s.Data, _generatedFor))
+        {
+            genE = _seenGenerated;
+            genS = _session.SmoothGeneratedData;
+        }
         return new PlotPair { Kind = SampleDataType.Ellipsometry, EllMeas = s.Data, EllGen = genE, EllSmooth = genS, Label = s.Label };
     }
 
@@ -739,6 +819,11 @@ public sealed partial class GraphsViewModel : ObservableObject
         return idx.Distinct().ToArray();
     }
 
+    /// <summary>A model has values only at the angles it was computed for, the selected ones: the others hold zeros. Measured
+    /// data are real at every angle.</summary>
+    private static bool ModelHasAngle(List<double> selectedAngles, List<double> angles, bool isGenerated, int a)
+        => !isGenerated || selectedAngles.Count == 0 || selectedAngles.Contains(angles[a]);
+
     /// <summary>Selected ellipsometric channel vs angle of incidence — one curve per wavelength.</summary>
     private void AddSpectralVsAngle(List<PlotSeries> series, EllipsometryData d, bool isGenerated, string label, int sampleIndex)
     {
@@ -749,10 +834,11 @@ public sealed partial class GraphsViewModel : ObservableObject
             "N" => d.N,
             "C" => d.C,
             "S" => d.S,
-            "DOP" => d.Depolarization,
+            "DOP" => d.Depolarization,   // holds 1 − DOP: converted as it is read
             _ => d.Psi,
         };
         if (src == null || src.Count < 2) return;
+        bool dop = SelectedDataParameter == "DOP";
 
         var angles = d.AnglesOfIncidence;
         int aCount = Math.Min(angles.Count, src.Count);
@@ -764,9 +850,11 @@ public sealed partial class GraphsViewModel : ObservableObject
             for (int a = 0; a < aCount; a++)
             {
                 var arr = src[a];
-                if (arr == null || wi >= arr.Length) continue;
+                if (arr == null || wi >= arr.Length || !ModelHasAngle(d.SelectedAngles, angles, isGenerated, a)) continue;
+                double v = dop ? 1.0 - arr[wi] : arr[wi];
+                if (!double.IsFinite(v)) continue;
                 xs.Add(angles[a]);
-                ys.Add(arr[wi]);
+                ys.Add(v);
             }
 
             if (xs.Count >= 2)
@@ -813,7 +901,8 @@ public sealed partial class GraphsViewModel : ObservableObject
                 for (int a = 0; a < aCount; a++)
                 {
                     var arr = a < src.Count ? src[a] : null;
-                    if (arr == null || wi >= arr.Length) continue;
+                    if (arr == null || wi >= arr.Length || !ModelHasAngle(d.SelectedAngles, angles, isGenerated, a)
+                        || !double.IsFinite(arr[wi])) continue;
                     xs.Add(angles[a]);
                     ys.Add(arr[wi]);
                 }
@@ -863,11 +952,15 @@ public sealed partial class GraphsViewModel : ObservableObject
 
             bool polarized = d.IsPolarized && idx < d.SValues.Count;
             string chanP = polarized ? d.ChannelPLabel : d.DisplayChannel;
+            // The angle stays in the name when several are plotted (the legend shows and hides curves by name).
+            string MeasuredName(string chan)
+            {
+                string baseName = angles.Count > 1 ? $"{chan} {angle:F1}°" : chan;
+                return string.IsNullOrEmpty(label) ? baseName : $"{label}: {baseName}";
+            }
             string name = isGenerated
                 ? "/" + (angles.Count > 1 ? $"{chanP} Model {angle:F1}°" : $"{chanP} Model")
-                : (string.IsNullOrEmpty(label)
-                    ? (angles.Count > 1 ? $"{chanP} {angle:F1}°" : chanP)
-                    : $"{label}: {chanP}");
+                : MeasuredName(chanP);
 
             series.Add(new PlotSeries
             {
@@ -893,9 +986,7 @@ public sealed partial class GraphsViewModel : ObservableObject
                     Y = ys,
                     Name = isGenerated
                         ? "/" + (angles.Count > 1 ? $"{d.ChannelSLabel} Model {angle:F1}°" : $"{d.ChannelSLabel} Model")
-                        : (string.IsNullOrEmpty(label)
-                            ? (angles.Count > 1 ? $"{d.ChannelSLabel} {angle:F1}°" : d.ChannelSLabel)
-                            : $"{label}: {d.ChannelSLabel}"),
+                        : MeasuredName(d.ChannelSLabel),
                     Color = isGenerated ? GeneratedColor : SampleColor(sampleIndex, 1),
                     Thickness = 2.2,
                     IsDashed = isGenerated,
@@ -947,6 +1038,8 @@ public sealed partial class GraphsViewModel : ObservableObject
 
     private void AddParamSeries(List<PlotSeries> series, EllipsometryData d, string key, string axisId, string axisLabel, bool isGenerated, string sampleLabel, Color color, bool markersOnly = false, bool smoothCurve = false)
     {
+        // Psi-only data: its Delta, C, S and DOP are placeholder zeros (the data menu offers Psi and N alone).
+        if (!d.HasDelta && key is not ("psi" or "n")) return;
         var angles = d.SelectedAngles.Count > 0 ? d.SelectedAngles : d.AnglesOfIncidence;
         int ai = 0;
         foreach (var angle in angles)
@@ -1028,6 +1121,7 @@ public sealed partial class GraphsViewModel : ObservableObject
 
     private void AddDiffParamSeries(List<PlotSeries> series, EllipsometryData meas, EllipsometryData gen, string key, string axisId, string axisLabel, string sampleLabel, Color color)
     {
+        if (!meas.HasDelta && key is not ("psi" or "n")) return;   // Psi-only data: no measured Delta, C or S to subtract from
         var angles = meas.SelectedAngles.Count > 0 ? meas.SelectedAngles : meas.AnglesOfIncidence;
         foreach (var angle in angles)
         {
@@ -1042,11 +1136,15 @@ public sealed partial class GraphsViewModel : ObservableObject
 
             int n = System.Math.Min(ym.Length, yg.Length);
             var diff = new double[n];
-            for (int i = 0; i < n; i++) diff[i] = ym[i] - yg[i];
+            for (int i = 0; i < n; i++)
+            {
+                diff[i] = ym[i] - yg[i];
+                // Delta is kept on [-90, 270): across that seam the residual is the short way round, within ±180°.
+                if (key == "delta") diff[i] -= 360 * Math.Round(diff[i] / 360);
+            }
 
-            string name = string.IsNullOrEmpty(sampleLabel)
-                ? (angles.Count > 1 ? $"{axisLabel} {angle:F1}°" : axisLabel)
-                : $"{sampleLabel}: {axisLabel}";
+            string baseName = angles.Count > 1 ? $"{axisLabel} {angle:F1}°" : axisLabel;   // as AddParamSeries names them
+            string name = string.IsNullOrEmpty(sampleLabel) ? baseName : $"{sampleLabel}: {baseName}";
             series.Add(new PlotSeries
             {
                 X = UnitConverter.WavelengthArrayToDisplay(meas.Wavelengths),
@@ -1062,6 +1160,7 @@ public sealed partial class GraphsViewModel : ObservableObject
 
     private void AddTrajectory(List<PlotSeries> series, EllipsometryData d, bool isGenerated)
     {
+        if (!d.HasDelta) return;   // Psi-only data: every trajectory pairs a placeholder channel (its model's is real)
         var (xKey, yKey) = ParseTrajectory(SelectedDataParameter);
         var angles = d.SelectedAngles.Count > 0 ? d.SelectedAngles : d.AnglesOfIncidence;
 
@@ -1138,7 +1237,9 @@ public sealed partial class GraphsViewModel : ObservableObject
 
     /// <summary>
     /// Builds the dynamic time-series from per-point analysis-model fit results (n/k/Thickness/MSE
-    /// over the loaded dynamic series). X is the point index.
+    /// over the loaded dynamic series). X is the time, as for the measured channels, so the cursor, the replay
+    /// frame and a click or a deletion all mean the same point; a live run's own fits (a subset of its points) plot against
+    /// each fit's point time.
     /// </summary>
     public (List<PlotSeries> series, string xTitle, string dataTitle) BuildDynamicModelSeries(
         AnalysisSession.DynamicAnalysisResults results, string paramName)
@@ -1148,8 +1249,15 @@ public sealed partial class GraphsViewModel : ObservableObject
             || !results.Series.TryGetValue(paramName, out var y) || y.Length == 0)
             return (series, "Point #", "Dynamic");
 
+        // The session's results hold one value per time point of the loaded series (deleting a point removes its result too);
+        // a live run's carry their points' times.
+        var times = AppServices.Measurement.IsCapturing
+            ? results.Series.GetValueOrDefault(FilmSenseStudio.Measurement.MeasurementCoordinator.LiveFitTimeKey)
+            : _session.CurrentDynamic?.DynamicTimes;
+        bool vsTime = times != null && times.Length == y.Length;
         var x = new double[y.Length];
-        for (int i = 0; i < x.Length; i++) x[i] = i + 1;
+        for (int i = 0; i < x.Length; i++) x[i] = vsTime ? times[i] : i + 1;
+        string xTitle = vsTime ? "Time [s]" : "Point #";
 
         series.Add(new PlotSeries
         {
@@ -1162,7 +1270,7 @@ public sealed partial class GraphsViewModel : ObservableObject
             YAxisLabel = paramName,
         });
 
-        return (series, "Point #", $"Dynamic ({paramName})");
+        return (series, xTitle, $"Dynamic ({paramName})");
     }
 
     /// <summary>Per-wavelength measurement channels offered for a loaded dynamic time series.</summary>
@@ -1246,15 +1354,16 @@ public sealed partial class GraphsViewModel : ObservableObject
             "N" => data.N,
             "C" => data.C,
             "S" => data.S,
-            "DOP" => data.Depolarization,
+            "DOP" => data.Depolarization,   // holds 1 − DOP: converted as it is read
             "Int" => data.Intensity,
             _ => null,
         };
         if (src == null) return null;
+        bool dop = ch == "DOP";
 
         var y = new double[src.Count];
         for (int t = 0; t < src.Count; t++)
-            y[t] = (src[t] != null && w < src[t].Length) ? src[t][w] : double.NaN;
+            y[t] = (src[t] != null && w < src[t].Length) ? (dop ? 1.0 - src[t][w] : src[t][w]) : double.NaN;
         return y;
     }
 

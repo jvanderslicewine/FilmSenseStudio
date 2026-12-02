@@ -134,7 +134,8 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
         RefreshFastWavelengths();
     }
 
-    // ---- Fast Mode progress: the FS-1 streams nothing in Fast Mode, so its point count (cmd 56) is read once a second ----
+    // ---- The run's state on the instrument (cmd 56): the FS-1 streams nothing in Fast Mode, so its point count is read once
+    // a second; a normal run's points stream, and the poll (every 5 s) only notices that the instrument ended it ----
 
     /// <summary>The FS-1 keeps at most this many points per run (WtApp.h MaxDynData) and ends the run once it has them.</summary>
     private const int MaxRunPoints = 150000;
@@ -143,11 +144,15 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
     private readonly Queue<(DateTime At, int Points)> _fastSamples = new();
     private bool _fastPollBusy;
 
-    private void StartFastProgress()
+    private void StartRunPoll()
     {
         _fastSamples.Clear();
-        RunProgressText = "Acquiring…";
-        _coordinator.ReportFastModeProgress(RunProgressText);
+        if (_runFastMode)
+        {
+            RunProgressText = "Acquiring…";
+            _coordinator.ReportFastModeProgress(RunProgressText);
+        }
+        _fastTimer.Interval = TimeSpan.FromSeconds(_runFastMode ? 1 : 5);
         _fastTimer.Start();
     }
 
@@ -159,31 +164,35 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
     }
 
     /// <summary>Shows how a Fast Mode run is going: the points the instrument holds, how fast they come, and when its store
-    /// fills. Once the instrument has ended the run by itself (its store full), the run loads as at Stop.</summary>
+    /// fills. Once the instrument has ended a run by itself (its store full, or its own AutoSave limit), the run loads as at
+    /// Stop.</summary>
     private async Task PollFastModeAsync()
     {
-        if (!IsRunning || _stopping || !_runFastMode) { StopFastProgress(); return; }
-        if (_fastPollBusy) return;
+        if (!IsRunning || _stopping) { StopFastProgress(); return; }
+        if (_fastPollBusy || _resuming) return;   // a dropped connection is being handled
         _fastPollBusy = true;
         try
         {
             var st = await _api.GetDynamicStatusAsync();
-            if (st is null || !IsRunning || _stopping) return;
-            var now = DateTime.UtcNow;
-            PointCount = st.PointCount;
-            _fastSamples.Enqueue((now, st.PointCount));
-            while (_fastSamples.Count > 2 && now - _fastSamples.Peek().At > TimeSpan.FromSeconds(5)) _fastSamples.Dequeue();
-            var (at, points) = _fastSamples.Peek();
-            double secs = (now - at).TotalSeconds;
-            double rate = secs >= 0.5 ? (st.PointCount - points) / secs : 0;
-            RunProgressText = FastProgressText(st.PointCount, rate, now - _startedUtc);
-            _coordinator.ReportFastModeProgress(RunProgressText);
+            if (st is null || !IsRunning || _stopping || _resuming) return;
+            if (_runFastMode)
+            {
+                var now = DateTime.UtcNow;
+                PointCount = st.PointCount;
+                _fastSamples.Enqueue((now, st.PointCount));
+                while (_fastSamples.Count > 2 && now - _fastSamples.Peek().At > TimeSpan.FromSeconds(5)) _fastSamples.Dequeue();
+                var (at, points) = _fastSamples.Peek();
+                double secs = (now - at).TotalSeconds;
+                double rate = secs >= 0.5 ? (st.PointCount - points) / secs : 0;
+                RunProgressText = FastProgressText(st.PointCount, rate, now - _startedUtc);
+                _coordinator.ReportFastModeProgress(RunProgressText);
+            }
             if (!st.Acquiring && StopCommand.CanExecute(null))
             {
                 _endNote = st.PointCount >= MaxRunPoints
                     ? $"The instrument stopped at its limit of {MaxRunPoints:N0} points per run."
                     : "The instrument ended the run.";
-                AppLog.Info($"Real Time (Fast Mode): the instrument ended the run by itself after {st.PointCount} points.");
+                AppLog.Info($"Real Time{(_runFastMode ? " (Fast Mode)" : "")}: the instrument ended the run by itself after {st.PointCount} points.");
                 _ = StopCommand.ExecuteAsync(null);
             }
         }
@@ -229,6 +238,11 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
             _shared.StatusNote = "Transmission intensity measurements aren't available from the instrument yet.";
             return;
         }
+        if (_shared.IsMuellerMeasurement)
+        {
+            _shared.StatusNote = "Mueller matrix measurements are taken in Measure's Single Point, not in Real Time.";
+            return;
+        }
 
         // Align first: the pop-up enables Start only once the sample is aligned.
         if (!await _shared.EnsureAlignedAsync("Start")) return;
@@ -249,8 +263,16 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
 
             if (_shared.AcquisitionTimeSeconds > 0)
                 await _api.SetAcquisitionTimeAsync((float)_shared.AcquisitionTimeSeconds);
-            if (_shared.SelectedModel is { Index: >= 0 } model)
-                await _api.SetModelAsync(model.Index);
+            // A refused model would leave the one loaded before, and the run's results would read as this model's.
+            if (_shared.SelectedModel is { Index: >= 0 } model && !await _api.SetModelAsync(model.Index))
+            {
+                StatusMessage = _api.ConnectionState == FsConnectionState.Connected
+                    ? $"The instrument refused the model \"{model.Name}\", so Real Time didn't start."
+                    : "The connection dropped while starting Real Time.";
+                return;
+            }
+            // The history's description of the run, as it starts (the panel may be changed while it runs; Fast Mode's below).
+            _runDetail = _shared.MeasurementLogDetail(_zone?.Dynamic == true);
 
             // In simulation mode, generate the dynamic stream from the analysis MODEL: sweep its
             // Min/Max/Increment parameters over time so the raw Psi/Delta/N/C/S plot LIVE (and the live
@@ -316,6 +338,7 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
                     StatusMessage = "The instrument didn't accept the Fast Mode settings, so Real Time didn't start.";
                     return;
                 }
+                _runDetail = FastModeLogDetail(idx);
                 await Task.Delay(2500);
             }
 
@@ -335,7 +358,7 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
                 // The claim this run started under (firmware 9.10): at Stop, a count risen by more than one means another
                 // program held the instrument meanwhile.
                 _runClaim = _api.ControlState is { } claim ? (claim.BootId, claim.Epoch) : null;
-                if (_runFastMode && !AppServices.Instrument.UseSimulation) StartFastProgress();
+                if (!AppServices.Instrument.UseSimulation) StartRunPoll();
                 AppLog.Info($"Real Time: started{(_runFastMode ? " (Fast Mode)" : "")}{(_zone?.Dynamic == true ? " with high accuracy (Zone Average)" : "")}.");
                 // The last measurement leaves the screen now (map, series, spectra, fit results), once the run has really
                 // started. The FS-1 answers cmd 17 before its first point, and the recording isn't touched by the clear.
@@ -374,17 +397,28 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
     /// <summary>The run used Fast Mode (no 4001 stream, no Zone Average, no trigger).</summary>
     private bool _runFastMode;
 
+    /// <summary>The history entry's description of the run, taken at Start.</summary>
+    private string _runDetail = string.Empty;
+
+    /// <summary>Fast Mode acquisition times (ms), by <see cref="FastAcqTimeIndex"/>.</summary>
+    private static readonly double[] FastAcqMs = { 2.5, 1.3, 0.8, 0.5, 0.4 };
+
+    /// <summary>A Fast Mode run's description for the history: its acquisition time and the LEDs it scans (<paramref name="leds"/>,
+    /// as sent); never high accuracy (the firmware skips Zone Average in Fast Mode).</summary>
+    private string FastModeLogDetail(int[] leds)
+    {
+        string ms = FastAcqTimeIndex is >= 0 and < 5 ? FastAcqMs[FastAcqTimeIndex].ToString("0.0", System.Globalization.CultureInfo.CurrentCulture) : "?";
+        var names = leds.Select(i => FastWavelengths.FirstOrDefault(w => w.Index == i)?.Label ?? $"LED {i}");
+        return _shared.MeasurementLogDetail("Ellipsometry", $"Fast Mode {ms} ms ({string.Join(", ", names)})", highAccuracy: false);
+    }
+
     /// <summary>The run's high accuracy (Zone Average) setting, until Stop puts the instrument's own back.</summary>
     private HighAccuracyScope? _zone;
-
-    /// <summary>The series was zone averaged.</summary>
-    private bool _zoneAveraged;
 
     private async Task EndZoneAsync()
     {
         if (_zone is not { } zone) return;
         _zone = null;
-        _zoneAveraged = zone.Dynamic;
         await zone.EndAsync();
     }
 
@@ -460,6 +494,7 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
             // Also when the grid was only inferred from the LED labels: the instrument's copy has the measured peaks and
             // lineshapes.
             bool fromInstrument = !otherClaimed && (streamed == 0 || onInstrument > streamed || (!_coordinator.HasExactGrid && onInstrument > 0));
+            bool loaded = false;
             if ((onInstrument == 0 || otherClaimed) && streamed == 0)
             {
                 if (!otherClaimed) StatusMessage = "No points were measured.";   // stopped before the first point
@@ -469,19 +504,31 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
                 _shared.BusyText = fromInstrument && onInstrument > 0
                     ? $"Transferring {onInstrument:N0} point{(onInstrument == 1 ? "" : "s")} from the instrument…"
                     : "Loading the run…";
-                await LoadDynamicSafeAsync(preferInstrument: fromInstrument && streamed > 0, allowInstrument: !otherClaimed);
+                loaded = await LoadDynamicSafeAsync(preferInstrument: fromInstrument && streamed > 0, allowInstrument: !otherClaimed);
+                await AppServices.Analysis.WhenDataLoadedAsync();   // a run that arrived during a fit loads once it has stopped
                 if (fromInstrument) PointCount = Math.Max(AppServices.Analysis.DynamicPointCount, streamed);
             }
+            // Firmware 9.09 and earlier measured this run: its dynamic engine is there, so live alignment may start again.
+            if (!_runControlSupported && _endNote is null && (streamed > 0 || onInstrument > 0)) _shared.NoteDynamicEngine(missing: false);
             _coordinator.IsLoadingRun = false;
             AppServices.Analysis.RaiseDynamicViewsRefresh();   // the views redraw from the loaded run (or say there is none)
 
-            // Every captured series is kept in the measurement history (no "save data" step to forget).
+            // Every run with spectra is kept in the measurement history (no "save data" step to forget): the series, or one
+            // point as a single measurement. A model-driven stream carries only the fit parameters (the spectra come from the
+            // instrument's copy of the run): without that copy the run can't be kept.
             try
             {
                 _shared.BusyText = "Saving the run to the history…";
-                var bytes = await AppServices.Analysis.BuildDynamicSaveBytesAsync();
+                var session = AppServices.Analysis;
+                string detail = _runDetail;   // as the run started
+                var bytes = await session.BuildDynamicSaveBytesAsync();
                 if (bytes is { Length: > 0 })
-                    logged = _shared.LogMeasurement(bytes, "Real Time", $"{PointCount} points  ·  {_shared.MeasurementLogDetail(_zoneAveraged)}");
+                    logged = await _shared.LogMeasurementAsync(bytes, "Real Time", $"{PointCount} points  ·  {detail}");
+                else if (loaded && session is { CurrentDynamic: null, MeasuredData: { Wavelengths.Length: > 0 } one })
+                    logged = await _shared.LogMeasurementAsync(System.Text.Encoding.UTF8.GetBytes(FilmSenseStudio.Analysis.DataWriter.ToFilmSenseData(one)),
+                        "Real Time", $"1 point  ·  {detail}");
+                else if (loaded)
+                    StatusMessage = "The run's parameters are loaded, but without its spectra the run isn't kept in the history and can't be saved.";
             }
             catch (Exception ex)
             {
@@ -543,9 +590,12 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
         try
         {
             // Firmware 9.09 and earlier crash at Start Dynamic when no web page has opened since power-up: the stream ends
-            // at once and the command socket dies with it.
+            // at once and the command socket dies with it. Live alignment would do the same: it stays off there for now.
             if (!_runControlSupported && _api.ConnectionState == FsConnectionState.Error && StreamEndedAtStart)
+            {
                 _endNote = RestartNote(atStart: true);
+                _shared.NoteDynamicEngine(missing: true);
+            }
 
             if (_endNote is null && _api.ControlResumableUntil is not null && !_shared.DisconnectedByUser)
             {
@@ -600,9 +650,7 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
         string note = atStart
             ? "The instrument software restarted when Real Time started."
             : "The instrument software restarted during the run.";
-        if (!_runControlSupported)
-            note += " Firmware 9.09 and earlier start the Real Time engine only after the instrument's web page has been opened " +
-                    $"since power-up. Open http://{_shared.Host}/ in a browser once and press Start again, or install firmware 9.10.";
+        if (!_runControlSupported) note += " " + _shared.DynamicEngineNote("press Start again");
         return note;
     }
 
@@ -644,7 +692,8 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
 
     /// <param name="preferInstrument">The instrument's copy of the run first (the session dropped mid-run, so the stream
     /// may have stopped before the run did).</param>
-    private async Task LoadDynamicSafeAsync(bool preferInstrument = false, bool allowInstrument = true)
+    /// <returns>The run was loaded into Analysis.</returns>
+    private async Task<bool> LoadDynamicSafeAsync(bool preferInstrument = false, bool allowInstrument = true)
     {
         try
         {
@@ -652,17 +701,19 @@ public sealed partial class DynamicMeasurementViewModel : ObservableObject
             if (!ok)
             {
                 // Points may have been captured yet still not assembled (e.g. an empty parameter stream);
-                // never claim "no data" when points exist. (A model-driven run that streams only fit
-                // parameters now loads as a scalars-only series, so this branch is the genuine-nothing case.)
+                // never claim "no data" when points exist. (A model-driven run that streams only fit parameters
+                // loads the instrument's copy, or else a parameters-only series, so this branch is the genuine-nothing case.)
                 int n = _coordinator.Dynamic.Count;
                 StatusMessage = n > 0
                     ? $"Captured {n} points, but they carried no usable parameters to load — see the log."
                     : "No dynamic data was returned to load.";
             }
+            return ok;
         }
         catch (Exception ex)
         {
             StatusMessage = $"Load into Analysis failed: {ex.Message}";
+            return false;
         }
     }
 

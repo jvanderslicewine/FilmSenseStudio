@@ -50,7 +50,8 @@ public sealed class DynamicSeries
     private readonly List<double> _times = new();
     private readonly List<string> _names = new();
     private readonly Dictionary<string, DynamicParameterStats> _parameters = new(StringComparer.OrdinalIgnoreCase);
-    private DateTime _startUtc = DateTime.UtcNow;
+    private readonly System.Diagnostics.Stopwatch _clock = new();   // arrival time, for a stream without the instrument's Time
+    private double _timeOffset;   // added to the instrument's Time once it went backwards
 
     /// <summary>Raised after a point is added or the series is cleared. Fires on the calling thread; marshal to UI yourself.</summary>
     public event EventHandler? Updated;
@@ -64,7 +65,8 @@ public sealed class DynamicSeries
     {
         lock (_gate)
         {
-            _startUtc = DateTime.UtcNow;
+            _clock.Reset();
+            _timeOffset = 0;
             _times.Clear();
             _names.Clear();
             _parameters.Clear();
@@ -72,12 +74,24 @@ public sealed class DynamicSeries
         Updated?.Invoke(this, EventArgs.Empty);   // the views drop the old points now, not at the next point
     }
 
+    /// <summary>Adds a point at the instrument's own time for it (its streamed "Time": seconds from Start Dynamic on its
+    /// measurement clock, as its copy of the run has them), or, without one, when it arrived (points come in bunches).</summary>
     public void Add(FsDynamicPoint point)
     {
+        double instrumentTime = double.NaN;
+        foreach (var p in point.Parameters)
+            if (string.Equals(p.Name, "Time", StringComparison.OrdinalIgnoreCase)) instrumentTime = p.Value;
         lock (_gate)
         {
-            if (_times.Count == 0) _startUtc = DateTime.UtcNow;
-            _times.Add((DateTime.UtcNow - _startUtc).TotalSeconds);
+            if (_times.Count == 0) _clock.Restart();
+            double t = _clock.Elapsed.TotalSeconds;
+            if (double.IsFinite(instrumentTime))
+            {
+                // A clock that went backwards (a restarted acquisition) carries on from the last point.
+                if (_times.Count > 0 && instrumentTime + _timeOffset < _times[^1]) _timeOffset = _times[^1] - instrumentTime;
+                t = instrumentTime + _timeOffset;
+            }
+            _times.Add(t);
 
             foreach (var p in point.Parameters)
             {
@@ -156,6 +170,24 @@ public sealed class DynamicSeries
             var times = new double[_times.Count];
             _times.CopyTo(times);
             return (times, values);
+        }
+    }
+
+    /// <summary><see cref="GetSnapshot"/> of the latest point only (its time, and each parameter's value then: NaN when it
+    /// had none), for the live current-point spectrum without copying the whole run.</summary>
+    public (double[] Times, Dictionary<string, double[]> Values) GetLatest()
+    {
+        lock (_gate)
+        {
+            var values = new Dictionary<string, double[]>(_names.Count, StringComparer.OrdinalIgnoreCase);
+            int n = _times.Count;
+            if (n == 0) return (Array.Empty<double>(), values);
+            foreach (var name in _names)
+            {
+                var s = _parameters[name];
+                values[name] = new[] { s.Values.Count >= n ? s.Values[n - 1] : double.NaN };
+            }
+            return (new[] { _times[n - 1] }, values);
         }
     }
 

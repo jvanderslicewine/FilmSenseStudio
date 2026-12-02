@@ -35,6 +35,10 @@ internal static class TrainingSetGenerator
         MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2),
     };
 
+    /// <summary>The LED convolution of every training file: the FS-1's own (the app default, and what the trainer's
+    /// physics engine uses), whatever the Options setting -- Sparse's few points per LED miss a thick film's fringes.</summary>
+    private const LedQuadratureDensity Quadrature = LedQuadratureDensity.FilmSense;
+
     /// <summary>Stratified Latin-hypercube sample: n rows over the given bounds.</summary>
     public static double[][] LatinHypercube(int n, IReadOnlyList<(double Lo, double Hi)> bounds, Random rng)
     {
@@ -130,7 +134,7 @@ internal static class TrainingSetGenerator
                         paramCols[j][i] = lhs[i][j];
                     }
 
-                    var calc = new Optimize(local.data, local.clone, maxIter: 1).ComputeModel();
+                    var calc = new Optimize(local.data, local.clone, maxIter: 1, ledQuadrature: Quadrature).ComputeModel();
                     bool finite = true;
                     for (int a = 0; a < nAng; a++)
                     {
@@ -179,6 +183,7 @@ internal static class TrainingSetGenerator
             seed,
             wavelengths,
             angles,
+            ledQuadrature = Quadrature.ToString(),
             parameters = paramNames,
             bounds = bounds.Select(b => new[] { b.Item1, b.Item2 }).ToArray(),
         });
@@ -225,9 +230,9 @@ internal static class TrainingSetGenerator
             throw new ArgumentException($"Unknown substrate '{substrate}'.");
 
         string layers = Path.Combine(FilmSenseStudio.Services.AppPaths.ResourceFolder, "layers");
-        var (subMat, subLabel) = MaterialFileLoader.Load(Path.Combine(layers, subFile));
+        var (subMat, subLabel) = TrainingRecipe.LoadLibraryFile(layers, subFile);
         var substrateLayer = LayerFactory.CreateSubstrate(subMat, subLabel ?? substrate);
-        var (oxide, _) = MaterialFileLoader.Load(Path.Combine(layers, Services.Fs8V2InferenceService.SubstrateMaterial["sio2"]));
+        var (oxide, _) = TrainingRecipe.LoadLibraryFile(layers, Services.Fs8V2InferenceService.SubstrateMaterial["sio2"]);
         bool led = lineshapes != null && lineshapes.Count == wavelengths.Length;
 
         // a recipe class, or a two-layer stack (recipe "stacks": Si only)
@@ -278,7 +283,7 @@ internal static class TrainingSetGenerator
                             SelectedAngles = new List<double>(angles),
                             LedLineshapes = lineshapes,
                         };
-                        var calc = new Optimize(data, row.Model, maxIter: 1).ComputeModel();
+                        var calc = new Optimize(data, row.Model, maxIter: 1, ledQuadrature: Quadrature).ComputeModel();
                         var spec = new double[nSpec];
                         for (int a = 0; a < nAng; a++)
                         {
@@ -343,6 +348,7 @@ internal static class TrainingSetGenerator
             tried,
             wavelengths,
             angles,
+            ledQuadrature = Quadrature.ToString(),
             labels = labelNames,
             nuisances = nuisNames,
             fixedNuisances = probe.FixedNuisances,

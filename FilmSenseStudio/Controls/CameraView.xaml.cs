@@ -91,37 +91,63 @@ public sealed partial class CameraView : UserControl
 
     private bool _spotDrag;
 
+    // The marks redraw only when they change: a redraw rebuilds the beam's handles, which ends a handle drag.
     public BeamMark? Beam
     {
         get => _beam;
-        set { _beam = value; Redraw(); }
+        set
+        {
+            if (_beam == value) return;
+            _beam = value;
+            Redraw();
+        }
     }
 
     public bool EditBeam
     {
         get => _editBeam;
-        set { _editBeam = value; Redraw(); }
+        set
+        {
+            if (_editBeam == value) return;
+            _editBeam = value;
+            Redraw();
+        }
     }
 
     /// <summary>The boxed feature, or null.</summary>
     public BoxMark? PickBox
     {
         get => _box;
-        set { _box = value; Redraw(); }
+        set
+        {
+            if (_box == value) return;
+            _box = value;
+            Redraw();
+        }
     }
 
     /// <summary>The followed spot, where it is now (a crosshair), or null.</summary>
     public (double U, double V)? SpotMark
     {
         get => _spot;
-        set { _spot = value; Redraw(); }
+        set
+        {
+            if (_spot == value) return;
+            _spot = value;
+            Redraw();
+        }
     }
 
     /// <summary>Where the calibration expects the spot to be now (a ring), or null.</summary>
     public (double U, double V)? ExpectedMark
     {
         get => _expected;
-        set { _expected = value; Redraw(); }
+        set
+        {
+            if (_expected == value) return;
+            _expected = value;
+            Redraw();
+        }
     }
 
     /// <summary>A caption at the image's bottom left (a still's place, a map run's step on the live image); null or empty: none.</summary>
@@ -204,6 +230,7 @@ public sealed partial class CameraView : UserControl
 
     private void Redraw()
     {
+        EndBeamDrag();   // the handles are rebuilt: a drag on the old ones is over
         Overlay.Children.Clear();
         if (Root.ActualWidth < 10 || Root.ActualHeight < 10) return;
         var r = VideoRect();
@@ -310,6 +337,7 @@ public sealed partial class CameraView : UserControl
         s.PointerPressed += Knob_PointerPressed;
         s.PointerMoved += Knob_PointerMoved;
         s.PointerReleased += Knob_PointerReleased;
+        s.PointerCaptureLost += Knob_PointerCaptureLost;
         return s;
     }
 
@@ -324,7 +352,8 @@ public sealed partial class CameraView : UserControl
 
     private void Knob_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (_drag == Drag.None || _beam is not { } b) return;
+        // Only while pressed: hovering over a handle never moves the beam.
+        if (_drag == Drag.None || !e.Pointer.IsInContact || _beam is not { } b) return;
         var r = VideoRect();
         if (r.Width <= 0 || r.Height <= 0) return;
         var pos = e.GetCurrentPoint(Overlay).Position;
@@ -342,13 +371,29 @@ public sealed partial class CameraView : UserControl
 
     private void Knob_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
-        _dragKnob?.ReleasePointerCapture(e.Pointer);
-        _dragKnob = null;
-        bool was = _drag != Drag.None;
-        _drag = Drag.None;
+        var knob = _dragKnob;
+        EndBeamDrag();
+        knob?.ReleasePointerCapture(e.Pointer);
         Redraw();
-        if (was && _beam is { } b) BeamEdited?.Invoke(this, b);
         e.Handled = true;
+    }
+
+    /// <summary>The handle lost the pointer (another window, the system) before it was released: the drag ends there.</summary>
+    private void Knob_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (ReferenceEquals(sender, _dragKnob)) EndBeamDrag();
+    }
+
+    /// <summary>
+    /// A handle drag ends (released, its capture lost, or the handles redrawn). The beam as dragged is the new one, so
+    /// the owner keeps the beam that is drawn.
+    /// </summary>
+    private void EndBeamDrag()
+    {
+        if (_drag == Drag.None) return;
+        _drag = Drag.None;
+        _dragKnob = null;
+        if (_beam is { } b) BeamEdited?.Invoke(this, b);
     }
 
     private void Overlay_PointerPressed(object sender, PointerRoutedEventArgs e)

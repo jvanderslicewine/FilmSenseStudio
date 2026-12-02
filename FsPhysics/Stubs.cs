@@ -4,8 +4,8 @@ using System;
 
 namespace FilmSenseStudio.Services
 {
-    /// <summary>The LED quadrature the forward model uses: set by Engine.Create to match the generated data
-    /// (the app's default, FS-1's adaptive "FilmSense" integration).</summary>
+    /// <summary>The process-wide LED quadrature (the app's default, FS-1's adaptive "FilmSense" integration). Engine never
+    /// sets it: each handle passes its own quadrature to Optimize.</summary>
     public sealed class AnalysisSettings
     {
         public static AnalysisSettings Current { get; } = new();

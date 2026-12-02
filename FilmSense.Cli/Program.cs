@@ -22,10 +22,13 @@ CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 
 var argv = args.ToList();
 bool json = argv.Remove("--json");
+// takes "name value" out of the arguments (read every option before the positional arguments); a name without a value
+// is a mistake, not "not given"
 string? Option(string name)
 {
     int i = argv.IndexOf(name);
-    if (i < 0 || i + 1 >= argv.Count) return null;
+    if (i < 0) return null;
+    if (i + 1 >= argv.Count || argv[i + 1].StartsWith("--", StringComparison.Ordinal)) throw new ArgumentException($"missing value for {name}");
     string v = argv[i + 1];
     argv.RemoveRange(i, 2);
     return v;
@@ -68,12 +71,13 @@ try
         {
             string substrate = Option("--substrate") ?? "auto";
             string? save = Option("--save");
+            string? svg = Option("--diagram");
             var data = Measurement.Open(Arg(1, "data file"));
             var sw = Stopwatch.StartNew();
             var r = AiFitting.Run(data, substrate);
             sw.Stop();
             if (save != null) r.Model.Save(save);
-            if (Option("--diagram") is { } svg) r.Model.SaveDiagram(svg);
+            if (svg != null) r.Model.SaveDiagram(svg);
             Output(new
             {
                 file = Path.GetFileName(data.FilePath),
@@ -94,6 +98,7 @@ try
         {
             int iter = int.Parse(Option("--iter") ?? "100", CultureInfo.InvariantCulture);
             string? save = Option("--save");
+            string? svg = Option("--diagram");
             var data = Measurement.Open(Arg(1, "data file"));
             var model = FilmModel.Load(Arg(2, "model file"));
             double before = Fitting.Rmse(model, data);
@@ -101,7 +106,7 @@ try
             var r = Fitting.Fit(model, data, iter);
             sw.Stop();
             if (save != null) model.Save(save);
-            if (Option("--diagram") is { } svg) model.SaveDiagram(svg);
+            if (svg != null) model.SaveDiagram(svg);
             Output(new
             {
                 file = Path.GetFileName(data.FilePath),
@@ -181,5 +186,7 @@ static string Format(object? v) => v switch
 {
     null => "",
     double d => d.ToString("G10", CultureInfo.InvariantCulture),
+    string s => s,
+    System.Collections.IEnumerable row => string.Join("  ", row.Cast<object?>().Select(Format)),   // a matrix row
     _ => Convert.ToString(v, CultureInfo.InvariantCulture) ?? "",
 };

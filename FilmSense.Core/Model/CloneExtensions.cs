@@ -180,6 +180,7 @@ public static class CloneExtensions
             DeltaOffset2 = m.DeltaOffset2?.DeepClone(),
             IncludeDepolarization = m.IncludeDepolarization,
             IntensityFitEnabled = m.IntensityFitEnabled,
+            Element = m.Element?.Clone(),
         };
         copy.Layers.AddRange(m.Layers.Select(l => l.DeepClone<LayerModel>()));
         copy.BacksideLayers.AddRange(m.BacksideLayers.Select(l => l.DeepClone<LayerModel>()));

@@ -26,7 +26,16 @@ public sealed class NavigationService
             return false;
         }
 
-        return _frame.Navigate(pageType, parameter, new EntranceNavigationTransitionInfo());
+        try
+        {
+            return _frame.Navigate(pageType, parameter, new EntranceNavigationTransitionInfo());
+        }
+        catch (Exception ex)
+        {
+            // The page couldn't be created: the one showing stays (the frame's NavigationFailed has the cause too).
+            AppLog.Error($"Navigation to {pageType.FullName} failed", ex);
+            return false;
+        }
     }
 
     public void GoBack()

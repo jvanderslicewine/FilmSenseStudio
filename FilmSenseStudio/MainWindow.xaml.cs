@@ -51,12 +51,15 @@ public sealed partial class MainWindow : Window
         //   Ctrl+W nm ⇄ eV · Ctrl+O n,k ⇄ e1,e2
         // Flush any pending (debounced) model edit into its own undo entry first, so Ctrl+Z
         // pressed right after an edit undoes THAT edit, not the one before it.
+        // Not while a fit runs: the session refuses the restore, so the step would be used up for nothing.
         AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control, () =>
         {
+            if (AppServices.Analysis.IsBusy) return true;
             AppServices.Analysis.RecordUndoPoint();
             return UndoService.Instance.Undo();
         }, skipWhenTyping: true);
-        AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => UndoService.Instance.Redo(), skipWhenTyping: true);
+        AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
+            () => AppServices.Analysis.IsBusy || UndoService.Instance.Redo(), skipWhenTyping: true);
         AddAccelerator(VirtualKey.G, VirtualKeyModifiers.Control, () => { _ = AppServices.Analysis.GenerateAsync(); return true; });
         AddAccelerator(VirtualKey.F, VirtualKeyModifiers.Control, () => Run(AppShortcuts.FitRequested));
         AddAccelerator(VirtualKey.P, VirtualKeyModifiers.Control, () =>
@@ -166,7 +169,10 @@ public sealed partial class MainWindow : Window
            && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(root)
                is TextBox or RichEditBox or PasswordBox or AutoSuggestBox;
 
-    private void OnClosed(object sender, WindowEventArgs args)
+    private void OnClosed(object sender, WindowEventArgs args) => ShutDown();
+
+    /// <summary>What closing does: stop a running acquisition, hand control back, end any reconnecting, stop licensing.</summary>
+    private static void ShutDown()
     {
         try
         {
@@ -174,17 +180,7 @@ public sealed partial class MainWindow : Window
             // blocked UI thread. A run is stopped first (2 s at most, a command in flight included); then Disconnect hands
             // control back (1 s at most for a command in flight, 1 s for the answer), closes and ends any reconnecting.
             var api = AppServices.FsApi;
-            System.Threading.Tasks.Task.Run(async () =>
-            {
-                // A Real Time run, or live alignment on firmware without FS-API v2 (a dynamic acquisition too).
-                if (api.ConnectionState == FsConnectionState.Connected && (api.CarryRun || api.Api2Info is null))
-                {
-                    using var limit = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(2));
-                    try { await api.StopDynamicAsync(limit.Token); }
-                    catch { /* out of time: the Disconnect still goes */ }
-                }
-                await api.DisconnectAsync();
-            }).Wait(TimeSpan.FromSeconds(4));
+            System.Threading.Tasks.Task.Run(() => App.StopAndDisconnectAsync(api)).Wait(TimeSpan.FromSeconds(4));
         }
         catch
         {
@@ -193,5 +189,25 @@ public sealed partial class MainWindow : Window
 
         // licensing: the check-in scheduler stops; a check in flight gets at most 2 s (spec §8.8)
         LicensingService.Current?.Shutdown();
+    }
+
+    /// <summary>
+    /// Restarts FS Studio, as closing it and opening it again would (Options offers it after a theme change, which applies
+    /// fully only then). Returns false when Windows didn't restart it: it stays open, disconnected.
+    /// </summary>
+    internal static bool Restart()
+    {
+#if HAS_UNO
+        return false;
+#else
+        ShutDown();
+        try
+        {
+            var failure = Microsoft.Windows.AppLifecycle.AppInstance.Restart(string.Empty);   // returns only when it failed
+            AppLog.Warn($"Restart failed: {failure}");
+        }
+        catch (Exception ex) { AppLog.Error("Restart failed", ex); }   // the caller still says to close and reopen
+        return false;
+#endif
     }
 }

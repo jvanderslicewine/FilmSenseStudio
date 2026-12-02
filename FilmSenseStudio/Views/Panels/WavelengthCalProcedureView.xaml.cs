@@ -131,7 +131,8 @@ public sealed partial class WavelengthCalProcedureView : UserControl
             Text = flags.Length > 0 ? $"{text}  ·  {flags}" : text, FontSize = 12,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 1), TextWrapping = TextWrapping.Wrap,
         };
-        if (stage != null && (stage.Failed || stage.Cancelled || stage.OverLimit || stage.Alarm))
+        // Continued: the operator went on past a problem (Continue is only offered then), e.g. a value that isn't a number.
+        if (stage != null && (stage.Failed || stage.Cancelled || stage.OverLimit || stage.Alarm || stage.Continued))
             t.Foreground = ThemeBrush("SystemFillColorCriticalBrush");
         RunResults.Children.Add(t);
     }

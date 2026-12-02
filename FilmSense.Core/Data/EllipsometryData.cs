@@ -20,6 +20,9 @@ public class EllipsometryData : INotifyPropertyChanged
     public List<double[]> N { get; set; } = new();
     public List<double[]> C { get; set; } = new();
     public List<double[]> S { get; set; } = new();
+
+    /// <summary>Depolarization, 1 − P. Film Sense files and the Real Time stream carry P (the degree of polarization, the
+    /// "DOP" channel), which the parsers store here as 1 − P: read DOP as 1 − this (<see cref="GetData"/> "dop").</summary>
     public List<double[]> Depolarization { get; set; } = new();
 
     /// <summary>

@@ -6,7 +6,7 @@
     xmlns:controls="using:FilmSenseStudio.Controls"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    Title="System Calibration"
+    Title="{Binding DialogTitle}"
     CloseButtonText="{Binding CloseText}"
     DefaultButton="Primary"
     IsPrimaryButtonEnabled="{Binding CanPrimary}"
@@ -23,13 +23,26 @@
                 IsOpen="True"
                 Message="Load the clean calibration wafer (native oxide on silicon, the reference wafer supplied with the instrument) on the sample stage. A dirty, scratched or wrong wafer gives a bad calibration and degrades the accuracy of every measurement made afterwards."
                 Severity="Warning" />
+            <!--  With the source waveplate rotator (firmware 9.16): what this System Calibration is, and that it is saved apart.  -->
+            <InfoBar
+                Title="System Calibration with the source waveplate"
+                IsClosable="False"
+                IsOpen="True"
+                Message="{Binding PlateModeText}"
+                Severity="Informational"
+                Visibility="{Binding PlateMode, Converter={StaticResource BoolToVisibilityConverter}}" />
+            <TextBlock
+                FontSize="13"
+                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                Text="{Binding LoadMessage}"
+                TextWrapping="Wrap" />
         </StackPanel>
 
         <!--  Step 2: align (Continue only within the tolerance)  -->
         <StackPanel Spacing="12" Visibility="{Binding IsAlignStep, Converter={StaticResource BoolToVisibilityConverter}}">
             <TextBlock
                 FontSize="13"
-                Text="Live alignment is on. Adjust the sample stage until the dot sits inside the outer ring (AlignX and AlignY both within ±0.02)."
+                Text="{Binding AlignInstruction}"
                 TextWrapping="Wrap" />
             <!--  The shared alignment graphic (same as the pre-measurement pop-up); DataContext set in code.  -->
             <Viewbox Height="200" HorizontalAlignment="Center" Stretch="Uniform">
@@ -51,7 +64,7 @@
         <StackPanel Spacing="12" Visibility="{Binding IsCalibrateStep, Converter={StaticResource BoolToVisibilityConverter}}">
             <TextBlock
                 FontSize="13"
-                Text="Calibrating. Don't touch the instrument or the wafer until it finishes."
+                Text="{Binding CalibratingText}"
                 TextWrapping="Wrap" />
             <ProgressBar Maximum="{Binding ProgressMaximum}" Value="{Binding ProgressValue}" />
             <TextBlock FontSize="13" Text="{Binding ProgressText}" TextWrapping="Wrap" />
@@ -65,11 +78,15 @@
                 HorizontalAlignment="Center"
                 FontSize="16"
                 FontWeight="SemiBold"
-                Text="{Binding ResultTitle}" />
+                Text="{Binding ResultTitle}"
+                TextAlignment="Center"
+                TextWrapping="Wrap" />
             <TextBlock
                 HorizontalAlignment="Center"
                 FontSize="14"
-                Text="{Binding ResultDetail}" />
+                Text="{Binding ResultDetail}"
+                TextAlignment="Center"
+                TextWrapping="Wrap" />
             <!--  Centered Done (the dialog's own buttons are hidden on this step; they only fill fixed half-width slots).  -->
             <Button
                 MinWidth="120"

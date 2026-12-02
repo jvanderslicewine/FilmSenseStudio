@@ -61,6 +61,24 @@ public sealed partial class ResultsPanel : UserControl
             menu.Items.Add(it);
         }
 
+        // A retarder or polarizer model: its own quantities, each at a wavelength (from its continuous functions).
+        if (FilmSenseStudio.Services.AppServices.Analysis.Element is { } element)
+        {
+            bool retarder = element.Kind == FilmSenseStudio.Model.Elements.ElementKind.Retarder;
+            var kinds = retarder
+                ? new[]
+                {
+                    FilmSenseStudio.Analysis.AdditionalParamKind.RetardanceAtWavelength,
+                    FilmSenseStudio.Analysis.AdditionalParamKind.RetardationAtWavelength,
+                    FilmSenseStudio.Analysis.AdditionalParamKind.FastAxisAtWavelength,
+                    FilmSenseStudio.Analysis.AdditionalParamKind.RotaryPowerAtWavelength,
+                    FilmSenseStudio.Analysis.AdditionalParamKind.DiattenuationAtWavelength,
+                }
+                : PolarizerKinds(element.Concept);
+            foreach (var k in kinds) Global(k);
+            return;
+        }
+
         Global(FilmSenseStudio.Analysis.AdditionalParamKind.TotalThickness);
         Global(FilmSenseStudio.Analysis.AdditionalParamKind.TotalOpticalThickness);
         Global(FilmSenseStudio.Analysis.AdditionalParamKind.RAtWavelength);
@@ -84,7 +102,11 @@ public sealed partial class ResultsPanel : UserControl
                 for (int li = 0; li < model.Layers.Count; li++)
                 {
                     int idx = li;
-                    var itL = new MenuFlyoutItem { Text = model.Layers[li].Name };
+                    // the layer number tells two layers of the same name apart
+                    var itL = new MenuFlyoutItem
+                    {
+                        Text = $"{model.Layers[li].Name} (L{FilmSenseStudio.Analysis.LayerFactory.DisplayNumber(model, li)})",
+                    };
                     itL.Click += async (_, _) => await AddWithWavelengthAsync(vm, k, idx);
                     sub.Items.Add(itL);
                 }
@@ -96,6 +118,36 @@ public sealed partial class ResultsPanel : UserControl
 
             menu.Items.Add(sub);
         }
+    }
+
+    /// <summary>The quantities a polarizer model of <paramref name="concept"/> has: a single retarder's retardance with the
+    /// retarder-before/after concepts, the face retarders' where there are such, Kleim's entrance and exit γ, an extinction
+    /// ratio only where the polarizer leaks (the retarder concepts' polarizer is ideal).</summary>
+    private static FilmSenseStudio.Analysis.AdditionalParamKind[] PolarizerKinds(FilmSenseStudio.Model.Elements.PolarizerConcept concept)
+    {
+        bool before = concept == FilmSenseStudio.Model.Elements.PolarizerConcept.RetarderBefore;
+        bool after = concept == FilmSenseStudio.Model.Elements.PolarizerConcept.RetarderAfter;
+        bool both = concept == FilmSenseStudio.Model.Elements.PolarizerConcept.RetarderBoth;
+        bool kleim = concept == FilmSenseStudio.Model.Elements.PolarizerConcept.KleimGamma;
+        var kinds = new List<FilmSenseStudio.Analysis.AdditionalParamKind>
+        {
+            FilmSenseStudio.Analysis.AdditionalParamKind.PolarizerAxisAtWavelength,
+            FilmSenseStudio.Analysis.AdditionalParamKind.DiattenuationAtWavelength,
+        };
+        if (kleim)
+        {
+            kinds.Add(FilmSenseStudio.Analysis.AdditionalParamKind.EntranceGammaAtWavelength);
+            kinds.Add(FilmSenseStudio.Analysis.AdditionalParamKind.ExitGammaAtWavelength);
+        }
+        if (!before && !after && !both) kinds.Add(FilmSenseStudio.Analysis.AdditionalParamKind.ExtinctionRatioAtWavelength);
+        if (before || after)
+        {
+            kinds.Add(FilmSenseStudio.Analysis.AdditionalParamKind.RetardanceAtWavelength);
+            kinds.Add(FilmSenseStudio.Analysis.AdditionalParamKind.RetardationAtWavelength);
+        }
+        if (before || both) kinds.Add(FilmSenseStudio.Analysis.AdditionalParamKind.EntranceRetardanceAtWavelength);
+        if (after || both) kinds.Add(FilmSenseStudio.Analysis.AdditionalParamKind.ExitRetardanceAtWavelength);
+        return kinds.ToArray();
     }
 
     /// <summary>Wavelength-dependent kinds ask for their reference wavelength here (prefilled with
@@ -124,6 +176,8 @@ public sealed partial class ResultsPanel : UserControl
                 DefaultButton = ContentDialogButton.Primary,
                 XamlRoot = XamlRoot,
             };
+            SelectAllOnFocus.Attach(box);
+            dialog.PrimaryButtonClick += (_, _) => NumberBoxCommit.Commit(box);   // Enter fires before NumberBox publishes its text
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
 
             wl = double.IsFinite(box.Value) && box.Value > 0 ? box.Value : vm.DerivedWavelength;
@@ -199,7 +253,27 @@ public sealed partial class ResultsPanel : UserControl
     /// Apply buttons. No Apply-All: the findings share one converged context — applying one
     /// invalidates the others, so the flow is apply → re-fit → re-run.</summary>
     private async void ModelReport_Click(object sender, RoutedEventArgs e)
-        => await ShowModelReportDialogAsync(autoRun: true);
+    {
+        // The validation judges a layer model (thicknesses, n,k, the structure): a retarder or polarizer model has none.
+        if (FilmSenseStudio.Services.AppServices.Analysis.IsElementMode)
+        {
+            await new ContentDialog
+            {
+                Title = "Model Validation",
+                Content = new TextBlock
+                {
+                    Text = "Model validation checks layer models. A retarder or polarizer model is judged by its fit: " +
+                           "the RMSE and the error bars in Results.",
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                CloseButtonText = "OK",
+                XamlRoot = XamlRoot,
+            }.ShowAsync();
+            return;
+        }
+
+        await ShowModelReportDialogAsync(autoRun: true);
+    }
 
     /// <summary>The Model report dialog. autoRun starts the assessment as soon as the dialog opens.</summary>
     internal async Task ShowModelReportDialogAsync(bool autoRun)
@@ -263,13 +337,23 @@ public sealed partial class ResultsPanel : UserControl
         Grid.SetColumn(close, 1);
         bottom.Children.Add(close);
 
-        using var cts = new CancellationTokenSource();
+        // Not disposed with the dialog: a run started here (Add data's Auto MSA, the report after it) still reads its
+        // token after the dialog is closed, and the close cancels it.
+        var cts = new CancellationTokenSource();
         dialog.Closed += (_, _) => { try { cts.Cancel(); } catch { } };
         bool running = false;
+        // the tool buttons wait while an Apply or Refit runs
+        void ToolsEnabled(bool on) { foreach (var b in tools.Children.OfType<Button>()) b.IsEnabled = on; }
 
         async Task RunAsync(ContentDialog d, bool autoCorrect)
         {
             if (running) return;
+            if (session.IsBusy)
+            {
+                // the clones would be taken from a model a fit is still changing
+                progressText.Text = "A fit is running. Open the report again when it has finished.";
+                return;
+            }
             running = true;
             d.IsPrimaryButtonEnabled = false;
             d.IsSecondaryButtonEnabled = false;
@@ -293,7 +377,7 @@ public sealed partial class ResultsPanel : UserControl
                     }
 
                     RenderCorrectionSummary(resultHost, result);
-                    RenderReportWithSamples(resultHost, result.FinalReport, session);
+                    RenderReportWithSamples(resultHost, result.FinalReport, session, ToolsEnabled);
                 }
                 else
                 {
@@ -305,12 +389,13 @@ public sealed partial class ResultsPanel : UserControl
                         return;
                     }
 
-                    RenderReportWithSamples(resultHost, report, session);
+                    RenderReportWithSamples(resultHost, report, session, ToolsEnabled);
                 }
             }
             catch (OperationCanceledException)
             {
-                // dialog closed mid-run
+                // the dialog closed mid-run, or the session stopped the run because new data arrived
+                if (!cts.IsCancellationRequested) progressText.Text = NewDataStoppedText;
             }
             catch (System.Exception ex)
             {
@@ -350,6 +435,13 @@ public sealed partial class ResultsPanel : UserControl
             }
             catch (OperationCanceledException)
             {
+                if (cts.IsCancellationRequested) return;   // the dialog is closing
+                // The session stopped Auto MSA because new data arrived: give the dialog back, saying why.
+                tools.Visibility = Visibility.Visible;
+                progressBar.Visibility = Visibility.Collapsed;
+                dialog.IsPrimaryButtonEnabled = true;
+                dialog.IsSecondaryButtonEnabled = true;
+                progressText.Text = NewDataStoppedText;
                 return;
             }
             catch (System.Exception ex)
@@ -381,6 +473,9 @@ public sealed partial class ResultsPanel : UserControl
     /// <summary>The open Model report's Add-data handler (sets up the multi-sample fit and re-runs the report in
     /// place). Null when no report is open.</summary>
     private Func<int, Task> _addDataInReport;
+
+    /// <summary>Shown when the session stops the report's run because new data arrived (a measurement or a file).</summary>
+    private const string NewDataStoppedText = "Stopped: new data arrived. Run the report again for the current data.";
 
     /// <summary>What auto-correct changed, round by round, above the final report.</summary>
     private static void RenderCorrectionSummary(StackPanel host, FilmSenseStudio.Analysis.ModelCorrectionResult result)
@@ -415,13 +510,14 @@ public sealed partial class ResultsPanel : UserControl
     }
 
     /// <summary>The report, with a sample picker for a multi-sample analysis: the joint fit first, then each sample
-    /// evaluated on its own.</summary>
+    /// evaluated on its own. <paramref name="toolsEnabled"/> turns the dialog's tool buttons off while an Apply runs.</summary>
     private void RenderReportWithSamples(StackPanel host, FilmSenseStudio.Analysis.ModelReport report,
-        FilmSenseStudio.Analysis.AnalysisSession session)
+        FilmSenseStudio.Analysis.AnalysisSession session, Action<bool>? toolsEnabled = null)
     {
+        var applies = new ReportApplies { ToolsEnabled = toolsEnabled };
         if (report.PerSample is not { Count: > 0 } per)
         {
-            RenderModelReport(host, report, session);
+            RenderModelReport(host, report, session, target: new ApplyTarget(report, null, applies));
             return;
         }
 
@@ -432,8 +528,9 @@ public sealed partial class ResultsPanel : UserControl
         // "Element is already the child of another element").
         // The overall grade first (user): the joint fit's RMSE and error bars, no plots; then each sample (a film
         // whose optics are all shared shows the joint index band there).
-        var reports = new[] { ($"Overall ({per.Count} samples): grade {report.Grade}", report) }
-            .Concat(per.Select(smp => ($"{smp.Label}: grade {smp.Report.Grade}", smp.Report))).ToList();
+        // each with the sample its Apply buttons act on (none for the joint fit: the active sample's model)
+        var reports = new[] { ($"Overall ({per.Count} samples): grade {report.Grade}", report, (FilmSenseStudio.Data.SampleEntry?)null) }
+            .Concat(per.Select(smp => ($"{smp.Label}: grade {smp.Report.Grade}", smp.Report, smp.Source))).ToList();
         var view = new StackPanel { Spacing = 10 };
         host.Children.Add(view);
 
@@ -442,7 +539,7 @@ public sealed partial class ResultsPanel : UserControl
             var bar = new StackPanel { Spacing = 2 };
             var pickRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             var pick = new ComboBox { MinWidth = 380, VerticalAlignment = VerticalAlignment.Center };
-            foreach (var (label, _) in reports) pick.Items.Add(label);
+            foreach (var (label, _, _) in reports) pick.Items.Add(label);
             pick.SelectedIndex = selected;
             pick.SelectionChanged += (_, _) =>
             {
@@ -466,7 +563,8 @@ public sealed partial class ResultsPanel : UserControl
             view.Children.Clear();
             try
             {
-                RenderModelReport(view, reports[i].Item2, session, Picker(i), plots: i > 0);
+                RenderModelReport(view, reports[i].Item2, session, Picker(i), plots: i > 0,
+                    target: new ApplyTarget(reports[i].Item2, reports[i].Item3, applies));
             }
             catch (System.Exception ex)
             {
@@ -481,8 +579,10 @@ public sealed partial class ResultsPanel : UserControl
     }
 
     private void RenderModelReport(StackPanel host, FilmSenseStudio.Analysis.ModelReport report,
-        FilmSenseStudio.Analysis.AnalysisSession session, FrameworkElement leftHeader = null, bool plots = true)
+        FilmSenseStudio.Analysis.AnalysisSession session, FrameworkElement leftHeader = null, bool plots = true,
+        ApplyTarget? target = null)
     {
+        target ??= new ApplyTarget(report, null, new ReportApplies());
         // Wide layout: the verdict and its reasons on the left, the n,k range and thickness uniqueness on the right,
         // the details underneath.
         var columns = new Grid { ColumnSpacing = 24 };
@@ -569,7 +669,7 @@ public sealed partial class ResultsPanel : UserControl
 
         // ---- the result and the grading criteria (older reports: the summary bullets) ----
         if (report.Checks is { Count: > 0 })
-            RenderGradeCriteria(host, report, session);
+            RenderGradeCriteria(host, report, session, target);
         else
         foreach (var b in report.Summary ?? Array.Empty<FilmSenseStudio.Analysis.ReportBullet>())
         {
@@ -625,7 +725,7 @@ public sealed partial class ResultsPanel : UserControl
             row.Children.Add(body);
             if (b.Action != null)
             {
-                var btn = MakeApplyButton(b.Action, body, session);
+                var btn = MakeApplyButton(b.Action, body, session, target);
                 Grid.SetColumn(btn, 2);
                 row.Children.Add(btn);
             }
@@ -703,7 +803,7 @@ public sealed partial class ResultsPanel : UserControl
 
             if (f.Action != null)
             {
-                var apply = MakeApplyButton(f.Action, body, session);
+                var apply = MakeApplyButton(f.Action, body, session, target);
                 Grid.SetColumn(apply, 2);
                 row.Children.Add(apply);
             }
@@ -776,7 +876,7 @@ public sealed partial class ResultsPanel : UserControl
     /// one line, and the method behind the info button. Each row's tooltip explains it.
     /// </summary>
     private void RenderGradeCriteria(StackPanel host, FilmSenseStudio.Analysis.ModelReport report,
-        FilmSenseStudio.Analysis.AnalysisSession session)
+        FilmSenseStudio.Analysis.AnalysisSession session, ApplyTarget target)
     {
         var secondary = Application.Current.Resources["TextFillColorSecondaryBrush"] as Microsoft.UI.Xaml.Media.Brush;
         var semi = Microsoft.UI.Text.FontWeights.SemiBold;
@@ -826,14 +926,14 @@ public sealed partial class ResultsPanel : UserControl
         host.Children.Add(titleRow);
 
         var table = new StackPanel { Spacing = 4 };
-        foreach (var c in failed) table.Children.Add(CheckRowView(c, c.Cap == report.Grade, session, secondary));
+        foreach (var c in failed) table.Children.Add(CheckRowView(c, c.Cap == report.Grade, session, secondary, target));
         host.Children.Add(table);
 
         // ---- the criteria met, folded ----
         if (met.Count > 0)
         {
             var list = new StackPanel { Spacing = 4 };
-            foreach (var c in met) list.Children.Add(CheckRowView(c, false, session, secondary));
+            foreach (var c in met) list.Children.Add(CheckRowView(c, false, session, secondary, target));
             int applicable = met.Count(c => !c.NotApplicable);
             var fold = new Expander
             {
@@ -866,7 +966,7 @@ public sealed partial class ResultsPanel : UserControl
     /// and its limits; a failed criterion's fix on the right; notes (the other structures) on a second line. The
     /// explanation is the row's tooltip.</summary>
     private FrameworkElement CheckRowView(FilmSenseStudio.Analysis.GradeCheck c, bool emphasized,
-        FilmSenseStudio.Analysis.AnalysisSession session, Microsoft.UI.Xaml.Media.Brush secondary)
+        FilmSenseStudio.Analysis.AnalysisSession session, Microsoft.UI.Xaml.Media.Brush secondary, ApplyTarget target)
     {
         var row = new Grid { ColumnSpacing = 8 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
@@ -945,7 +1045,7 @@ public sealed partial class ResultsPanel : UserControl
             Grid.SetColumn(feedback, 1);
             Grid.SetColumnSpan(feedback, 3);
             row.Children.Add(feedback);
-            var btn = MakeApplyButton(c.Action, feedback, session);
+            var btn = MakeApplyButton(c.Action, feedback, session, target);
             btn.MinWidth = 0;
             btn.Padding = new Thickness(8, 2, 8, 2);
             btn.VerticalAlignment = VerticalAlignment.Center;
@@ -1222,13 +1322,71 @@ public sealed partial class ResultsPanel : UserControl
         Margin = new Thickness(0, 2, 0, 0),
     };
 
+    /// <summary>
+    /// The Apply buttons of one rendered report. One runs at a time. Once one has changed the model, the others refer to
+    /// layer positions and parameter keys of a model that is gone, so they wait for the report to run again; Refit and Add
+    /// data stay, as they act on the model as it is now.
+    /// </summary>
+    private sealed class ReportApplies
+    {
+        private readonly List<(Button Button, bool KeepWhenStale)> _buttons = new();
+        private readonly HashSet<Button> _done = new();
+
+        /// <summary>Turns the dialog's tool buttons on and off around a run (null: none).</summary>
+        public Action<bool>? ToolsEnabled { get; init; }
+
+        public bool Running { get; private set; }
+
+        public void Add(Button b, bool keepWhenStale)
+        {
+            _buttons.Add((b, keepWhenStale));
+            Show(b, keepWhenStale);
+        }
+
+        public void Begin()
+        {
+            Running = true;
+            ToolsEnabled?.Invoke(false);
+            foreach (var (b, keep) in _buttons) Show(b, keep);
+        }
+
+        /// <summary>The run of <paramref name="b"/> ended: it is used up when <paramref name="done"/>, and the other buttons
+        /// go stale when it changed the model.</summary>
+        public void End(Button b, bool done, bool changedModel)
+        {
+            Running = false;
+            if (done) _done.Add(b);
+            if (changedModel) _stale = true;
+            ToolsEnabled?.Invoke(true);
+            foreach (var (x, keep) in _buttons) Show(x, keep);
+        }
+
+        private bool _stale;
+
+        private void Show(Button b, bool keepWhenStale)
+        {
+            bool stale = _stale && !keepWhenStale && !_done.Contains(b);
+            b.IsEnabled = !Running && !stale && !_done.Contains(b);
+            if (stale) ToolTipService.SetToolTip(b, "The model has changed: run the report again.");
+        }
+    }
+
+    /// <summary>What an Apply button of a rendered report acts on: the report (the model structure its actions refer to),
+    /// the sample whose report it is (null: the active sample's model) and the buttons it runs one at a time with.</summary>
+    private sealed record ApplyTarget(FilmSenseStudio.Analysis.ModelReport Report, FilmSenseStudio.Data.SampleEntry? Source,
+        ReportApplies Applies);
+
     /// <summary>The one-click fix of a finding or summary line. Refit runs the fit; Add data appends datasets and makes
-    /// film thickness per-sample, then fits; anything else changes the model and asks for a refit.</summary>
+    /// film thickness per-sample, then fits; anything else changes the model of the sample the report is of (all samples'
+    /// for a structure change) and asks for a refit.</summary>
     private Button MakeApplyButton(FilmSenseStudio.Analysis.ReportAction action, StackPanel body,
-        FilmSenseStudio.Analysis.AnalysisSession session)
+        FilmSenseStudio.Analysis.AnalysisSession session, ApplyTarget target)
     {
         bool addData = action.Kind == FilmSenseStudio.Analysis.ReportActionKind.AddDataForMsa;
+        bool refit = action.Kind == FilmSenseStudio.Analysis.ReportActionKind.RefitModel;
         var apply = new Button { Content = addData ? "Add data…" : "Apply", MinWidth = 68, VerticalAlignment = VerticalAlignment.Top };
+        var applies = target.Applies;
+        applies.Add(apply, keepWhenStale: addData || refit);
         void Note(string text) => body.Children.Add(new TextBlock
         {
             Text = text, FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
@@ -1236,34 +1394,79 @@ public sealed partial class ResultsPanel : UserControl
 
         apply.Click += async (_, _) =>
         {
+            if (applies.Running) return;
+            // One change at a time: a fit (this report's Refit, Auto MSA) or an extraction is still changing the model.
+            if (session.IsBusy) { Note(FilmSenseStudio.Analysis.AnalysisSession.BusyMessage); return; }
             if (addData)
             {
-                var paths = await PickDataFilesAsync();
-                if (paths.Count == 0) return;
-                int added;
-                try { added = session.AppendFsData(paths); }
-                catch (System.Exception ex) { Note(ex.Message); return; }
-                if (added == 0) { Note("No data could be read from the selected file(s)."); return; }
-                apply.IsEnabled = false;
-                if (_addDataInReport is { } run) await run(added);
+                applies.Begin();
+                bool appended = false;
+                try
+                {
+                    var paths = await PickDataFilesAsync();
+                    if (paths.Count == 0) return;
+                    if (session.IsBusy) { Note(FilmSenseStudio.Analysis.AnalysisSession.BusyMessage); return; }   // started while picking
+                    int added;
+                    try { added = session.AppendFsData(paths); }
+                    catch (System.Exception ex) { Note(ex.Message); return; }
+                    if (added == 0) { Note("No data could be read from the selected file(s)."); return; }
+                    appended = true;
+                    applies.End(apply, done: true, changedModel: true);
+                    if (_addDataInReport is { } run) await run(added);   // sets up the multi-sample fit and runs the report again
+                }
+                finally
+                {
+                    if (!appended) applies.End(apply, done: false, changedModel: false);
+                }
                 return;
             }
 
-            bool ok;
-            apply.IsEnabled = false;
-            if (action.Kind == FilmSenseStudio.Analysis.ReportActionKind.RefitModel)
+            // Every other action refers to the model the report was made on, and to the sample whose report it is.
+            var source = refit ? null : target.Source;
+            if (!refit && !session.IsReportCurrent(target.Report))
             {
-                await session.FitAsync();
-                ok = true;
+                Note("The model has changed since this report. Run the report again.");
+                return;
             }
-            else
+
+            int sampleIndex = source == null ? -1 : session.Store.Samples.IndexOf(source);
+            if (source != null && sampleIndex < 0)
             {
-                ok = session.ApplyReportAction(action);
+                Note("This sample is no longer in the analysis.");
+                return;
+            }
+
+            bool ok = false;
+            applies.Begin();
+            try
+            {
+                if (refit)
+                {
+                    // The analysis window and unticked LEDs, as the Fit button fits (FitAsync's default).
+                    ok = (await session.FitAsync()).Succeeded;
+                }
+                else
+                {
+                    if (source != null && !ReferenceEquals(source, session.Store.ActiveSample)) session.SwitchActiveSample(sampleIndex);
+                    ok = session.ApplyReportAction(action, target.Report);
+                }
+            }
+            catch (System.Exception ex)
+            {
+                FilmSenseStudio.Services.AppLog.Error(refit ? "Report refit failed" : "Report action failed", ex);
+                Note(ex.Message);
+            }
+            finally
+            {
+                applies.End(apply, done: true, changedModel: ok && !refit);
             }
 
             apply.Content = ok ? "Applied" : "Failed";
-            if (ok && action.Kind != FilmSenseStudio.Analysis.ReportActionKind.RefitModel)
-                Note("Applied. Fit, then run the report again.");
+            if (ok && !refit)
+            {
+                string? name = source == null ? null : string.IsNullOrEmpty(source.Label) ? source.FileName : source.Label;
+                Note(name == null ? "Applied. Fit, then run the report again." : $"Applied to {name}. Fit, then run the report again.");
+            }
         };
         return apply;
     }
@@ -1428,6 +1631,12 @@ public sealed partial class ResultsPanel : UserControl
         {
             args.Cancel = true;   // keep the dialog open; results render inside it
             if (running) return;
+            if (session.IsBusy)
+            {
+                statusText.Text = FilmSenseStudio.Analysis.AnalysisSession.BusyMessage;
+                statusText.Visibility = Visibility.Visible;
+                return;
+            }
 
             NumberBoxCommit.CommitAll(d.Content as DependencyObject);   // Enter fires before NumberBox publishes its text
             if (paramCombo.SelectedItem is not ComboBoxItem { Tag: string raw }) return;
@@ -1527,21 +1736,58 @@ public sealed partial class ResultsPanel : UserControl
     private async void CorrelationMatrix_Click(object sender, RoutedEventArgs e)
     {
         var session = FilmSenseStudio.Services.AppServices.Analysis;
+        if (session.IsBusy)
+        {
+            await ShowSimpleMessageAsync("Correlation matrix", FilmSenseStudio.Analysis.AnalysisSession.BusyMessage);
+            return;
+        }
+
+        // The dialog opens at once with a progress ring (the Jacobian takes a moment, and the dialog keeps the model from
+        // being edited meanwhile); the matrix fills in when it is ready.
+        string? copyText = null;
+        var dialog = new ContentDialog
+        {
+            Title = "Correlation matrix",
+            Content = new ProgressRing { IsActive = true, Width = 48, Height = 48, Margin = new Thickness(80) },
+            PrimaryButtonText = "Copy Data",
+            IsPrimaryButtonEnabled = false,
+            CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot,
+        };
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            args.Cancel = true;   // stay open after copying
+            if (copyText == null) return;
+            var pkg = new DataPackage();
+            pkg.SetText(copyText);
+            Clipboard.SetContent(pkg);
+        };
+        var shown = dialog.ShowAsync();
 
         (string[] Names, double[,] Rho)? corr = null;
+        string? failure = null;
         try
         {
-            corr = await Task.Run(() => session.ComputeFitCorrelation());
+            corr = await session.ComputeFitCorrelationAsync();   // the clones are taken here, only the Jacobian on a worker
         }
-        catch
+        catch (Exception ex)
         {
-            // fall through to the message below
+            FilmSenseStudio.Services.AppLog.Error("Correlation matrix failed", ex);
+            failure = ex.Message;
         }
 
         if (corr == null)
         {
-            await ShowSimpleMessageAsync("Correlation matrix",
-                "Needs data and at least TWO fit-enabled parameters (check their Fit boxes). The matrix shows how strongly each pair of parameters trades against the other in the fit.");
+            dialog.Content = new TextBlock
+            {
+                Text = failure != null
+                    ? $"The correlation matrix could not be computed: {failure}"
+                    : "Needs data and at least TWO fit-enabled parameters (check their Fit boxes). The matrix shows how strongly each pair of parameters trades against the other in the fit.",
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 640,
+            };
+            await shown;
             return;
         }
 
@@ -1682,33 +1928,20 @@ public sealed partial class ResultsPanel : UserControl
             });
         }
 
-        var dialog = new ContentDialog
+        var tsvOut = new StringBuilder();
+        tsvOut.Append("Parameter");
+        for (int j = 0; j < n; j++) tsvOut.Append('\t').Append(compact[j]);
+        tsvOut.AppendLine();
+        for (int i = 0; i < n; i++)
         {
-            Title = "Correlation matrix",
-            Content = content,
-            PrimaryButtonText = "Copy Data",
-            CloseButtonText = "Close",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = XamlRoot,
-        };
-        dialog.PrimaryButtonClick += (_, args) =>
-        {
-            args.Cancel = true;   // stay open after copying
-            var tsvOut = new StringBuilder();
-            tsvOut.Append("Parameter");
-            for (int j = 0; j < n; j++) tsvOut.Append('\t').Append(compact[j]);
+            tsvOut.Append(compact[i]);
+            for (int j = 0; j < n; j++) tsvOut.Append('\t').Append(rho[i, j].ToString("0.000"));
             tsvOut.AppendLine();
-            for (int i = 0; i < n; i++)
-            {
-                tsvOut.Append(compact[i]);
-                for (int j = 0; j < n; j++) tsvOut.Append('\t').Append(rho[i, j].ToString("0.000"));
-                tsvOut.AppendLine();
-            }
-            var pkg = new DataPackage();
-            pkg.SetText(tsvOut.ToString());
-            Clipboard.SetContent(pkg);
-        };
+        }
+        copyText = tsvOut.ToString();
 
-        await dialog.ShowAsync();
+        dialog.Content = content;
+        dialog.IsPrimaryButtonEnabled = true;
+        await shown;
     }
 }

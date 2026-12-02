@@ -82,6 +82,11 @@ public sealed partial class AnalysisPanel : UserControl
         // e.g. 1.30000004); the bound AngleOffset value itself keeps full precision.
         AngleOffsetBox.NumberFormatter = MakeOffsetFormatter();
 
+        // The model options' value boxes: Shift+wheel nudges, a plain wheel scrolls the panel, a click selects the value.
+        NumberBox[] optionBoxes = { NonUniformityBox, AngleSpreadBox, BacksidePercentBox, AngleOffsetBox, DeltaOffset1Box, DeltaOffset2Box, IntensityFitWeightBox };
+        ShiftWheel.Attach(optionBoxes);
+        SelectAllOnFocus.Attach(optionBoxes);
+
         // Flyout content is not in the panel's visual tree, so give the Options menu its context.
         OptionsFlyoutPanel.DataContext = _vm;
 
@@ -91,6 +96,9 @@ public sealed partial class AnalysisPanel : UserControl
         {
             if (e.PropertyName == nameof(SystemModelViewModel.IsActive)) UpdateSystemModeUi();
         };
+        // A Mueller element model (retarder, polarizer): its editor replaces the layer stack too.
+        ElementPanelHost.Content = new ElementEditorView();
+        Services.AppServices.Analysis.ModelChanged += (_, _) => DispatcherQueue.TryEnqueue(UpdateSystemModeUi);
         UpdateSystemModeUi();
 
         Loaded += OnLoaded;
@@ -402,12 +410,19 @@ public sealed partial class AnalysisPanel : UserControl
     {
         args.Handled = true;
         if (sender is not FrameworkElement fe || CellRow(fe) is not { NotCoupled: true } row) return;
-        if (CtrlDown()) { row.IsMSA = !row.IsMSA; AfterMsaToggled(row.Name, row.IsMSA); }
-        else row.Fit = !row.Fit;
+        if (!CtrlDown()) row.Fit = !row.Fit;
+        else if (!CanToggleMsa(row.IsMSA)) _vm.FitStatus = MsaNeedsSamples;
+        else { row.IsMSA = !row.IsMSA; AfterMsaToggled(row.Name, row.IsMSA); }
     }
 
     private static bool CtrlDown() => Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control)
         .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+    /// <summary>A parameter becomes multi-sample (MSA) only while several samples are loaded (the MSA toggles show only
+    /// then); one that already is can still be switched back.</summary>
+    private static bool CanToggleMsa(bool isMsa) => isMsa || Services.AppServices.Analysis.IsMultiSample;
+
+    private const string MsaNeedsSamples = "Multi-sample (MSA) needs several samples loaded.";
 
     /// <summary>Ctrl+right-click switched a parameter's multi-sample (MSA) designation: the samples follow it.</summary>
     private void AfterMsaToggled(string name, bool msa)
@@ -461,8 +476,9 @@ public sealed partial class AnalysisPanel : UserControl
         if (sender is not FrameworkElement { DataContext: LayerRowViewModel row }) return;
         args.Handled = true;   // the thickness's own right-click, not the layer menu
         if (!row.ThicknessNotCoupled) return;
-        if (CtrlDown()) { row.ThicknessIsMSA = !row.ThicknessIsMSA; AfterMsaToggled($"{row.Name} thickness", row.ThicknessIsMSA); }
-        else row.ThicknessFit = !row.ThicknessFit;
+        if (!CtrlDown()) row.ThicknessFit = !row.ThicknessFit;
+        else if (!CanToggleMsa(row.ThicknessIsMSA)) _vm.FitStatus = MsaNeedsSamples;
+        else { row.ThicknessIsMSA = !row.ThicknessIsMSA; AfterMsaToggled($"{row.Name} thickness", row.ThicknessIsMSA); }
     }
 
     /// <summary>The tutorial's thickness steps point at the film's thickness on its row (its value and its fit).</summary>
@@ -635,10 +651,11 @@ public sealed partial class AnalysisPanel : UserControl
         foreach (var d in intData) foreach (var a in d.AnglesOfIncidence) angleSet.Add(a);
         var allAngles = angleSet.ToList();
 
-        // An angle is "active" if any dataset selects it; if no dataset has a selection, all are active.
-        bool anySelected = ellData.Any(d => d.SelectedAngles.Count > 0) || intData.Any(d => d.SelectedAngles.Count > 0);
-        bool IsActive(double a) => !anySelected
-            || ellData.Any(d => d.SelectedAngles.Contains(a)) || intData.Any(d => d.SelectedAngles.Contains(a));
+        // An angle is "active" if a dataset that has it fits it: one with no selection fits all its angles.
+        var angleSets = ellData.Select(d => (d.AnglesOfIncidence, d.SelectedAngles))
+            .Concat(intData.Select(d => (d.AnglesOfIncidence, d.SelectedAngles))).ToList();
+        bool IsActive(double a) => angleSets.Any(s => s.AnglesOfIncidence.Contains(a)
+            && (s.SelectedAngles.Count == 0 || s.SelectedAngles.Contains(a)));
 
         // Angles as check boxes. A single angle is shown ticked and disabled: the fit cannot drop its
         // only angle (a fitted correction goes in the Analysis panel's Options -> Angle offset).
@@ -655,6 +672,25 @@ public sealed partial class AnalysisPanel : UserControl
                 anglePanel.Children.Add(cb);
             }
             card.Children.Add(anglePanel);
+        }
+        if (angleChecks.Count > 0)
+        {
+            // A dataset with none of its angles ticked would be fit at all of them (no selection means all), so its
+            // last ticked angle can't be unticked, as with a single angle.
+            void LockLastAngles()
+            {
+                var ticked = angleChecks.Where(x => x.Box.IsChecked == true).Select(x => x.Angle).ToList();
+                foreach (var (a, box) in angleChecks)
+                    box.IsEnabled = box.IsChecked != true || !angleSets.Any(s => s.AnglesOfIncidence.Contains(a)
+                        && s.AnglesOfIncidence.Where(ticked.Contains).All(t => t == a));
+            }
+            foreach (var (_, box) in angleChecks)
+            {
+                box.Checked += (_, _) => LockLastAngles();
+                box.Unchecked += (_, _) => LockLastAngles();
+            }
+            LockLastAngles();
+            card.Children.Add(Note("Unticked angles are left out of the fit. Each data set keeps at least one."));
         }
 
         var (fullMin, fullMax) = session.FullMeasuredWavelengthSpan();
@@ -892,15 +928,16 @@ public sealed partial class AnalysisPanel : UserControl
     }
 
     /// <summary>
-    /// Shift+wheel over a layer row (or the roughness slot) nudges that layer's thickness and selects it;
-    /// same steps as the Layer Parameters thickness box (Shift standard, Ctrl+Shift finer, Alt+Shift
-    /// coarser, scaled by the scroll-sensitivity setting). A plain wheel keeps scrolling the list.
+    /// Shift+wheel over a layer row (or the roughness slot) nudges that layer's thickness in nm, whatever unit it is
+    /// shown in: Shift 10 nm, Ctrl+Shift 1 nm, Alt+Shift 100 nm (scaled by the scroll-sensitivity setting), never below
+    /// 0. It doesn't select the row: the parameters opening under it would move the rows under the pointer, and the
+    /// next notches would change something else. The substrate (mm thick) isn't nudged. A plain wheel keeps scrolling.
     /// </summary>
     private void LayerRow_PointerWheelChanged(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
         if (sender is not FrameworkElement fe) return;
         var row = fe.DataContext as LayerRowViewModel ?? (fe.DataContext as LayerStackViewModel)?.RoughnessRow;
-        if (row is not { ShowThickness: true, ThicknessNotCoupled: true }) return;
+        if (row is not { ShowThickness: true, ThicknessNotCoupled: true, IsSubstrate: false }) return;
 
         var mods = e.KeyModifiers;
         if (StepMultiplier(
@@ -912,9 +949,9 @@ public sealed partial class AnalysisPanel : UserControl
         int delta = e.GetCurrentPoint(fe).Properties.MouseWheelDelta;
         if (delta == 0) return;
 
-        const double small = 1.0;   // the thickness box's SmallChange
-        _vm.SelectedRow = row;
-        row.ThicknessValue += Math.Sign(delta) * mult * small * Services.ScrollSensitivity.Multiplier;
+        const double stepNm = 1.0;   // the thickness box's SmallChange, in nm
+        double nm = row.ThicknessParam.Value + Math.Sign(delta) * mult * stepNm * Services.ScrollSensitivity.Multiplier;
+        row.ThicknessValue = Services.UnitConverter.ThicknessToDisplay(Math.Max(0, nm));
         e.Handled = true;
     }
 
@@ -1052,7 +1089,7 @@ public sealed partial class AnalysisPanel : UserControl
             return tb;
         }
 
-        // The Options "Significant digits" setting dictates the precision here.
+        // The Options "Decimal places" setting dictates the precision here (as significant digits: see ModelStackLines).
         var layers = ModelStackLines.Build(model, Services.UnitSettings.Current.Decimals);
 
         var stack = new StackPanel { Width = 470 * s };
@@ -1159,8 +1196,8 @@ public sealed partial class AnalysisPanel : UserControl
 
         // Overlay this layer's optical constants on the n/k plot for comparison (and clear all overlays).
         // Added first so every layer (including Void/EMA roughness, which has no anisotropy/gradient
-        // toggle) still gets these items.
-        var addCompare = new MenuFlyoutItem { Text = "Add optical properties to plot", Icon = new FontIcon { Glyph = "" } };
+        // toggle) still gets these items. The overlay takes front-stack layers only: off for a backside film.
+        var addCompare = new MenuFlyoutItem { Text = "Add optical properties to plot", Icon = new FontIcon { Glyph = "" }, IsEnabled = !row.IsBackside };
         addCompare.Click += (_, _) => _vm.AddNkComparison(row);
         menu.Items.Add(addCompare);
 
@@ -1339,19 +1376,20 @@ public sealed partial class AnalysisPanel : UserControl
                 menu.Items.Add(MakeDirectionSubmenu(row, "Set extraordinary (Z) material", isZ: true));
         }
 
-        // n,k extraction: exactly two entries, both at the top level.
-        //   Create Dispersion Model = the full automated B-spline pipeline (transparent Cauchy anchor ->
+        // n,k extraction: exactly two entries, both at the top level (front-stack layers only: off for a backside film).
+        //   Automatic dispersion model = the full automated B-spline pipeline (transparent Cauchy anchor ->
         //   KK B-spline -> auto-oscillator -> fit -> try alternate models).
         //   Raw NK Fit = the point-by-point inversion alone, no oscillator stage.
         // The older extraction variants (per-wavelength pipeline, misfit refine, B-spline convert)
         // remain in the view-model but are no longer surfaced here.
+        // Build dispersion model = the oscillator editor on a new model (by hand; any layer).
         menu.Items.Add(new MenuFlyoutSeparator());
 
         var createDispersion = new MenuFlyoutItem
         {
-            Text = "Create Dispersion Model...",
+            Text = "Automatic dispersion model (B-spline)...",
             Icon = new FontIcon { Glyph = "\uE9D9" },
-            IsEnabled = _vm.CanPointByPoint,
+            IsEnabled = _vm.CanPointByPoint && !row.IsBackside,
         };
         createDispersion.Click += async (_, _) =>
         {
@@ -1361,14 +1399,14 @@ public sealed partial class AnalysisPanel : UserControl
         };
         menu.Items.Add(createDispersion);
 
-        var rawNk = new MenuFlyoutItem { Text = "Raw NK Fit", IsEnabled = _vm.CanPointByPoint };
+        var rawNk = new MenuFlyoutItem { Text = "Raw NK Fit", IsEnabled = _vm.CanPointByPoint && !row.IsBackside };
         rawNk.Click += async (_, _) => await _vm.ExtractNkAsync(row);
         menu.Items.Add(rawNk);
 
         menu.Items.Add(new MenuFlyoutSeparator());
         var createDisp = new MenuFlyoutItem
         {
-            Text = "Create dispersion model...",
+            Text = "Build dispersion model (oscillator editor)...",
             Icon = new FontIcon { Glyph = "\uE943" },
         };
         createDisp.Click += async (_, _) => await OpenOscillatorEditorAsync(row, createFresh: true);
@@ -1774,7 +1812,8 @@ public sealed partial class AnalysisPanel : UserControl
             return;
         }
 
-        var item = new MenuFlyoutItem { Text = "Graph Optical Properties", Icon = new FontIcon { Glyph = "\uE9D9" } };
+        // front-stack layers only, as the layer menu's n,k items
+        var item = new MenuFlyoutItem { Text = "Graph Optical Properties", Icon = new FontIcon { Glyph = "\uE9D9" }, IsEnabled = !grp.Owner.IsBackside };
         item.Click += (_, _) => _vm.GraphDirectionOpticalProperties(grp.Owner, grp.IsZ);
         menu.Items.Add(item);
 
@@ -1847,6 +1886,7 @@ public sealed partial class AnalysisPanel : UserControl
         _stepWheelHandler ??= StepNumberBox_PointerWheelChanged;
         nb.RemoveHandler(UIElement.PointerWheelChangedEvent, _stepWheelHandler); // avoid double-attach on rebuild
         nb.AddHandler(UIElement.PointerWheelChangedEvent, _stepWheelHandler, handledEventsToo: true);
+        ShiftWheel.KeepPlainWheelScrolling(nb);   // and a plain wheel never steps it, focused or not
 
         string? name = nb.Tag as string ?? (nb.DataContext as ParamRowViewModel)?.Name;
         if (string.Equals(name, "A", StringComparison.OrdinalIgnoreCase))
@@ -1875,7 +1915,7 @@ public sealed partial class AnalysisPanel : UserControl
                 (mods & Windows.System.VirtualKeyModifiers.Shift) != 0,
                 (mods & Windows.System.VirtualKeyModifiers.Control) != 0,
                 (mods & Windows.System.VirtualKeyModifiers.Menu) != 0) is not double mult)
-            return; // no Shift: leave the panel scrolling / default NumberBox wheel intact
+            return; // no Shift: the panel scrolls (a focused box doesn't step: see StepNumberBox_Loaded)
 
         int delta = e.GetCurrentPoint(nb).Properties.MouseWheelDelta;
         if (delta == 0) return;
@@ -1893,15 +1933,6 @@ public sealed partial class AnalysisPanel : UserControl
     {
         if (sender is not NumberBox nb) return;
 
-        // '=' (VK_OEM_PLUS, 187): parameter COUPLING — open a picker listing every model parameter;
-        // selecting one couples THIS parameter to it (this one becomes derived and is no longer fit).
-        if ((int)e.Key == 187)
-        {
-            e.Handled = true;
-            OpenCouplingFlyout(nb);
-            return;
-        }
-
         if (e.Key != Windows.System.VirtualKey.Up && e.Key != Windows.System.VirtualKey.Down) return;
 
         // Arrow nudges: park the tutorial coach off the plot so the graph stays visible.
@@ -1918,26 +1949,6 @@ public sealed partial class AnalysisPanel : UserControl
     }
 
     // ---- Parameter coupling ('=' in a value box) --------------------------
-
-    /// <summary>The Parameter behind a value NumberBox: a material param row, or the thickness box.</summary>
-    private (Parameter Param, Action Refresh)? ResolveParamForBox(NumberBox nb)
-    {
-        if (nb.DataContext is ParamRowViewModel row)
-            return (row.Param, row.ApplyEdited);
-        return null;
-    }
-
-    /// <summary>'=' typed in an (uncoupled) value box: open the coupling picker anchored at the box.</summary>
-    private void OpenCouplingFlyout(NumberBox nb)
-    {
-        if (ResolveParamForBox(nb) is not { } target) return;
-
-        // The '=' character may still land in the box's text; restore the numeric text afterwards.
-        DispatcherQueue.TryEnqueue(() =>
-            nb.Text = double.IsNaN(nb.Value) ? string.Empty : nb.Value.ToString(System.Globalization.CultureInfo.CurrentCulture));
-
-        ShowCouplingFlyout(nb, target);
-    }
 
     /// <summary>
     /// Opens the coupling picker for <paramref name="target"/>. In an MSA session the OTHER samples'
@@ -2039,20 +2050,39 @@ public sealed partial class AnalysisPanel : UserControl
 
     /// <summary>The current value of a coupling master by its key (own model, or "@S{i}." another sample / chip).</summary>
     private static double? CouplingMasterValue(string key)
+        => CouplingMaster(key, Services.AppServices.Analysis.Model).Param?.Value;
+
+    /// <summary>The parameter a coupling key names and the model it is in: <paramref name="model"/>, or with "@S{i}."
+    /// another sample's model (a chip's in the System Model). Nulls when there is none.</summary>
+    private static (Parameter? Param, ModelObject? Model) CouplingMaster(string key, ModelObject? model)
     {
         var session = Services.AppServices.Analysis;
-        var model = session.Model;
         string prefix = Optimization.Optimize.CrossSamplePrefix;
         if (key.StartsWith(prefix, StringComparison.Ordinal))
         {
             int dot = key.IndexOf('.', prefix.Length);
-            if (dot < 0 || !int.TryParse(key.AsSpan(prefix.Length, dot - prefix.Length), out int i)) return null;
+            if (dot < 0 || !int.TryParse(key.AsSpan(prefix.Length, dot - prefix.Length), out int i) || i < 0) return (null, null);
             key = key[(dot + 1)..];
             model = session.CurrentSystemModel is { } system && session.SystemActiveChip >= 0
                 ? (i < system.BeamSplitters.Count ? system.BeamSplitters[i].Model : null)
                 : (i < session.Store.Samples.Count ? session.Store.Samples[i].Model : null);
         }
-        return model != null && Optimization.Optimize.CollectAllParamsForModel(model).TryGetValue(key, out var fp) ? fp.Ref.Value : null;
+        return model != null && Optimization.Optimize.CollectAllParamsForModel(model).TryGetValue(key, out var fp) ? (fp.Ref, model) : (null, null);
+    }
+
+    /// <summary>True when following <paramref name="master"/>'s couplings (across samples too) comes back to
+    /// <paramref name="target"/>: coupling the target to it would close a loop that freezes both, neither fitted.</summary>
+    private static bool CouplingLeadsTo(Parameter master, ModelObject? model, Parameter target)
+    {
+        var seen = new HashSet<Parameter>();
+        var m = model;
+        for (Parameter? p = master; p != null && seen.Add(p);)
+        {
+            if (ReferenceEquals(p, target)) return true;
+            if (string.IsNullOrEmpty(p.CoupledTo)) return false;
+            (p, m) = CouplingMaster(p.CoupledTo, m);
+        }
+        return false;
     }
 
     /// <summary>Advanced parameter coupling: any master and a linear or equation-based expression (CouplingDialog).</summary>
@@ -2144,6 +2174,8 @@ public sealed partial class AnalysisPanel : UserControl
             // Model-level params (AngleOffset, backside %, non-uniformity %) are quasi-hidden system
             // parameters: list them only when actually marked for fitting.
             if (kv.Value.LayerIndex < 0 && !kv.Value.Ref.Fit) continue;
+            // One that follows the target (perhaps through others) can't be its master: neither would be fitted.
+            if (CouplingLeadsTo(kv.Value.Ref, model, target)) continue;
             own.Add(Candidate(kv.Key, kv.Value, model));
         }
         groups.Add((null, own));
@@ -2172,7 +2204,10 @@ public sealed partial class AnalysisPanel : UserControl
         target.Param.CoupledTo = key;
         target.Param.CouplingExpression = expression;
         target.Param.Fit = false;    // derived: never an independent fit variable
-        target.Param.IsMSA = false;
+        // A cross-sample ("@S…") coupling is this sample's own: the parameter stays multi-sample, so the other samples
+        // keep their values and Unlink leaves it per sample. A coupling inside the model is the same in every sample.
+        if (!key.StartsWith(Optimization.Optimize.CrossSamplePrefix, StringComparison.Ordinal))
+            target.Param.IsMSA = false;
         AfterCouplingChanged(target.Refresh);
     }
 
@@ -2186,16 +2221,18 @@ public sealed partial class AnalysisPanel : UserControl
 
     /// <param name="anchor">Where the coupling list opens when "=" is typed in the dialog's value box (null: the
     /// expression dialog instead).</param>
-    private async Task EditParameterAsync(Parameter param, Action applyEdited, string unitLabel = "", FrameworkElement? anchor = null)
+    /// <param name="systemValue">A System Model value: multi-sample (MSA) and coupling don't apply to it.</param>
+    private async Task EditParameterAsync(Parameter param, Action applyEdited, string unitLabel = "", FrameworkElement? anchor = null,
+        bool systemValue = false)
     {
         if (param == null) return;
 
-        var dialog = new EditParameterDialog(param, showMsa: true, unitLabel, canCouple: true)
+        var dialog = new EditParameterDialog(param, showMsa: !systemValue && CanToggleMsa(param.IsMSA), unitLabel, canCouple: !systemValue)
         {
             XamlRoot = XamlRoot,
             // "=" in its value box: type a name (or Browse the list by layer); the pick shows in it, and Apply couples.
-            PickCoupling = (box, picked) => ShowCouplingFlyout(box, (param, applyEdited), picked),
-            CouplingChoices = CouplingChoicesFor(param),
+            PickCoupling = systemValue ? null : (box, picked) => ShowCouplingFlyout(box, (param, applyEdited), picked),
+            CouplingChoices = systemValue ? null : CouplingChoicesFor(param),
         };
 
         var result = await dialog.ShowAsync();
@@ -2308,6 +2345,7 @@ public sealed partial class AnalysisPanel : UserControl
 
             var (material, label) = MaterialFileLoader.Load(item.FilePath);
             LayerFactory.DisableFits(material);
+            ClearCoupledTarget(material);
             Analysis.MaterialLibrary.AddRecent(item.FilePath);
             return (material, label);
         }
@@ -2434,6 +2472,15 @@ public sealed partial class AnalysisPanel : UserControl
         return await dlg.ShowAsync() == ContentDialogResult.Primary && combo.SelectedIndex >= 0 ? choices[combo.SelectedIndex] : -1;
     }
 
+    /// <summary>A coupled layer read from a file: its target was a layer of the model it was saved from (perhaps another
+    /// sample), so it is cleared and <see cref="MaybeResolveCoupledAsync"/> asks for the target here.</summary>
+    private static void ClearCoupledTarget(IMaterialModel material)
+    {
+        if (material is not CoupledModel cm) return;
+        cm.TargetLayerIndex = -1;
+        cm.TargetSampleIndex = -1;
+    }
+
     /// <summary>A picked Coupled function (library "Coupled" file) has no target yet: ask the ONE
     /// question (which layer) and wire it. Non-coupled materials pass through untouched.
     /// <paramref name="replacing"/>: the material replaces the selected layer's, which can't be its own target.</summary>
@@ -2509,10 +2556,23 @@ public sealed partial class AnalysisPanel : UserControl
             if (filePath == null) return null;
             if (filePath == Analysis.MaterialLibrary.EmaSentinel)
                 return (LayerFactory.CreateEmaFilm(), "EMA");
-            var (material, label) = MaterialFileLoader.Load(filePath);
+            IMaterialModel material;
+            string label;
+            try
+            {
+                (material, label) = MaterialFileLoader.Load(filePath);
+            }
+            catch (Exception ex)
+            {
+                // As for a search result: say why, and nothing is picked (the AI's prompts then keep its estimate).
+                Services.AppLog.Error($"Material load failed for '{filePath}'", ex);
+                await ShowErrorAsync("Material failed to load", ex.Message);
+                return null;
+            }
 
             // Opened layer files arrive as fixed references: their parameterization fits start OFF.
             LayerFactory.DisableFits(material);
+            ClearCoupledTarget(material);
 
             // USER files only — never for the bundled library (it ships in the install folder;
             // renaming there would break the library, and the install folder must never become
@@ -2520,7 +2580,9 @@ public sealed partial class AnalysisPanel : UserControl
             if (!filePath.StartsWith(Analysis.MaterialLibrary.FolderPath, StringComparison.OrdinalIgnoreCase))
             {
                 Services.LastFolder.Note(filePath);
-                await MaybeOfferFormatUpgradeAsync(filePath, ".nk", "layer");
+                // An FS-1 layer file keeps its name: FS-1 models name their layer files, and the instrument reads them.
+                if (!FsModelImporter.IsLayerFile(filePath))
+                    await MaybeOfferFormatUpgradeAsync(filePath, ".nk", "layer");
             }
 
             return (material, label);
@@ -2559,6 +2621,7 @@ public sealed partial class AnalysisPanel : UserControl
         var dialog = new Dialogs.SimulateDataDialog { XamlRoot = XamlRoot };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
 
+        await EndRunningOperationAsync();   // the simulation is made from the model as the fit leaves it
         try
         {
             var wls = dialog.BuildWavelengths();
@@ -2630,7 +2693,8 @@ public sealed partial class AnalysisPanel : UserControl
         if (recipeClasses.Count > 0) sourceCombo.Items.Add("Recipe: all classes (one file each)");
         // two-layer stacks, after the classes (each on the substrates its recipe lists)
         var recipeStacks = recipe?.Stacks?.Keys.ToList() ?? new List<string>();
-        int stackBase = recipeClasses.Count + 2;   // index of the first "Stack" item
+        // index of the first "Stack" item: after the classes and their "all classes" item (none without classes)
+        int stackBase = 1 + recipeClasses.Count + (recipeClasses.Count > 0 ? 1 : 0);
         string StackSubs(string s) => string.Join(", ", recipe.Stacks[s].Substrates ?? new List<string> { "si" });
         foreach (var s in recipeStacks) sourceCombo.Items.Add($"Stack: {s} ({StackSubs(s)})");
         if (recipeStacks.Count > 0) sourceCombo.Items.Add("Stack: all stacks (one file each)");
@@ -2673,7 +2737,7 @@ public sealed partial class AnalysisPanel : UserControl
                     : "The current model has no Fit parameters with bounds: enable Fit and set Min/Max, or pick a recipe.")
                 : si <= recipeClasses.Count
                     ? $"{recipe.Classes[recipeClasses[si - 1]].Description}\nPhysical ranges from the recipe; nuisances (native oxide, backside, roughness, grading, non-uniformity) and depolarization included."
-                    : si == recipeClasses.Count + 1
+                    : si < stackBase
                         ? $"Every recipe class ({string.Join(", ", recipeClasses)}), one file each."
                         : si < stackBase + recipeStacks.Count
                             ? $"{recipe.Stacks[recipeStacks[si - stackBase]].Description}\nTwo layers on {StackSubs(recipeStacks[si - stackBase])}, each sampled like its recipe class; complexities: top roughness, grading, non-uniformity, backside (glass/sio2). Labels: Thickness_top/bot, top_*, bot_*; flags opaque_top/bot."
@@ -2761,7 +2825,7 @@ public sealed partial class AnalysisPanel : UserControl
             }
             var classes = source == 0 ? null
                 : source <= recipeClasses.Count ? new List<string> { recipeClasses[source - 1] }
-                : source == recipeClasses.Count + 1 ? recipeClasses
+                : source < stackBase ? recipeClasses
                 : source < stackBase + recipeStacks.Count ? new List<string> { recipeStacks[source - stackBase] }
                 : source < batchBase ? recipeStacks
                 : recipe.Batches[recipeBatches[source - batchBase]].Jobs.Select(j => j.Source).Distinct().ToList();
@@ -2919,6 +2983,23 @@ public sealed partial class AnalysisPanel : UserControl
         return forced;
     }
 
+    /// <summary><see cref="ApplyForcedStructure"/> on <paramref name="result"/>; false, after telling the user, when the AI
+    /// has no model of the chosen structure there.</summary>
+    private async Task<bool> TakeForcedStructureAsync(Services.Fs8V2Result result)
+    {
+        if (ApplyForcedStructure(result) != null) return true;
+        await ShowErrorAsync("AI fit", $"The AI has no {Services.Fs8V2InferenceService.ClassName(_forcedStructure)} model for this substrate.");
+        return false;
+    }
+
+    /// <summary>True while <paramref name="data"/> is loaded (the active data, or one of the samples): an AI result
+    /// belongs to the data it ran on.</summary>
+    private static bool AiDataLoaded(EllipsometryData data)
+    {
+        var session = Services.AppServices.Analysis;
+        return ReferenceEquals(session.MeasuredData, data) || session.Store.Samples.Any(s => ReferenceEquals(s.Data, data));
+    }
+
     private async void AiSubstrate_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string key }) return;
@@ -2957,6 +3038,14 @@ public sealed partial class AnalysisPanel : UserControl
 
         AiFitButton.IsEnabled = false;
         var data = session.MeasuredData;
+        // The data can change while the AI runs or asks (another file opened, a live measurement): the result belongs to
+        // the data it ran on, so it is dropped then.
+        bool DataChanged()
+        {
+            if (AiDataLoaded(data)) return false;
+            _vm.FitStatus = "AI fit discarded: the data changed.";
+            return true;
+        }
         try
         {
             _vm.FitStatus = "AI fit: running the experts...";
@@ -2971,6 +3060,7 @@ public sealed partial class AnalysisPanel : UserControl
             }))).ToList();
             var tried = perSub.Select(r => $"{r.Substrate}: {r.Paths[0].Class} RMSE {r.Paths[0].MseFinal:0.00}").ToList();
             sw.Stop();
+            if (DataChanged()) return;
 
             // a film on a metal (or other absorbing) substrate: the trained substrates can't represent it, and one
             // measurement can't pin down the metal -- the user defines it (or keeps the AI's estimate)
@@ -2979,12 +3069,15 @@ public sealed partial class AnalysisPanel : UserControl
             {
                 var (cancel, onMetal) = await ChooseMetalSubstrateAsync(metalFrom, perSub, data, forceMetal);
                 if (cancel) { _vm.FitStatus = "AI fit cancelled."; return; }
+                if (DataChanged()) return;
                 if (onMetal != null)
                 {
                     onMetal.SubstrateTrail = tried;
                     _userUnderlayer = null;
+                    if (!await TakeForcedStructureAsync(onMetal)) return;
                     var metalPick = await AskLayersOnSubstrateAsync(onMetal, data);
-                    _lastAiV2 = (onMetal, sw.Elapsed.TotalSeconds);
+                    if (DataChanged()) return;
+                    _lastAiV2 = (onMetal, sw.Elapsed.TotalSeconds, data);
                     await ApplyAiPathAsync(metalPick);
                     await AutoMsaAfterAiAsync(null);
                     return;
@@ -3008,10 +3101,13 @@ public sealed partial class AnalysisPanel : UserControl
                     var siRes = perSub.First(r => r.Substrate == "si");
                     var (cancelMetal, onMetal) = await ChooseMetalSubstrateAsync(siRes, perSub, data, forced: true);
                     if (cancelMetal || onMetal == null) { _vm.FitStatus = "AI fit cancelled."; return; }
+                    if (DataChanged()) return;
                     onMetal.SubstrateTrail = tried;
                     _userUnderlayer = null;
+                    if (!await TakeForcedStructureAsync(onMetal)) return;
                     var metalPick = await AskLayersOnSubstrateAsync(onMetal, data);
-                    _lastAiV2 = (onMetal, sw.Elapsed.TotalSeconds);
+                    if (DataChanged()) return;
+                    _lastAiV2 = (onMetal, sw.Elapsed.TotalSeconds, data);
                     await ApplyAiPathAsync(metalPick);
                     await AutoMsaAfterAiAsync(null);
                     return;
@@ -3036,20 +3132,18 @@ public sealed partial class AnalysisPanel : UserControl
                 result.SubstrateNote = $"Optical constants: {glass.Label}, defined by you (fixed).";
                 sw.Stop();
             }
+            if (DataChanged()) return;
 
             // the user's layer structure (right-click menu) replaces the AI's pick
-            if (ApplyForcedStructure(result) == null)
-            {
-                await ShowErrorAsync("AI fit", $"The AI has no {Services.Fs8V2InferenceService.ClassName(_forcedStructure)} model for this substrate.");
-                return;
-            }
+            if (!await TakeForcedStructureAsync(result)) return;
 
             // just the result; the inference-vs-ladder explanation is on demand (AI button menu: Explain last AI fit)
-            _lastAiV2 = (result, sw.Elapsed.TotalSeconds);
+            _lastAiV2 = (result, sw.Elapsed.TotalSeconds, data);
             _userUnderlayer = null;
             // a stack: the user defines its under-layer; one film graded by 0.5 or more in index: is there an under-layer?
             var pick = result.Paths[0].Base.IsStack ? await AskUnderlayerAsync(result, data)
                 : await AskSecondLayerAsync(result, data, result.Paths[0], result.Substrate);
+            if (DataChanged()) return;
 
             // Several samples loaded: the AI runs on each of them too; one structure for all (the most complex any
             // sample needed), then Auto MSA.
@@ -3057,7 +3151,10 @@ public sealed partial class AnalysisPanel : UserControl
             Dictionary<EllipsometryData, ModelObject> seeds = null;
             List<(Services.Fs8V2Path Path, Dictionary<EllipsometryData, ModelObject> Seeds, string From)> starts = null;
             if (OtherEllipsometrySamples(data).Count > 0)
+            {
                 (pick, note, seeds, starts) = await StructureForAllSamplesAsync(pick, result, glassUsed, data);
+                if (DataChanged()) return;
+            }
 
             if (starts is { Count: > 1 })
             {
@@ -3068,6 +3165,7 @@ public sealed partial class AnalysisPanel : UserControl
                 // every start runs side by side on copies (the live model untouched); only the best is then applied
                 _vm.FitStatus = $"Multi-sample fit: trying {starts.Count} starting models in parallel...";
                 var mses = await Task.WhenAll(starts.Select(st => session.TrialAutoMsaAsync(st.Path.Final, st.Seeds, System.Threading.CancellationToken.None)));
+                if (DataChanged()) return;
                 int bi = 0;
                 for (int i = 1; i < mses.Length; i++)
                     if (Analysis.DecisionPrecision.Better(mses[i], mses[bi]) || !double.IsFinite(mses[bi])) bi = i;
@@ -3244,8 +3342,13 @@ public sealed partial class AnalysisPanel : UserControl
         string label = string.IsNullOrWhiteSpace(chosen.Label) ? "Your layer" : chosen.Label;
         _userUnderlayer = (chosen.Material, label);
         var progress = new Progress<string>(s => _vm.FitStatus = "AI fit: " + s);
-        var p = await Task.Run(() => Services.Fs8V2InferenceService.RefitStacksWithUnderlayer(data, result,
-            chosen.Material, label, ((IProgress<string>)progress).Report));
+        var report = (Action<string>)((IProgress<string>)progress).Report;
+        // the structure the user chose (AI fit with layer structure) stays: only it is refitted, the top layer isn't re-chosen
+        bool forced = pick.Class == _forcedStructure;
+        var p = await Task.Run(() => forced
+            ? Services.Fs8V2InferenceService.RefitStackWithUnderlayer(data, result, pick, chosen.Material, label, progress: report)
+            : Services.Fs8V2InferenceService.RefitStacksWithUnderlayer(data, result, chosen.Material, label, report));
+        if (forced) p.Trail.Add($"Layer structure chosen by you: {Services.Fs8V2InferenceService.ClassName(pick.Class)}.");
         result.Paths.Insert(0, p);
         result.Best = p.Base;
         (result.Final, result.MseBase, result.MseFinal, result.Trail, result.Ladder) = (p.Final, p.MseBase, p.MseFinal, p.Trail, p.Ladder);
@@ -3425,7 +3528,16 @@ public sealed partial class AnalysisPanel : UserControl
         // under-layer's optics too
         int freed = session.FreeAiStackOptics();
         if (freed > 0) note = (note != null ? note + " " : "") + "Both layers' optics are fitted.";
-        var r = await session.AutoMsaAsync(t => dq.TryEnqueue(() => _vm.FitStatus = "Auto MSA: " + t), System.Threading.CancellationToken.None, seeds);
+        MsaSearchResult r;
+        try
+        {
+            r = await session.AutoMsaAsync(t => dq.TryEnqueue(() => _vm.FitStatus = "Auto MSA: " + t), System.Threading.CancellationToken.None, seeds);
+        }
+        catch (OperationCanceledException)
+        {
+            _vm.FitStatus = "Multi-sample fit stopped.";   // data was measured or opened meanwhile: it loads now
+            return double.NaN;
+        }
         if (r == null) return double.NaN;
         _vm.FitStatus = (note != null ? note + " " : "") +
                         $"Multi-sample fit: per sample thickness{(r.Added.Count > 0 ? ", " + string.Join(", ", r.Added) : "")}; " +
@@ -3434,8 +3546,8 @@ public sealed partial class AnalysisPanel : UserControl
         return r.MseAfter;
     }
 
-    /// <summary>The last v2 AI fit, for "Explain last AI fit".</summary>
-    private (Services.Fs8V2Result Result, double Seconds)? _lastAiV2;
+    /// <summary>The last v2 AI fit and the data it ran on, for "Explain last AI fit".</summary>
+    private (Services.Fs8V2Result Result, double Seconds, EllipsometryData Data)? _lastAiV2;
 
     /// <summary>Applies an AI path's model, then runs the normal Fit (same as the Fit button) so the final model,
     /// its fitted curves and results are what's on screen.</summary>
@@ -3448,10 +3560,12 @@ public sealed partial class AnalysisPanel : UserControl
         // AI fit); a normal fit first would force one thickness on every sample, which wrecks a stack (SiO2/SiNx map:
         // 2.6 → 378, the joint fit then stuck at 12-42 instead of ~2).
         bool multi = session.Store.Samples.Count(x => !x.IsIntensity && x.Data != null) > 1;
-        if (!multi && _vm.FitCommand.CanExecute(null))
+        bool fitted = !multi && _vm.FitCommand.CanExecute(null);
+        if (fitted)
             await _vm.FitCommand.ExecuteAsync(null);
 
-        // What else the AI thought might work: the report weighs how many candidates fit nearly as well as the pick.
+        // What else the AI thought might work: the report weighs how many candidates fit nearly as well as the pick
+        // (for the data the AI ran on only).
         if (_lastAiV2 is { } last)
             session.SetAiAlternatives(last.Result.Paths.Where(p => p.NotClass == null && p.Class != path.Class)
                 .Select(p =>
@@ -3460,9 +3574,10 @@ public sealed partial class AnalysisPanel : UserControl
                     return new FilmSenseStudio.Analysis.AiAlternative(PathTitle(p), p.MseFinal, p.Level, false, d, n);
                 })
                 .Append(new FilmSenseStudio.Analysis.AiAlternative(PathTitle(path), session.ComputeCurrentMse(), path.Level, true))
-                .ToList(), session.MeasuredData);
+                .ToList(), last.Data);
         Services.AppServices.Analysis.RelabelLatestSnapshot("After fit", $"AI result ({PathTitle(path)})");
-        _vm.FitStatus = $"{desc} -- {_vm.FitStatus}";
+        // with no fit run, the status before is about the old model
+        _vm.FitStatus = fitted ? $"{desc} -- {_vm.FitStatus}" : desc;
     }
 
     /// <summary>AI button menu: the last AI fit's inference vs ladder report; may switch to the runner-up path.</summary>
@@ -3473,8 +3588,25 @@ public sealed partial class AnalysisPanel : UserControl
             await ShowErrorAsync("Explain AI fit", "Run the AI fit first.");
             return;
         }
+        // its models were fitted to the data it ran on
+        if (!AiDataLoaded(last.Data))
+        {
+            await ShowErrorAsync("Explain AI fit", "The last AI fit was on data that is no longer loaded. Run the AI fit again.");
+            return;
+        }
         var chosen = await ShowAiV2ReportAsync(last.Result, last.Seconds);
-        if (chosen != null) await ApplyAiPathAsync(chosen);
+        if (chosen == null) return;
+        if (!AiDataLoaded(last.Data)) { _vm.FitStatus = "AI model not applied: the data changed."; return; }
+        try
+        {
+            await ApplyAiPathAsync(chosen);
+            // several samples: the multi-sample fit, as after the AI fit (ApplyAiPathAsync fits one sample only)
+            await AutoMsaAfterAiAsync($"AI: {PathTitle(chosen)}.");
+        }
+        catch (Exception ex)
+        {
+            await ShowErrorAsync("AI fit failed", ex.Message);
+        }
     }
 
     /// <summary>"Cauchy + Urbach tail (kAmp) + Index grading, 52.4 nm": the class plus the steps the ladder kept.</summary>
@@ -3676,6 +3808,7 @@ public sealed partial class AnalysisPanel : UserControl
 
         if (paths.Count == 0) return;
         var path = paths[0];
+        await EndRunningOperationAsync();
         try
         {
             // Route by format: mapping files (FS translation data or Psi/Intensity maps) open the
@@ -3685,7 +3818,9 @@ public sealed partial class AnalysisPanel : UserControl
                 await OpenSystemModelFileAsync(path);
                 return;
             }
-            if (Analysis.FsMapDataParser.IsMapFile(path) || Analysis.PsiMapDataParser.IsPsiMapFile(path))
+            if (Analysis.MuellerFile.IsMuellerFile(path))
+                Services.AppServices.Analysis.OpenMuellerFile(path);
+            else if (Analysis.FsMapDataParser.IsMapFile(path) || Analysis.PsiMapDataParser.IsPsiMapFile(path))
                 Services.AppServices.Analysis.OpenMapData(path);
             else
                 Services.AppServices.Analysis.OpenFsData(path);
@@ -3696,7 +3831,6 @@ public sealed partial class AnalysisPanel : UserControl
                 await NotifySkippedAppendsAsync(added, paths.Count - 1);
             }
 
-            await NotifyIfDeltaRewrappedAsync();
             Services.AppServices.Tutorials.NotifyDataOpened(path);
         }
         catch (System.Exception ex)
@@ -3708,22 +3842,21 @@ public sealed partial class AnalysisPanel : UserControl
         await MaybeOfferFormatUpgradeAsync(path, ".fs", "data");
     }
 
-    /// <summary>
-    /// If the just-opened file stored Delta in a -180..180 branch, tell the user it was re-wrapped
-    /// to the app's canonical -90..270 convention (which matches the model output).
-    /// </summary>
-    private async Task NotifyIfDeltaRewrappedAsync()
+    /// <summary>Data opened while a fit or another operation runs: that operation stops first (as its Cancel stops it) and
+    /// the data loads once it has ended, instead of changing the data and samples under it.</summary>
+    private async Task EndRunningOperationAsync()
     {
-        if (!Services.AppServices.Analysis.LastDeltaRewrapped) return;
-        await ShowErrorAsync(
-            "Delta re-wrapped",
-            "This file stored Delta in the -180\u00B0 to 180\u00B0 range. It was opened and re-wrapped to the -90\u00B0 to 270\u00B0 convention so it matches the model output.");
+        var session = Services.AppServices.Analysis;
+        if (!session.IsBusy) return;
+        _vm.FitStatus = "Stopping the running fit…";
+        await session.EndOperationAsync();
     }
 
     private async void AppendReflectance_Click(object sender, RoutedEventArgs e)
     {
         var paths = await PickFilesAsync(".txt");
         if (paths.Count == 0) return;
+        await EndRunningOperationAsync();
         try
         {
             int added = Services.AppServices.Analysis.AppendReflectanceData(paths);
@@ -3742,6 +3875,7 @@ public sealed partial class AnalysisPanel : UserControl
         // Same formats as Open FS Data: FS text, binary dynamic (.bin/.dat).
         var paths = await PickFilesAsync(".fs", ".txt", ".dat", ".bin");
         if (paths.Count == 0) return;
+        await EndRunningOperationAsync();
         try
         {
             int added = Services.AppServices.Analysis.AppendFsData(paths);
@@ -3899,6 +4033,7 @@ public sealed partial class AnalysisPanel : UserControl
         }
 
         if (path == null) return;
+        await EndRunningOperationAsync();
         try
         {
             Services.AppServices.Analysis.OpenProject(path);
@@ -4018,7 +4153,7 @@ public sealed partial class AnalysisPanel : UserControl
         if (path == null) return;
         try
         {
-            Services.AppServices.Analysis.SaveData(path);
+            await Services.AppServices.Analysis.SaveDataAsync(path);   // a long Real Time run's text is built off the UI thread
         }
         catch (System.Exception ex)
         {
@@ -4037,7 +4172,15 @@ public sealed partial class AnalysisPanel : UserControl
 
         string? path = PickSaveFileNative("Save Model", "model",
             ("FS Studio Model", ".mod"), ("Model (JSON)", ".json"));
-        if (path != null) _vm.SaveModel(path);
+        if (path == null) return;
+        try
+        {
+            _vm.SaveModel(path);
+        }
+        catch (System.Exception ex)
+        {
+            await ShowErrorAsync("Save Model failed", ex.Message);
+        }
     }
 
     /// <summary>Saves the model as an FS-1 "Film_Sense_Model" file, plus the layer files it needs next to it.</summary>
@@ -4050,7 +4193,7 @@ public sealed partial class AnalysisPanel : UserControl
             var session = Services.AppServices.Analysis;
             var samples = session.Store.Samples.Select(s => s.Model).OfType<ModelObject>().ToList();
             var export = FsModelWriter.Build(session.Model, System.IO.Path.GetDirectoryName(path) ?? "",
-                MaterialLibrary.SearchFolders, samples.Count > 1 ? samples : null);
+                MaterialLibrary.InstrumentLibraryFolders, samples.Count > 1 ? samples : null);
             FsModelWriter.Save(export, path);
 
             var lines = new List<string>(export.Notes);
@@ -4270,15 +4413,35 @@ public sealed partial class AnalysisPanel : UserControl
     private void UpdateSystemModeUi()
     {
         bool systemChip = _sysVm.IsActive;
-        var layerUi = systemChip ? Visibility.Collapsed : Visibility.Visible;
+        // A retarder or polarizer model (not in System Model mode): its editor instead of the layer stack; the Model menu
+        // stays (to go back to a layer model), the layer tools and AI fit go.
+        bool element = !systemChip && Services.AppServices.Analysis.IsElementMode;
+        var layerUi = systemChip || element ? Visibility.Collapsed : Visibility.Visible;
         SystemPanelHost.Visibility = systemChip ? Visibility.Visible : Visibility.Collapsed;
+        ElementPanelHost.Visibility = element ? Visibility.Visible : Visibility.Collapsed;
         LayerList.Visibility = layerUi;
         LayerPropertiesScroll.Visibility = layerUi;
-        ModelButton.Visibility = layerUi;
+        ModelButton.Visibility = systemChip ? Visibility.Collapsed : Visibility.Visible;
         AddLayerButton.Visibility = layerUi;
         RemoveLayerButton.Visibility = layerUi;
         ReplaceMaterialButton.Visibility = layerUi;
-        AiFitButton.Visibility = Services.AppServices.Analysis.IsSystemMode ? Visibility.Collapsed : Visibility.Visible;
+        AiFitButton.Visibility = Services.AppServices.Analysis.IsSystemMode || element ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>Model menu ▸ Retarder / Polarizer (Mueller matrix): a new element model for the current Mueller matrix
+    /// measurement, its starting values from FS Studio's quick waveplate / polarizer fits.</summary>
+    private void ElementModel_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuFlyoutItem { Tag: string tag }) return;
+        var kind = tag == "Polarizer" ? FilmSenseStudio.Model.Elements.ElementKind.Polarizer : FilmSenseStudio.Model.Elements.ElementKind.Retarder;
+        try
+        {
+            _vm.LoadElementModel(kind);
+        }
+        catch (Exception ex)
+        {
+            Services.AppLog.Error($"New {tag} model failed", ex);
+        }
     }
 
     private async void OpenSystemModelData_Click(object sender, RoutedEventArgs e)
@@ -4337,6 +4500,7 @@ public sealed partial class AnalysisPanel : UserControl
             }
         }
 
+        await EndRunningOperationAsync();
         try
         {
             Services.AppServices.Analysis.OpenSystemModelData(data);
@@ -4391,6 +4555,7 @@ public sealed partial class AnalysisPanel : UserControl
             SystemModel.InstrumentMatrixParser.UseNominalWavelengths(data);
         }
 
+        await EndRunningOperationAsync();
         try
         {
             Services.AppServices.Analysis.OpenSystemModelData(data);
@@ -4404,7 +4569,7 @@ public sealed partial class AnalysisPanel : UserControl
     private async void SystemValueEdit_Click(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement fe && fe.DataContext is SystemValueViewModel v)
-            await EditParameterAsync(v.Param, v.ApplyEdited);
+            await EditParameterAsync(v.Param, v.ApplyEdited, systemValue: true);
     }
 
     private void SystemFitAllJoint_Click(object sender, RoutedEventArgs e) => _sysVm.FitAllRecordsCommand.Execute("joint");

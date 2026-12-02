@@ -24,18 +24,55 @@ public sealed class MeasurementLogEntry
     public DateTime? Deleted { get; set; }
 }
 
+/// <summary>What changed in the measurement history (<see cref="MeasurementLog.Changed"/>).</summary>
+public enum MeasurementLogChange
+{
+    Added,
+    Renamed,
+    /// <summary>Moved to the recycle bin.</summary>
+    Deleted,
+    /// <summary>Moved back from the recycle bin.</summary>
+    Restored,
+    /// <summary>Removed from the recycle bin for good.</summary>
+    Removed,
+    /// <summary>Several recycle-bin entries went (purge, empty): read the bin again.</summary>
+    BinChanged,
+}
+
+/// <summary><see cref="MeasurementLog.Changed"/>'s arguments: the change and its entry (null for <see cref="MeasurementLogChange.BinChanged"/>).</summary>
+public sealed class MeasurementLogChangedEventArgs : EventArgs
+{
+    public MeasurementLogChangedEventArgs(MeasurementLogChange change, MeasurementLogEntry? entry)
+    {
+        Change = change;
+        Entry = entry;
+    }
+
+    public MeasurementLogChange Change { get; }
+    public MeasurementLogEntry? Entry { get; }
+}
+
 /// <summary>
 /// Every measurement is kept automatically (no "save data" step to forget): the raw data file and a
 /// small JSON sidecar per entry under the app's local data folder. Deleting moves an entry to a recycle
 /// bin, which keeps it for <see cref="InstrumentSettings.RecycleBinDays"/> days before purging it.
+/// The sidecars are read once (an index kept in memory, updated by each change), not at every change.
 /// </summary>
 public static class MeasurementLog
 {
     private static readonly object Gate = new();
     private static string? _root;
+    private static List<MeasurementLogEntry>? _log, _bin;   // the index (null until first read); guarded by Gate
 
-    /// <summary>Raised after any change (add, delete, restore, purge).</summary>
+    /// <summary>Raised after any change (add, rename, delete, restore, purge), on the thread that made it; its arguments are
+    /// a <see cref="MeasurementLogChangedEventArgs"/>.</summary>
     public static event EventHandler? Changed;
+
+    private static void Raise(MeasurementLogChange change, MeasurementLogEntry? entry) =>
+        Changed?.Invoke(null, new MeasurementLogChangedEventArgs(change, entry));
+
+    /// <summary>The history's or the bin's index, read from disk the first time (call under Gate).</summary>
+    private static List<MeasurementLogEntry> Index(bool bin) => bin ? (_bin ??= Read(bin: true)) : (_log ??= Read(bin: false));
 
     private static string Root
     {
@@ -123,8 +160,9 @@ public static class MeasurementLog
                         AppLog.Error($"Measurement history: the images of {e.Id} stay in {imagesFrom}", ex);
                     }
                 }
+                _log?.Add(e);   // not read yet: the first read finds it on disk
             }
-            Changed?.Invoke(null, EventArgs.Empty);
+            Raise(MeasurementLogChange.Added, e);
             return e;
         }
         catch (Exception ex)
@@ -134,14 +172,17 @@ public static class MeasurementLog
         }
     }
 
-    /// <summary>Log entries (newest first).</summary>
-    public static IReadOnlyList<MeasurementLogEntry> List() => Read(bin: false);
+    /// <summary>Log entries (newest first). The first call reads every sidecar; later ones the index.</summary>
+    public static IReadOnlyList<MeasurementLogEntry> List()
+    {
+        lock (Gate) return Index(bin: false).OrderByDescending(e => e.Time).ToList();
+    }
 
     /// <summary>Recycle-bin entries (most recently deleted first), after purging expired ones.</summary>
     public static IReadOnlyList<MeasurementLogEntry> ListBin()
     {
         PurgeExpired();
-        return Read(bin: true).OrderByDescending(e => e.Deleted ?? e.Time).ToList();
+        lock (Gate) return Index(bin: true).OrderByDescending(e => e.Deleted ?? e.Time).ToList();
     }
 
     public static byte[]? ReadData(MeasurementLogEntry e)
@@ -168,8 +209,9 @@ public static class MeasurementLog
             {
                 e.Name = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
                 File.WriteAllText(MetaPath(e, bin), JsonConvert.SerializeObject(e, Formatting.Indented));
+                if (Find(bin ? _bin : _log, e.Id) is { } indexed) indexed.Name = e.Name;   // another copy of the entry
             }
-            Changed?.Invoke(null, EventArgs.Empty);
+            Raise(MeasurementLogChange.Renamed, e);
         }
         catch (Exception ex)
         {
@@ -194,16 +236,27 @@ public static class MeasurementLog
     /// <summary>Removes a recycle-bin entry for good.</summary>
     public static void DeletePermanently(MeasurementLogEntry e)
     {
-        lock (Gate) Remove(e);
-        Changed?.Invoke(null, EventArgs.Empty);
+        lock (Gate)
+        {
+            Remove(e);
+            _bin?.RemoveAll(x => x.Id == e.Id);
+        }
+        Raise(MeasurementLogChange.Removed, e);
     }
 
     public static void EmptyBin()
     {
         lock (Gate)
-            foreach (var e in Read(bin: true)) Remove(e);
-        Changed?.Invoke(null, EventArgs.Empty);
+        {
+            var bin = Index(bin: true);
+            foreach (var e in bin) Remove(e);
+            bin.Clear();
+        }
+        Raise(MeasurementLogChange.BinChanged, null);
     }
+
+    /// <summary>The entry with <paramref name="id"/> in an index, or null.</summary>
+    private static MeasurementLogEntry? Find(List<MeasurementLogEntry>? index, string id) => index?.Find(x => x.Id == id);
 
     private static void Remove(MeasurementLogEntry binEntry)
     {
@@ -220,9 +273,11 @@ public static class MeasurementLog
         bool any = false;
         lock (Gate)
         {
-            foreach (var e in Read(bin: true).Where(e => (e.Deleted ?? e.Time) < cutoff))
+            var bin = Index(bin: true);
+            foreach (var e in bin.Where(e => (e.Deleted ?? e.Time) < cutoff).ToList())
             {
                 Remove(e);
+                bin.Remove(e);
                 any = true;
             }
             // Images of a map that never finished (the app closed mid-map).
@@ -234,7 +289,7 @@ public static class MeasurementLog
             }
             catch { }
         }
-        if (any) Changed?.Invoke(null, EventArgs.Empty);
+        if (any) Raise(MeasurementLogChange.BinChanged, null);
     }
 
     private static void Move(MeasurementLogEntry e, bool toBin)
@@ -253,8 +308,11 @@ public static class MeasurementLog
                 TryDelete(MetaPath(e, fromBin));
                 e.Deleted = toBin ? DateTime.Now : null;
                 File.WriteAllText(MetaPath(e, toBin), JsonConvert.SerializeObject(e, Formatting.Indented));
+                // The index follows (a side not read yet finds it on disk when it is).
+                (fromBin ? _bin : _log)?.RemoveAll(x => x.Id == e.Id);
+                (toBin ? _bin : _log)?.Add(e);
             }
-            Changed?.Invoke(null, EventArgs.Empty);
+            Raise(toBin ? MeasurementLogChange.Deleted : MeasurementLogChange.Restored, e);
         }
         catch (Exception ex)
         {

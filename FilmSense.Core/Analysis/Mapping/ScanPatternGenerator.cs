@@ -24,7 +24,7 @@ public static class ScanPatternGenerator
             return p.Points.Count == 0 ? "Add at least one point." : null;
         if (!(p.SizeX > 0)) return p.Substrate == MapSubstrate.Circle ? "Enter the diameter." : "Enter the width.";
         if (p.Substrate == MapSubstrate.Rectangle && !(p.SizeY > 0)) return "Enter the height.";
-        if (!(p.EdgeExclusion >= 0) || !double.IsFinite(p.SizeX + p.SizeY + p.EdgeExclusion + p.Spacing + p.Spacing2 + p.FlatWidth))
+        if (!(p.EdgeExclusion >= 0) || !double.IsFinite(p.SizeX + p.SizeY + p.EdgeExclusion + p.Spacing + p.Spacing2 + p.FlatWidth + p.HoleDiameter))
             return "Enter a number in every field.";
         if (ByTotal(p, out int total))
         {
@@ -234,21 +234,22 @@ public static class ScanPatternGenerator
         bool Inside(double x, double y) =>
             (circle ? Math.Sqrt(x * x + y * y) <= r + .0001 : Math.Abs(x) <= hw + .0001 && Math.Abs(y) <= hh + .0001) && AboveFlat(p, y);
 
-        // Serpentine rows from the top, as the instrument's grids run.
-        List<MapPatternPoint> Points(double s, double half, int cap)
+        // Serpentine rows from the top, as the instrument's grids run: the count (rows stop once past cap), and the
+        // points into pts when given (the search below only counts, so it builds no lists).
+        int Points(double s, double half, int cap, List<MapPatternPoint>? pts)
         {
-            var pts = new List<MapPatternPoint>();
+            int count = 0;
             int m = (int)(Math.Max(r, Math.Max(hw, hh)) / s) + 1, dir = 1;
-            for (int j = m; j >= -m - 1 && pts.Count <= cap; j--)
+            for (int j = m; j >= -m - 1 && count <= cap; j--)
             {
                 for (int k = -m - 1; k <= m; k++)
                 {
                     double x = (k + half) * dir * s, y = (j + half) * s;
-                    if (Inside(x, y)) pts.Add(new MapPatternPoint(x, y));
+                    if (Inside(x, y)) { count++; pts?.Add(new MapPatternPoint(x, y)); }
                 }
                 dir = -dir;
             }
-            return pts;
+            return count;
         }
 
         // The count only falls as the spacing grows, a step at a time: scan the spacings around the even-area guess.
@@ -260,13 +261,15 @@ public static class ScanPatternGenerator
             double s = s0 * Math.Exp(Math.Log(0.3) + i * Math.Log(10.0) / 1200);   // 0.3 s0 to 3 s0
             foreach (double half in new[] { 0.0, 0.5 })
             {
-                int count = Points(s, half, 2 * n + 10).Count;
+                int count = Points(s, half, 2 * n + 10, null);
                 int err = Math.Abs(count - n);
                 double lg = Math.Abs(Math.Log(s / s0)) + half * 1e-6;   // ties: nearest the even-area guess, a center point first
                 if (err < bestErr || err == bestErr && lg < bestLog) { bestErr = err; bestLog = lg; bestS = s; bestHalf = half; }
             }
         }
-        return new TotalGrid(Points(bestS, bestHalf, MaxPoints), bestS);
+        var grid = new List<MapPatternPoint>();
+        Points(bestS, bestHalf, MaxPoints, grid);
+        return new TotalGrid(grid, bestS);
     }
 
     private static TotalGrid SolvePolar(MapRecipe p, int n)

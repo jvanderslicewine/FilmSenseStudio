@@ -415,7 +415,8 @@ public sealed class LayerRowViewModel : ObservableObject
         {
             if (Layer.Material is UniaxialModel u && u.DifferenceMode != value)
             {
-                u.DifferenceMode = value;
+                // every sample's copy of the layer (multi-sample: one structure)
+                Services.AppServices.Analysis.EditLayerInEverySample(Layer, l => { if (l.Material is UniaxialModel ul) ul.DifferenceMode = value; });
                 OnPropertyChanged();
                 RebuildParameters();
                 OnPropertyChanged(nameof(MaterialName));
@@ -439,7 +440,8 @@ public sealed class LayerRowViewModel : ObservableObject
         {
             if (Layer.Material is BSplineModel bs && bs.Params.KkConsistent != value)
             {
-                bs.Params.KkConsistent = value;
+                // every sample's copy of the layer (multi-sample: one structure)
+                Services.AppServices.Analysis.EditLayerInEverySample(Layer, l => { if (l.Material is BSplineModel b) b.Params.KkConsistent = value; });
                 OnPropertyChanged();
                 RebuildParameters();
                 OnPropertyChanged(nameof(MaterialName));

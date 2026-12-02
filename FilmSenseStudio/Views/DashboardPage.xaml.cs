@@ -77,26 +77,27 @@ public sealed partial class DashboardPage : Page
             SetPreviewMode(ResolvePreviewMode(AppServices.Measurement.IsCapturing));
         };
 
-        // Measured fires on each dynamic point (capturing) - immediate flip into Statistics mode.
-        AppServices.Measurement.Measured += OnMeasured;
-
-        // Loading / simulating dynamic (or map) data switches the preview tile immediately rather than
-        // waiting up to one poll interval. ApplyCaptureState is idempotent + cheap, so per-point churn is fine.
-        AppServices.Analysis.MeasuredChanged += OnAnalysisDataChanged;
-        AppServices.Analysis.DynamicResultsChanged += OnAnalysisDataChanged;
-        AppServices.Analysis.MapChanged += OnAnalysisDataChanged;
-
-        // The tile-header parameter dropdown (Dynamic mode) is driven by the preview panel's list.
-        DynamicPreviewView.ParametersChanged += OnPreviewParametersChanged;
-
         // A scan STOP raises no event (EndDynamicCapture just clears IsCapturing), so poll to catch
         // the trailing edge and revert to Map Preview.
         _captureTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _captureTimer.Interval = TimeSpan.FromMilliseconds(400);
         _captureTimer.Tick += OnCaptureTick;
 
+        // The page is cached: it loads again on every return to it, so the subscriptions Unloaded removes are made here.
         Loaded += (_, _) =>
         {
+            // Measured fires on each dynamic point (capturing) - immediate flip into Statistics mode.
+            AppServices.Measurement.Measured += OnMeasured;
+
+            // Loading / simulating dynamic (or map) data switches the preview tile immediately rather than
+            // waiting up to one poll interval. ApplyCaptureState is idempotent + cheap, so per-point churn is fine.
+            AppServices.Analysis.MeasuredChanged += OnAnalysisDataChanged;
+            AppServices.Analysis.DynamicResultsChanged += OnAnalysisDataChanged;
+            AppServices.Analysis.MapChanged += OnAnalysisDataChanged;
+
+            // The tile-header parameter dropdown (Dynamic mode) is driven by the preview panel's list.
+            DynamicPreviewView.ParametersChanged += OnPreviewParametersChanged;
+
             _captureTimer.Start();
             ApplyCaptureState();
             TutorialTargetRegistry.Current.Register(TutorialTargetIds.ResultsPanel, ResultsCard);

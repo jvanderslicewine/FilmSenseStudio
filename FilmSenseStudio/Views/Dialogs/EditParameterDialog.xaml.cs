@@ -44,6 +44,10 @@ public sealed partial class EditParameterDialog : ContentDialog
     /// <summary>The parameter picked with "=" to follow (Apply was pressed): the caller couples to it. Null: none.</summary>
     public string? PickedCouplingKey { get; private set; }
 
+    /// <summary>A grid-search step above 0 sets Fit (the default). False where the fit searches only parameters set to Fit
+    /// (an element model's): the Fit box is then taken as it is, so a parameter can be held with its step kept.</summary>
+    public bool StepImpliesFit { get; set; } = true;
+
     private string? _pendingKey;
     private double _ownValue;
     private bool _ownFit;
@@ -113,8 +117,8 @@ public sealed partial class EditParameterDialog : ContentDialog
         _param.IsMSA = msa;
         // MSA does NOT imply Fit (per-sample fitting is the user's per-sample choice — e.g. a no-film
         // sample holds thickness 0 unfit). A positive grid-search step still implies Fit (the search
-        // result is LM-refined, which requires the parameter in the fit).
-        _param.Fit = FitCheck.IsChecked == true || incClamped > 0;
+        // result is LM-refined, which requires the parameter in the fit), unless the caller says otherwise.
+        _param.Fit = FitCheck.IsChecked == true || (StepImpliesFit && incClamped > 0);
         PickedCouplingKey = _pendingKey;
     }
 

@@ -43,6 +43,9 @@ public static class ProductionHistory
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         PropertyNameCaseInsensitive = true,
+        // A LED value that isn't a number (a failed LED fit) is written as "NaN" / "Infinity", as sent, rather than stopping
+        // the save (step values: see Save).
+        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals,
     };
 
     private static readonly object Gate = new();
@@ -109,6 +112,12 @@ public static class ProductionHistory
     {
         if (LoadError != null)
             throw new InvalidOperationException(LoadError + " Nothing was written, so the file is not overwritten.");
+        // A step value that isn't a number (e.g. from an acquisition with no signal) is left out, as not reported: compared
+        // with as a reference it would void that value's production check for every later system.
+        foreach (var r in _records!)
+            foreach (var stage in r.Stages ?? new())
+                foreach (var key in stage.Values.Where(v => !double.IsFinite(v.Value)).Select(v => v.Key).ToList())
+                    stage.Values.Remove(key);
         string path = HistoryPath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string tmp = path + ".tmp";   // write-then-replace: a crash never leaves a half-written history
@@ -125,7 +134,17 @@ public static class ProductionHistory
         {
             var all = All;
             saved = change(all);
-            if (saved) Save();
+            if (saved)
+            {
+                try { Save(); }
+                catch
+                {
+                    // Not saved: forget the change (made on the cached records), so nothing shows it as saved and the next
+                    // change starts from the file.
+                    _records = null;
+                    throw;
+                }
+            }
         }
         if (saved) Changed?.Invoke();
         return saved;

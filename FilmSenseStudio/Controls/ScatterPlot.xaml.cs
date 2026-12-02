@@ -77,6 +77,7 @@ public sealed partial class ScatterPlot : UserControl
             UserXScaleActive = false;   // the stored manual range lives in the OLD transform space
             UpdateXTitleForMode();
             Redraw();
+            VisibleRangeChanged?.Invoke(this, EventArgs.Empty);   // the reset shows the full range (hosts' fit windows)
         }
     }
 
@@ -120,11 +121,13 @@ public sealed partial class ScatterPlot : UserControl
             UserXScaleActive = false;   // the stored manual range lives in the OLD transform space
             UpdateXTitleForMode();
             Redraw();
+            VisibleRangeChanged?.Invoke(this, EventArgs.Empty);   // the reset shows the full range (hosts' fit windows)
         }
     }
 
+    // A title edited while the eV axis is on belongs to that axis only, so the nm axis never inherits an eV title.
     private void UpdateXTitleForMode()
-        => XAxisTitle = _energyX ? "Photon energy [eV]" : (_customXTitle ?? _autoXTitle);
+        => XAxisTitle = _energyX ? (_customEnergyXTitle ?? "Photon energy [eV]") : (_customXTitle ?? _autoXTitle);
 
     private static double L10(double v) => v > 0 ? Math.Log10(v) : double.NaN;
     private double TX(double v) => _energyX ? (v > 0 ? HcEvNm / v : double.NaN) : _logX ? L10(v) : v;
@@ -248,6 +251,7 @@ public sealed partial class ScatterPlot : UserControl
     private string _autoXTitle = "Wavelength [nm]";
     private string _autoDataTitle = string.Empty;
     private string? _customXTitle;
+    private string? _customEnergyXTitle;
     private string? _customY1Title;
     private string? _customY2Title;
     private string? _customDataTitle;
@@ -305,6 +309,8 @@ public sealed partial class ScatterPlot : UserControl
         PlotCanvas.PointerPressed += PlotCanvas_PointerPressed;
         PlotCanvas.PointerMoved += PlotCanvas_PointerMoved;
         PlotCanvas.PointerReleased += PlotCanvas_PointerReleased;
+        PlotCanvas.PointerCaptureLost += (_, _) => AbandonGesture();
+        PlotCanvas.PointerCanceled += (_, _) => AbandonGesture();
         PlotCanvas.DoubleTapped += (_, e) => OnPlotDoubleTapped(e);
         PlotCanvas.RightTapped += PlotCanvas_RightTapped;
         PlotCanvas.PointerExited += (_, _) => HideHover();
@@ -320,6 +326,7 @@ public sealed partial class ScatterPlot : UserControl
         if (DoubleTapOverride is null)
         {
             ZoomExtents();
+            e.Handled = true;   // the canvas's double-tap also bubbles to the control's own handler
             return;
         }
 
@@ -381,6 +388,8 @@ public sealed partial class ScatterPlot : UserControl
         LegendBorder.PointerPressed += Legend_PointerPressed;
         LegendBorder.PointerMoved += Legend_PointerMoved;
         LegendBorder.PointerReleased += Legend_PointerReleased;
+        LegendBorder.PointerCaptureLost += (_, _) => _legendGrab = null;   // e.g. a dialog opened mid-drag
+        LegendBorder.PointerCanceled += (_, _) => _legendGrab = null;
         LegendBorder.RightTapped += async (_, e) =>
         {
             e.Handled = true;
@@ -501,8 +510,7 @@ public sealed partial class ScatterPlot : UserControl
         UpdateXTitleForMode();
         _autoDataTitle = dataTitle;
         DataTitle = _customDataTitle ?? dataTitle;
-        Series = series is null ? new List<PlotSeries>() : series.ToList();
-        Redraw();
+        Series = series is null ? new List<PlotSeries>() : series.ToList();   // a new list: its change callback redraws
     }
 
     /// <summary>Raised when the plot surface receives a pointer press (before drag-zoom begins).</summary>
@@ -544,15 +552,18 @@ public sealed partial class ScatterPlot : UserControl
         UserXScaleActive = false;
     }
 
-    /// <summary>The current visible X range in REAL data units (drawn axis range, honoring zoom).</summary>
+    /// <summary>The current visible X range in REAL data units, ascending (drawn axis range, honoring zoom).</summary>
     public (double min, double max) VisibleXRange
     {
         get
         {
             // An empty plot's placeholder axes (EmptyAxes) are not a data range.
-            if (!(Series?.Any(s => s.X.Length > 0) ?? false)) return (double.NaN, double.NaN);
+            if (Series is not { } all || !all.Any(s => s.X.Length > 0)) return (double.NaN, double.NaN);
             var (a, b) = GetCurrentVisibleXRange();
-            return (InvX(a), InvX(b));
+            // An eV axis starting at 0 eV reaches infinite wavelength: the longest X plotted stands in for that end.
+            double p = _energyX && a <= 0 && TrySpan(all.SelectMany(s => s.X), out _, out double longest) ? longest : InvX(a);
+            double q = InvX(b);
+            return p <= q ? (p, q) : (q, p);   // eV runs opposite to wavelength
         }
     }
 
@@ -560,11 +571,9 @@ public sealed partial class ScatterPlot : UserControl
     public void SetVisibleXRange(double min, double max)
     {
         if (!double.IsFinite(min) || !double.IsFinite(max) || max <= min) return;
-        min = TX(min);
-        max = TX(max);
-        if (!double.IsFinite(min) || !double.IsFinite(max) || max <= min) return;
-        _zoomX.Lo = min;
-        _zoomX.Hi = max;
+        double a = TX(min), b = TX(max);   // reversed on an eV axis
+        if (!double.IsFinite(a) || !double.IsFinite(b) || a == b) return;
+        _zoomX = new AxisSpan(Math.Min(a, b), Math.Max(a, b));
         Redraw();
         VisibleRangeChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -828,14 +837,20 @@ public sealed partial class ScatterPlot : UserControl
         foreach (var s in entries) AddLegendRow(s, k);
     }
 
-    /// <summary>Named series that belong in the legend ("/"-prefixed and editor-hidden names stay out).</summary>
+    /// <summary>Named series that belong in the legend ("/"-prefixed and editor-hidden names stay out, and in exports
+    /// the curves hidden with a legend click).</summary>
     private List<PlotSeries> LegendEntries()
     {
+        // One entry per name (the first series with it gives the swatch), as the legend editor lists them: hiding is by name,
+        // so curves that share a name (e.g. every model curve of a Mueller matrix plot) share one entry that shows or hides
+        // them all.
         var entries = new List<PlotSeries>();
+        var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var s in Series ?? Enumerable.Empty<PlotSeries>())
         {
             if (string.IsNullOrWhiteSpace(s.Name) || s.Name.StartsWith("/", StringComparison.Ordinal)) continue;
-            if (!LegendOptions.HiddenNames.Contains(s.Name)) entries.Add(s);
+            if (_exportMode && IsSeriesHidden(s)) continue;   // an exported figure has no use for a struck-through row
+            if (!LegendOptions.HiddenNames.Contains(s.Name) && names.Add(s.Name)) entries.Add(s);
         }
 
         return entries;
@@ -1037,7 +1052,7 @@ public sealed partial class ScatterPlot : UserControl
             return;
         }
 
-        var frame = PlotArea(ShowSecondaryAxis);
+        var frame = PlotArea(_hasSecondaryDrawn);
         double anchor = Pin(px, frame.Left, frame.Right);
         var mods = e.KeyModifiers;
 
@@ -1109,7 +1124,7 @@ public sealed partial class ScatterPlot : UserControl
             else if (_cursorMode == 0 && HoverDwellEnabled) HoverDwellMove(pos);
         }
 
-        var frame = PlotArea(ShowSecondaryAxis);
+        var frame = PlotArea(_hasSecondaryDrawn);
         double x = Pin(pos.X, frame.Left, frame.Right);
 
         if (_gesture.Selecting)
@@ -1182,6 +1197,7 @@ public sealed partial class ScatterPlot : UserControl
         {
             _gesture.Armed = false;   // released without dragging
             PlotCanvas.ReleasePointerCapture(e.Pointer);
+            _rubberBand.Visibility = Visibility.Collapsed;
         }
         else if (_gesture.Active)
         {
@@ -1192,9 +1208,20 @@ public sealed partial class ScatterPlot : UserControl
         }
     }
 
+    /// <summary>The pointer was taken mid-gesture (a dialog opened, the input was cancelled): drop the gesture so no band
+    /// or cursor drag is left following a pointer with no button down. A normal release has already cleared its flags,
+    /// so the capture loss that its own ReleasePointerCapture raises changes nothing here.</summary>
+    private void AbandonGesture()
+    {
+        if (!_gesture.Busy && _dragCursor == 0) return;
+        _gesture = default;
+        _dragCursor = 0;
+        _rubberBand.Visibility = Visibility.Collapsed;
+    }
+
     private void FinishRangeSelection(double releasePx)
     {
-        var frame = PlotArea(ShowSecondaryAxis);
+        var frame = PlotArea(_hasSecondaryDrawn);
         double end = Pin(releasePx, frame.Left, frame.Right);
         double start = _gesture.AnchorPx;
         if (!TryPixelXToDataX(Math.Min(start, end), out double d0) || !TryPixelXToDataX(Math.Max(start, end), out double d1))
@@ -1209,7 +1236,7 @@ public sealed partial class ScatterPlot : UserControl
 
     private void FinishZoomDrag(double releasePx)
     {
-        var frame = PlotArea(ShowSecondaryAxis);
+        var frame = PlotArea(_hasSecondaryDrawn);
         double end = Pin(releasePx, frame.Left, frame.Right);
         double start = _gesture.AnchorPx;
         if (Math.Abs(end - start) < 10) return;   // too narrow to mean a zoom
@@ -1247,6 +1274,7 @@ public sealed partial class ScatterPlot : UserControl
         double homeX = canvasAt.X + PlotCanvas.ActualWidth - 12 - LegendBorder.ActualWidth;
         double homeY = canvasAt.Y + 12;
 
+        _legendSmartPlaced = false;   // the user's spot from now on
         _legendOffset.X = KeepLegendOnControl(grab.X + (pointer.X - grab.Pointer.X), homeX, ActualWidth, LegendBorder.ActualWidth);
         _legendOffset.Y = KeepLegendOnControl(grab.Y + (pointer.Y - grab.Pointer.Y), homeY, ActualHeight, LegendBorder.ActualHeight);
         e.Handled = true;
@@ -1276,6 +1304,35 @@ public sealed partial class ScatterPlot : UserControl
 
     private static readonly Color LegendBackdropColor = Color.FromArgb(217, 255, 255, 255);
 
+    /// <summary>True while the on-screen legend sits where the smart legend put it (not dragged by the user): an export
+    /// then places its own legend for the export's sizes instead of copying that spot.</summary>
+    private bool _legendSmartPlaced;
+
+    /// <summary>A filled polygon as columns about <paramref name="step"/> wide (its spans at each column's middle,
+    /// inside the frame), so the legend placement weighs the area it covers and not only its outline.</summary>
+    private static IEnumerable<LegendPlacement.Box> AreaColumns(PointCollection points, LegendPlacement.Box frame, double step)
+    {
+        double x0 = Math.Max(points.Min(p => p.X), frame.X), x1 = Math.Min(points.Max(p => p.X), frame.Right);
+        var crossings = new List<double>();
+        for (double left = x0; left < x1; left += step)
+        {
+            double width = Math.Min(step, x1 - left), xm = left + width / 2;
+            crossings.Clear();
+            for (int i = 0, j = points.Count - 1; i < points.Count; j = i++)
+            {
+                Point a = points[j], b = points[i];
+                if ((a.X <= xm) != (b.X <= xm)) crossings.Add(a.Y + (xm - a.X) / (b.X - a.X) * (b.Y - a.Y));
+            }
+
+            crossings.Sort();
+            for (int k = 0; k + 1 < crossings.Count; k += 2)   // even-odd: inside between each pair of crossings
+            {
+                double top = Math.Max(crossings[k], frame.Y), bottom = Math.Min(crossings[k + 1], frame.Bottom);
+                if (bottom > top) yield return new LegendPlacement.Box(left, top, width, bottom - top);
+            }
+        }
+    }
+
     /// <summary>
     /// Moves the legend to the spot INSIDE the plot frame that covers the least of the drawn data (see
     /// <see cref="LegendPlacement"/>): the curves, markers and in-plot labels (annotations, reference-line labels).
@@ -1300,6 +1357,19 @@ public sealed partial class ScatterPlot : UserControl
                 case Polyline { Visibility: Visibility.Visible } pl when pl.Points.Count > 1:
                     lines.Add((pl.Points.Select(p => (p.X, p.Y)).ToArray(), pl.StrokeThickness / 2));
                     break;
+                case Line { Visibility: Visibility.Visible, Tag: DataLineTag } dl:
+                    lines.Add((new[] { (dl.X1, dl.Y1), (dl.X2, dl.Y2) }, dl.StrokeThickness / 2));
+                    break;
+                case Polygon { Visibility: Visibility.Visible } pg when pg.Points.Count > 2:
+                    labels.AddRange(AreaColumns(pg.Points, frame, ES(6)));   // fills and bands cover their area
+                    break;
+                case Rectangle { Visibility: Visibility.Visible, Fill: SolidColorBrush { Color.A: > 0 } } shade:
+                {
+                    double x = Canvas.GetLeft(shade), y = Canvas.GetTop(shade);   // shaded X regions
+                    if (double.IsFinite(x) && double.IsFinite(y) && shade.Width > 0 && shade.Height > 0)
+                        labels.Add(new LegendPlacement.Box(x, y, shade.Width, shade.Height));
+                    break;
+                }
                 case Microsoft.UI.Xaml.Shapes.Path { Tag: MarkerPathTag, Data: GeometryGroup g }:
                     foreach (var eg in g.Children.OfType<EllipseGeometry>()) dots.Add((eg.Center.X, eg.Center.Y, eg.RadiusX));
                     break;
@@ -1318,6 +1388,7 @@ public sealed partial class ScatterPlot : UserControl
 
         double lw = LegendBorder.ActualWidth, lh = LegendBorder.ActualHeight;
         if (LegendPlacement.Best(frame, lw, lh, inset: ES(6), gap: ES(3), lines, dots, labels) is not { } best) return;
+        _legendSmartPlaced = onScreen;
 
         // The legend's layout anchor: top-right of the canvas cell, inset by its margin.
         _legendOffset.X = best.X - (PlotCanvas.ActualWidth - LegendBorder.Margin.Right - lw);
@@ -1343,6 +1414,7 @@ public sealed partial class ScatterPlot : UserControl
         {
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
+                _legendSmartPlaced = false;
                 _legendOffset.X = 0;
                 _legendOffset.Y = 0;
                 UpdateLayout();
@@ -1450,7 +1522,8 @@ public sealed partial class ScatterPlot : UserControl
         switch (axis)
         {
             case 0:
-                _customXTitle = title;
+                if (_energyX) _customEnergyXTitle = title;
+                else _customXTitle = title;
                 UpdateXTitleForMode();
                 break;
             case 1:
@@ -1697,7 +1770,15 @@ public sealed partial class ScatterPlot : UserControl
         if (focusBox is not null)
             dialog.Opened += (_, _) => focusBox.Focus(FocusState.Programmatic);
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        // Only the boxes the user changed are applied. The others keep their exact values (a host's sticky scale, the
+        // replay pin, a drag zoom: the boxes show them rounded), and only an edited axis becomes a user-fixed scale.
+        var shown = new Dictionary<TextBox, string>();
+        foreach (var b in new[] { xMinBox, xMaxBox, xIncBox, y1MinBox, y1MaxBox, y1IncBox, y2MinBox, y2MaxBox, y2IncBox })
+            if (b is not null) shown[b] = b.Text;
+        bool Edited(TextBox? box) => box is not null && box.Text != shown[box];
+        double Value(TextBox box, double before) => Edited(box) ? Parse(box.Text) : before;
+
+        if (await ShowEditorAsync(dialog) != ContentDialogResult.Primary) return;
 
         static double Parse(string text)
         {
@@ -1707,36 +1788,45 @@ public sealed partial class ScatterPlot : UserControl
             return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : double.NaN;
         }
 
-        double xmin = XStore(Parse(xMinBox.Text)), xmax = XStore(Parse(xMaxBox.Text));
-        if (double.IsFinite(xmin) && double.IsFinite(xmax) && xmax > xmin)
+        if (Edited(xMinBox) || Edited(xMaxBox))
         {
-            _zoomX.Lo = xmin;
-            _zoomX.Hi = xmax;
-            UserXScaleActive = true;    // MANUAL scale: holds until the boxes are cleared to auto
-        }
-        else
-        {
-            _zoomX.Lo = double.NaN;
-            _zoomX.Hi = double.NaN;
-            UserXScaleActive = false;
-        }
-
-        PrimaryYAxisMinOverride = Parse(y1MinBox.Text);
-        PrimaryYAxisMaxOverride = Parse(y1MaxBox.Text);
-        UserPrimaryYScaleActive = double.IsFinite(PrimaryYAxisMinOverride) || double.IsFinite(PrimaryYAxisMaxOverride);
-        if (y2MinBox is not null && y2MaxBox is not null)
-        {
-            SecondaryYAxisMinOverride = Parse(y2MinBox.Text);
-            SecondaryYAxisMaxOverride = Parse(y2MaxBox.Text);
+            double xmin = Edited(xMinBox) ? XStore(Parse(xMinBox.Text)) : _zoomX.Lo;
+            double xmax = Edited(xMaxBox) ? XStore(Parse(xMaxBox.Text)) : _zoomX.Hi;
+            if (double.IsFinite(xmin) && double.IsFinite(xmax) && xmax > xmin)
+            {
+                _zoomX.Lo = xmin;
+                _zoomX.Hi = xmax;
+                UserXScaleActive = true;    // MANUAL scale: holds until the boxes are cleared to auto
+            }
+            else
+            {
+                _zoomX.Lo = double.NaN;
+                _zoomX.Hi = double.NaN;
+                UserXScaleActive = false;
+            }
         }
 
-        double xInc = Parse(xIncBox.Text);
+        // A pair typed high-to-low means that range, not an upside-down axis.
+        static (double Min, double Max) Ascending(double a, double b) => a > b ? (b, a) : (a, b);
+
+        if (Edited(y1MinBox) || Edited(y1MaxBox))
+        {
+            (PrimaryYAxisMinOverride, PrimaryYAxisMaxOverride) = Ascending(
+                Value(y1MinBox, PrimaryYAxisMinOverride), Value(y1MaxBox, PrimaryYAxisMaxOverride));
+            UserPrimaryYScaleActive = double.IsFinite(PrimaryYAxisMinOverride) || double.IsFinite(PrimaryYAxisMaxOverride);
+        }
+
+        if (y2MinBox is not null && y2MaxBox is not null && (Edited(y2MinBox) || Edited(y2MaxBox)))
+            (SecondaryYAxisMinOverride, SecondaryYAxisMaxOverride) = Ascending(
+                Value(y2MinBox, SecondaryYAxisMinOverride), Value(y2MaxBox, SecondaryYAxisMaxOverride));
+
+        double xInc = Value(xIncBox, XTickIncrement);
         XTickIncrement = xInc > 0 ? xInc : double.NaN;
-        double y1Inc = Parse(y1IncBox.Text);
+        double y1Inc = Value(y1IncBox, Y1TickIncrement);
         Y1TickIncrement = y1Inc > 0 ? y1Inc : double.NaN;
         if (y2IncBox is not null)
         {
-            double y2Inc = Parse(y2IncBox.Text);
+            double y2Inc = Value(y2IncBox, Y2TickIncrement);
             Y2TickIncrement = y2Inc > 0 ? y2Inc : double.NaN;
         }
 
@@ -1758,6 +1848,47 @@ public sealed partial class ScatterPlot : UserControl
 
         ApplyAppearance();   // includes the Redraw
         VisibleRangeChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// Shows one of the plot's editors. A window shows only one ContentDialog at a time, so on a plot that sits inside
+    /// one (the oscillator editor, Model Validation) the same content opens in a flyout on the plot instead.
+    /// </summary>
+    private async Task<ContentDialogResult> ShowEditorAsync(ContentDialog dialog)
+    {
+        if (!VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Any(p => p.Child is ContentDialog))
+            return await dialog.ShowAsync();
+
+        var content = dialog.Content as UIElement;
+        dialog.Content = null;   // the flyout takes it over
+        var apply = new Button { Content = dialog.PrimaryButtonText };
+        var cancel = new Button { Content = dialog.CloseButtonText };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(apply);
+        buttons.Children.Add(cancel);
+        var panel = new StackPanel { Spacing = 12 };
+        panel.Children.Add(new TextBlock { Text = dialog.Title as string ?? string.Empty, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        if (content is not null) panel.Children.Add(content);
+        panel.Children.Add(buttons);
+
+        var fly = new Flyout
+        {
+            Content = panel,
+            Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Auto,
+            FlyoutPresenterStyle = new Style(typeof(FlyoutPresenter)) { Setters = { new Setter(FrameworkElement.MaxWidthProperty, 900.0) } },
+        };
+        var result = ContentDialogResult.None;
+        var closed = new TaskCompletionSource();
+        apply.Click += (_, _) =>
+        {
+            result = ContentDialogResult.Primary;
+            fly.Hide();
+        };
+        cancel.Click += (_, _) => fly.Hide();
+        fly.Closed += (_, _) => closed.TrySetResult();
+        fly.ShowAt(this);
+        await closed.Task;
+        return result;
     }
 
     /// <summary>Legend editor: font size, layout direction, and which series appear (a series
@@ -1842,7 +1973,7 @@ public sealed partial class ScatterPlot : UserControl
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot,
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await ShowEditorAsync(dialog) != ContentDialogResult.Primary) return;
 
         LegendOptions.FontSize = double.IsFinite(sizeBox.Value) ? sizeBox.Value : null;
         LegendOptions.Horizontal = layoutBox.SelectedIndex == 1;
@@ -2063,8 +2194,10 @@ public sealed partial class ScatterPlot : UserControl
         yield return MenuToggle("Log Y axis", LogYPrimary, on => LogYPrimary = on);
         if (_hasSecondaryDrawn) yield return MenuToggle("Log right Y axis", LogYSecondary, on => LogYSecondary = on);
 
-        // The eV axis is offered for wavelength plots (or to switch it back off).
-        if (ShowEnergyScale || (_autoXTitle?.Contains("[nm]") ?? false))
+        // The eV axis is offered for wavelength plots in nm only (its transform takes nm: not a µm axis, nor other nm axes
+        // such as thickness), or to switch it back off.
+        if (ShowEnergyScale || (_autoXTitle is { } xTitle && xTitle.StartsWith("Wavelength", StringComparison.OrdinalIgnoreCase)
+                && xTitle.Contains("nm", StringComparison.Ordinal)))
             yield return MenuToggle("Photon energy X axis (eV)", ShowEnergyScale, on => ShowEnergyScale = on);
     }
 
@@ -2110,36 +2243,80 @@ public sealed partial class ScatterPlot : UserControl
         return item;
     }
 
-    /// <summary>Copies the plotted series as tab-delimited text (X column + one column per named series).</summary>
+    /// <summary>
+    /// Copies the drawn series as tab-delimited text. Series on the same X values share one X column (in the axis's
+    /// displayed units, so eV when that axis is on), followed by their Y columns; curves on other X values (a model's
+    /// fine grid beside the measured LEDs) get their own X column. A plot of single points (a trajectory) gives one
+    /// row per point. Series hidden with a legend click are left out.
+    /// </summary>
     public void CopyData()
     {
-        var series = Series?.Where(s => s.X.Length > 0 && s.Y.Length > 0).ToList() ?? new List<PlotSeries>();
+        var series = Series?.Where(s => s.X.Length > 0 && s.Y.Length > 0 && !IsSeriesHidden(s)).ToList() ?? new List<PlotSeries>();
         if (series.Count == 0) return;
 
-        var sb = new StringBuilder();
         string xHeader = string.IsNullOrWhiteSpace(XAxisTitle) ? "X" : XAxisTitle.Replace(" ", "_");
-        sb.Append(xHeader);
-        for (int i = 0; i < series.Count; i++)
-            sb.Append('\t').Append(string.IsNullOrWhiteSpace(series[i].Name) ? $"Series{i + 1}" : series[i].Name);
-        sb.AppendLine();
-
-        int maxPoints = series.Max(s => s.X.Length);
-        for (int row = 0; row < maxPoints; row++)
+        string Num(double v) => double.IsNaN(v) ? string.Empty : v.ToString("G", CultureInfo.InvariantCulture);
+        string ColumnName(int i)
         {
-            double x = series[0].X.Length > row ? series[0].X[row] : double.NaN;
-            sb.Append(double.IsNaN(x) ? string.Empty : x.ToString("G", CultureInfo.InvariantCulture));
-            foreach (var s in series)
+            string name = series[i].Name ?? string.Empty;
+            if (name.StartsWith('/')) name = name[1..];   // the legend-exclusion prefix is not part of the name
+            return string.IsNullOrWhiteSpace(name) ? $"Series{i + 1}" : name;
+        }
+
+        var sb = new StringBuilder();
+        if (series.All(s => s.X.Length == 1))
+        {
+            string yHeader = string.IsNullOrWhiteSpace(PrimaryYAxisTitle) ? "Y" : PrimaryYAxisTitle.Replace(" ", "_");
+            sb.Append(xHeader).Append('\t').Append(yHeader).Append("\tSeries").AppendLine();
+            for (int i = 0; i < series.Count; i++)
+                sb.Append(Num(DisplayX(series[i].X[0]))).Append('\t').Append(Num(series[i].Y[0])).Append('\t').Append(ColumnName(i)).AppendLine();
+        }
+        else
+        {
+            var groups = new List<(double[] X, List<int> Members)>();
+            for (int i = 0; i < series.Count; i++)
             {
-                double y = s.Y.Length > row ? s.Y[row] : double.NaN;
-                sb.Append('\t').Append(double.IsNaN(y) ? string.Empty : y.ToString("G", CultureInfo.InvariantCulture));
+                var x = series[i].X;
+                int g = groups.FindIndex(gr => ReferenceEquals(gr.X, x) || (gr.X.Length == x.Length && gr.X.SequenceEqual(x)));
+                if (g >= 0) groups[g].Members.Add(i);
+                else groups.Add((x, new List<int> { i }));
+            }
+
+            for (int g = 0; g < groups.Count; g++)
+            {
+                if (g > 0) sb.Append('\t');
+                sb.Append(xHeader);
+                foreach (int i in groups[g].Members) sb.Append('\t').Append(ColumnName(i));
             }
 
             sb.AppendLine();
+            int rows = groups.Max(gr => gr.X.Length);
+            for (int row = 0; row < rows; row++)
+            {
+                for (int g = 0; g < groups.Count; g++)
+                {
+                    var (x, members) = groups[g];
+                    if (g > 0) sb.Append('\t');
+                    sb.Append(row < x.Length ? Num(DisplayX(x[row])) : string.Empty);
+                    foreach (int i in members)
+                        sb.Append('\t').Append(row < x.Length && row < series[i].Y.Length ? Num(series[i].Y[row]) : string.Empty);
+                }
+
+                sb.AppendLine();
+            }
         }
 
-        var dp = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
-        dp.SetText(sb.ToString());
-        Clipboard.SetContent(dp);
+        try
+        {
+            var dp = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
+            dp.SetText(sb.ToString());
+            Clipboard.SetContent(dp);
+        }
+        catch (Exception ex)
+        {
+            Services.AppLog.Warn("Copy Data: the clipboard refused the text: " + ex.Message);
+            ShowNotice("Couldn't copy the data: " + ex.Message);
+        }
     }
 
     // ==================================================================
@@ -2148,7 +2325,7 @@ public sealed partial class ScatterPlot : UserControl
     // Copy Image flattens onto opaque white: the clipboard's bitmap (DIB)
     // conversion — what most apps actually paste — turns transparent
     // pixels black, so the copy path must never rely on alpha.
-    // Save Image As keeps the alpha channel (transparent PNG, 2x res).
+    // Save Image As keeps the alpha channel (transparent PNG, 4x res).
     // ==================================================================
 
     private bool _exportMode;
@@ -2165,6 +2342,7 @@ public sealed partial class ScatterPlot : UserControl
     private Brush? _savedLegendBg;
     private Brush? _savedLegendBorder;
     private Thickness _savedLegendPadding;
+    private Thickness _savedLegendMargin;
 
     private void ApplyExportChrome(bool on)
     {
@@ -2193,6 +2371,9 @@ public sealed partial class ScatterPlot : UserControl
 
             _savedLegendPadding = LegendBorder.Padding;
             LegendBorder.Padding = new Thickness(10 * _exportScale, 8 * _exportScale, 10 * _exportScale, 8 * _exportScale);
+            _savedLegendMargin = LegendBorder.Margin;   // the legend's anchor inset, so a dragged legend lands in the same spot
+            LegendBorder.Margin = new Thickness(_savedLegendMargin.Left * _exportScale, _savedLegendMargin.Top * _exportScale,
+                _savedLegendMargin.Right * _exportScale, _savedLegendMargin.Bottom * _exportScale);
 
             LegendBorder.Background = new SolidColorBrush(Colors.White);
             LegendBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(255, 214, 214, 214));
@@ -2209,6 +2390,7 @@ public sealed partial class ScatterPlot : UserControl
             LegendBorder.Background = _savedLegendBg;
             LegendBorder.BorderBrush = _savedLegendBorder;
             LegendBorder.Padding = _savedLegendPadding;
+            LegendBorder.Margin = _savedLegendMargin;
         }
     }
 
@@ -2233,11 +2415,13 @@ public sealed partial class ScatterPlot : UserControl
     /// private state copies directly). The twin shares the (read-only) series arrays.</summary>
     private void CopyExportStateTo(ScatterPlot t)
     {
+        t._hiddenSeriesNames.UnionWith(_hiddenSeriesNames);   // before the series, which redraw the twin
         t.Series = Series?.ToList() ?? new List<PlotSeries>();
         t.EmptyAxes = EmptyAxes;
         t._autoXTitle = _autoXTitle;
         t._autoDataTitle = _autoDataTitle;
         t._customXTitle = _customXTitle;
+        t._customEnergyXTitle = _customEnergyXTitle;
         t._customY1Title = _customY1Title;
         t._customY2Title = _customY2Title;
         t._customDataTitle = _customDataTitle;
@@ -2288,8 +2472,10 @@ public sealed partial class ScatterPlot : UserControl
         t.LegendOptions.OutlineColor = LegendOptions.OutlineColor;
         foreach (var hidden in LegendOptions.HiddenNames)
             t.LegendOptions.HiddenNames.Add(hidden);
-        t._legendOffset.X = _legendOffset.X * _exportScaleForLegend();
-        t._legendOffset.Y = _legendOffset.Y * _exportScaleForLegend();
+        // A smart-placed legend is placed again for the export (its sizes differ); a dragged one keeps its spot.
+        double legendScale = _legendSmartPlaced ? 0 : _exportScaleForLegend();
+        t._legendOffset.X = _legendOffset.X * legendScale;
+        t._legendOffset.Y = _legendOffset.Y * legendScale;
 
         foreach (var kv in _seriesColorOverrides)
             t._seriesColorOverrides[kv.Key] = kv.Value;
@@ -2313,7 +2499,22 @@ public sealed partial class ScatterPlot : UserControl
     /// returns its premultiplied BGRA pixels. The on-screen plot is never touched — no flash.</summary>
     private async Task<(byte[] Pixels, int Width, int Height)?> RenderExportPixelsAsync(double scale)
     {
-        if (Content is not Grid root || ActualWidth <= 0 || ActualHeight <= 0) return null;
+        (byte[] Pixels, int Width, int Height)? result = null;
+        await WithExportTwinAsync(scale, async twin =>
+        {
+            var rtb = new RenderTargetBitmap();
+            await rtb.RenderAsync(twin);
+            var pixels = await rtb.GetPixelsAsync();
+            result = (pixels.ToArray(), rtb.PixelWidth, rtb.PixelHeight);
+        });
+        return result;
+    }
+
+    /// <summary>Lays out an invisible export-styled twin of this plot at <paramref name="scale"/> x its size and hands
+    /// it to <paramref name="use"/>; the on-screen plot is never restyled. False (logged) when it fails.</summary>
+    private async Task<bool> WithExportTwinAsync(double scale, Func<ScatterPlot, Task> use)
+    {
+        if (Content is not Grid root || ActualWidth <= 0 || ActualHeight <= 0) return false;
 
         var twin = new ScatterPlot();
         var host = new Canvas
@@ -2344,16 +2545,21 @@ public sealed partial class ScatterPlot : UserControl
             UpdateLayout();
             twin.Redraw();
             twin.UpdateLayout();
+
+            // Let the titles and tick labels measure, then lay out once more so text and legend positions are final
+            // (as RenderSvgAsync does; the SVG reads positions directly).
+            await Task.Yield();
+            twin.Redraw();
+            twin.UpdateLayout();
             twin.PlaceLegendClearOfData();
 
-            var rtb = new RenderTargetBitmap();
-            await rtb.RenderAsync(twin);
-            var pixels = await rtb.GetPixelsAsync();
-            return (pixels.ToArray(), rtb.PixelWidth, rtb.PixelHeight);
+            await use(twin);
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
-            return null;
+            Services.AppLog.Warn("Plot export: rendering the image failed: " + ex.Message);
+            return false;
         }
         finally
         {
@@ -2382,10 +2588,14 @@ public sealed partial class ScatterPlot : UserControl
     /// <summary>Copies the styled plot to the clipboard, flattened onto an opaque white
     /// background. The clipboard's bitmap (DIB) conversion — what most apps actually paste —
     /// turns transparent pixels black, so the copy path must never rely on alpha. Rendered at
-    /// 2x with matching DPI so pasted text stays crisp.</summary>
+    /// 4x with matching DPI (384) so pasted text stays crisp.</summary>
     public async Task CopyImageAsync()
     {
-        if (await RenderExportPixelsAsync(4) is not { } r) return;
+        if (await RenderExportPixelsAsync(4) is not { } r)
+        {
+            ShowNotice("Couldn't copy the plot image.");
+            return;
+        }
 
         try
         {
@@ -2403,14 +2613,23 @@ public sealed partial class ScatterPlot : UserControl
             var dp = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
             dp.SetBitmap(RandomAccessStreamReference.CreateFromStream(stream));
             Clipboard.SetContent(dp);
+            Clipboard.Flush();   // the image stays on the clipboard after FS Studio closes
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore copy failures.
+            Services.AppLog.Warn("Copy Image: the clipboard refused the image: " + ex.Message);
+            ShowNotice("Couldn't copy the plot image: " + ex.Message);
         }
     }
 
-    /// <summary>Saves the styled plot as a transparent PNG at 2x resolution.</summary>
+    /// <summary>A short message on the plot when an export fails (the control has no notice bar of its own).</summary>
+    private void ShowNotice(string text)
+    {
+        if (XamlRoot is null) return;
+        new Flyout { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 360 } }.ShowAt(this);
+    }
+
+    /// <summary>Saves the styled plot as a transparent PNG at 4x resolution (384 dpi), or as SVG.</summary>
     public async Task SaveImageAsync()
     {
         IntPtr hwnd = App.MainWindow is null
@@ -2429,15 +2648,19 @@ public sealed partial class ScatterPlot : UserControl
 
         if (path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
         {
-            SaveSvg(path);
+            await SaveSvgAsync(path);
             return;
         }
 
-        if (await RenderExportPixelsAsync(4) is not { } r) return;
+        if (await RenderExportPixelsAsync(4) is not { } r)
+        {
+            ShowNotice("Couldn't save the plot image.");
+            return;
+        }
 
         try
         {
-            var stream = await EncodePngAsync(r.Pixels, r.Width, r.Height, 384);
+            using var stream = await EncodePngAsync(r.Pixels, r.Width, r.Height, 384);
             var bytes = new byte[stream.Size];
             using (var reader = new DataReader(stream.GetInputStreamAt(0)))
             {
@@ -2447,9 +2670,10 @@ public sealed partial class ScatterPlot : UserControl
 
             System.IO.File.WriteAllBytes(path, bytes);
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore save failures.
+            Services.AppLog.Warn($"Save Image: writing {path} failed: {ex.Message}");
+            ShowNotice("Couldn't save the image: " + ex.Message);
         }
     }
 
@@ -2458,35 +2682,30 @@ public sealed partial class ScatterPlot : UserControl
     // renderer output as the PNG path) into a resolution-independent file.
     // ==================================================================
 
-    private void SaveSvg(string path)
+    /// <summary>Writes the plot as SVG from an export twin at 1x, like the PNG path, so the on-screen plot is never
+    /// restyled (and its theme-following title colours are never replaced by fixed ones).</summary>
+    private async Task SaveSvgAsync(string path)
     {
-        bool anchored = LegendAtAnchor;
+        string? svg = null;
+        await WithExportTwinAsync(1, twin =>
+        {
+            svg = twin.BuildSvg();
+            return Task.CompletedTask;
+        });
+        if (svg is null)
+        {
+            ShowNotice("Couldn't save the plot image.");
+            return;
+        }
+
         try
         {
-            ApplyExportChrome(true);
-            UpdateLegend();
-            Redraw();
-            UpdateLayout();
-            PlaceLegendClearOfData();
-            System.IO.File.WriteAllText(path, BuildSvg());
+            System.IO.File.WriteAllText(path, svg);
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore save failures.
-        }
-        finally
-        {
-            // The export's legend spot is for the file only; the on-screen legend goes back to its anchor.
-            if (anchored)
-            {
-                _legendOffset.X = 0;
-                _legendOffset.Y = 0;
-            }
-
-            _legendBackdrop = false;
-            ApplyExportChrome(false);
-            UpdateLegend();
-            Redraw();
+            Services.AppLog.Warn($"Save Image: writing {path} failed: {ex.Message}");
+            ShowNotice("Couldn't save the image: " + ex.Message);
         }
     }
 
@@ -2566,6 +2785,8 @@ public sealed partial class ScatterPlot : UserControl
         return $" stroke-dasharray=\"{string.Join(",", abs)}\"";
     }
 
+    private static int s_svgCount;   // numbers the SVGs built this session (their clip ids)
+
     private string BuildSvg()
     {
         double w = Math.Max(1, ActualWidth), h = Math.Max(1, ActualHeight);
@@ -2577,6 +2798,23 @@ public sealed partial class ScatterPlot : UserControl
         string fontFamily = (Appearance.FontFamilyName ?? "FilmSense Light") + ", Segoe UI, sans-serif";
         var off = PlotCanvas.TransformToVisual(this).TransformPoint(new Point(0, 0));
 
+        // Clipped traces and fills (a pinned scale cuts them at the frame) reference a clipPath, written before first use.
+        // The ids are unique to this SVG: the Analysis Report puts all its figures in one HTML page, where ids are shared.
+        string idPrefix = $"plot{++s_svgCount}-clip";
+        var clipIds = new Dictionary<Rect, string>();
+        string ClipTo(Rect rc)
+        {
+            if (!clipIds.TryGetValue(rc, out var id))
+            {
+                id = idPrefix + clipIds.Count;
+                clipIds[rc] = id;
+                sb.Append($"<clipPath id=\"{id}\"><rect x=\"{SvgNum(rc.X + off.X)}\" y=\"{SvgNum(rc.Y + off.Y)}\" width=\"{SvgNum(rc.Width)}\" height=\"{SvgNum(rc.Height)}\" /></clipPath>\n");
+            }
+
+            return $" clip-path=\"url(#{id})\"";
+        }
+        string ClipOf(UIElement el) => el.Clip is RectangleGeometry g ? ClipTo(g.Rect) : string.Empty;
+
         foreach (var child in PlotCanvas.Children)
         {
             if (child is UIElement { Visibility: Visibility.Collapsed }) continue;
@@ -2587,18 +2825,57 @@ public sealed partial class ScatterPlot : UserControl
                     break;
 
                 case Polyline pl when pl.Points.Count > 1:
+                {
+                    string clip = ClipOf(pl);
+                    string join = pl.StrokeLineJoin == PenLineJoin.Round ? " stroke-linejoin=\"round\"" : string.Empty;
                     sb.Append("<polyline fill=\"none\" points=\"");
                     foreach (var p in pl.Points)
                         sb.Append(SvgNum(p.X + off.X)).Append(',').Append(SvgNum(p.Y + off.Y)).Append(' ');
-                    sb.Append($"\" stroke=\"{SvgColor(pl.Stroke)}\" stroke-opacity=\"{SvgNum(SvgOpacity(pl.Stroke))}\" stroke-width=\"{SvgNum(pl.StrokeThickness)}\"{SvgDash(pl)} />\n");
+                    sb.Append($"\" stroke=\"{SvgColor(pl.Stroke)}\" stroke-opacity=\"{SvgNum(SvgOpacity(pl.Stroke))}\" stroke-width=\"{SvgNum(pl.StrokeThickness)}\"{join}{SvgDash(pl)}{clip} />\n");
                     break;
+                }
 
                 case Polygon pg when pg.Points.Count > 2:
+                {
+                    string clip = ClipOf(pg);
                     sb.Append("<polygon points=\"");
                     foreach (var p in pg.Points)
                         sb.Append(SvgNum(p.X + off.X)).Append(',').Append(SvgNum(p.Y + off.Y)).Append(' ');
-                    sb.Append($"\" fill=\"{SvgColor(pg.Fill)}\" fill-opacity=\"{SvgNum(SvgOpacity(pg.Fill))}\" />\n");
+                    sb.Append($"\" fill=\"{SvgColor(pg.Fill)}\" fill-opacity=\"{SvgNum(SvgOpacity(pg.Fill))}\"{clip} />\n");
                     break;
+                }
+
+                case Canvas hatch:
+                {
+                    // A hatched band: its lines in the band's own coordinates, clipped to the band.
+                    double hx = Canvas.GetLeft(hatch), hy = Canvas.GetTop(hatch);
+                    if (!double.IsFinite(hx) || !double.IsFinite(hy)) break;
+                    string clip = hatch.Clip is RectangleGeometry hg
+                        ? ClipTo(new Rect(hg.Rect.X + hx, hg.Rect.Y + hy, hg.Rect.Width, hg.Rect.Height))
+                        : string.Empty;
+                    sb.Append($"<g{clip}>\n");
+                    foreach (var hl in hatch.Children.OfType<Line>())
+                        sb.Append($"<line x1=\"{SvgNum(hl.X1 + hx + off.X)}\" y1=\"{SvgNum(hl.Y1 + hy + off.Y)}\" x2=\"{SvgNum(hl.X2 + hx + off.X)}\" y2=\"{SvgNum(hl.Y2 + hy + off.Y)}\" stroke=\"{SvgColor(hl.Stroke)}\" stroke-opacity=\"{SvgNum(SvgOpacity(hl.Stroke))}\" stroke-width=\"{SvgNum(hl.StrokeThickness)}\" />\n");
+                    sb.Append("</g>\n");
+                    break;
+                }
+
+                case Border { Child: TextBlock readout } bd when !string.IsNullOrEmpty(readout.Text):
+                {
+                    // The cursor-pair readout: its box, then one text line per row.
+                    double bx = Canvas.GetLeft(bd), by = Canvas.GetTop(bd);
+                    if (!double.IsFinite(bx) || !double.IsFinite(by)) break;
+                    sb.Append($"<rect x=\"{SvgNum(bx + off.X)}\" y=\"{SvgNum(by + off.Y)}\" width=\"{SvgNum(bd.ActualWidth)}\" height=\"{SvgNum(bd.ActualHeight)}\" rx=\"{SvgNum(bd.CornerRadius.TopLeft)}\" fill=\"{SvgColor(bd.Background)}\" fill-opacity=\"{SvgNum(SvgOpacity(bd.Background))}\"");
+                    if (bd.BorderBrush is not null && bd.BorderThickness.Left > 0)
+                        sb.Append($" stroke=\"{SvgColor(bd.BorderBrush)}\" stroke-opacity=\"{SvgNum(SvgOpacity(bd.BorderBrush))}\" stroke-width=\"{SvgNum(bd.BorderThickness.Left)}\"");
+                    sb.Append(" />\n");
+                    string[] rows = readout.Text.Split('\n');
+                    double rowHeight = readout.ActualHeight > 0 ? readout.ActualHeight / rows.Length : readout.FontSize * 1.33;
+                    double tx = bx + bd.BorderThickness.Left + bd.Padding.Left, ty = by + bd.BorderThickness.Top + bd.Padding.Top;
+                    for (int i = 0; i < rows.Length; i++)
+                        sb.Append($"<text x=\"{SvgNum(tx + off.X)}\" y=\"{SvgNum(ty + off.Y + i * rowHeight + readout.FontSize * 0.82)}\" font-family=\"{fontFamily}\" font-size=\"{SvgNum(readout.FontSize)}\" fill=\"{SvgColor(readout.Foreground)}\" xml:space=\"preserve\">{SvgEsc(rows[i])}</text>\n");
+                    break;
+                }
 
                 case Rectangle rc:
                 {
@@ -2649,18 +2926,19 @@ public sealed partial class ScatterPlot : UserControl
         void EmitTitle(TextBlock tb, int rotate)
         {
             if (tb.Visibility == Visibility.Collapsed || string.IsNullOrWhiteSpace(tb.Text)) return;
-            Point p;
+            Point c;
             try
             {
-                p = tb.TransformToVisual(this).TransformPoint(new Point(0, 0));
+                // The centre, transformed: the Y titles' rotation (about their centre) moves their corners, not it.
+                c = tb.TransformToVisual(this).TransformPoint(new Point(tb.ActualWidth / 2, tb.ActualHeight / 2));
             }
             catch
             {
                 return;
             }
 
-            double cx = p.X + tb.ActualWidth / 2;
-            double cy = p.Y + tb.ActualHeight / 2;
+            double cx = c.X;
+            double cy = c.Y;
             string transform = rotate != 0 ? $" transform=\"rotate({rotate} {SvgNum(cx)} {SvgNum(cy)})\"" : string.Empty;
             sb.Append($"<text x=\"{SvgNum(cx)}\" y=\"{SvgNum(cy)}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"{fontFamily}\" font-size=\"{SvgNum(tb.FontSize)}\" fill=\"{SvgColor(tb.Foreground)}\"{transform}>{SvgEsc(tb.Text)}</text>\n");
         }
@@ -2707,8 +2985,15 @@ public sealed partial class ScatterPlot : UserControl
                                 sb.Append($"<line x1=\"{SvgNum(cp.X)}\" y1=\"{SvgNum(cp.Y + lsw.Y1)}\" x2=\"{SvgNum(cp.X + 24)}\" y2=\"{SvgNum(cp.Y + lsw.Y1)}\" stroke=\"{SvgColor(lsw.Stroke)}\" stroke-width=\"{SvgNum(lsw.StrokeThickness)}\"{SvgDash(lsw)} />\n");
                                 break;
                             case Ellipse esw:
-                                sb.Append($"<ellipse cx=\"{SvgNum(cp.X + esw.Width / 2)}\" cy=\"{SvgNum(cp.Y + esw.Height / 2)}\" rx=\"{SvgNum(esw.Width / 2)}\" ry=\"{SvgNum(esw.Height / 2)}\" fill=\"{SvgColor(esw.Fill)}\" />\n");
+                            {
+                                // An outline marker's swatch is a ring: transparent fill, coloured stroke.
+                                string swFill = $" fill=\"{SvgColor(esw.Fill)}\" fill-opacity=\"{SvgNum(SvgOpacity(esw.Fill))}\"";
+                                string swStroke = esw.Stroke is not null && esw.StrokeThickness > 0
+                                    ? $" stroke=\"{SvgColor(esw.Stroke)}\" stroke-width=\"{SvgNum(esw.StrokeThickness)}\""
+                                    : string.Empty;
+                                sb.Append($"<ellipse cx=\"{SvgNum(cp.X + esw.Width / 2)}\" cy=\"{SvgNum(cp.Y + esw.Height / 2)}\" rx=\"{SvgNum(esw.Width / 2)}\" ry=\"{SvgNum(esw.Height / 2)}\"{swFill}{swStroke} />\n");
                                 break;
+                            }
                             case TextBlock tbl when !string.IsNullOrEmpty(tbl.Text):
                                 sb.Append($"<text x=\"{SvgNum(cp.X)}\" y=\"{SvgNum(cp.Y + tbl.FontSize * 0.82)}\" font-family=\"{fontFamily}\" font-size=\"{SvgNum(tbl.FontSize)}\" fill=\"{SvgColor(tbl.Foreground)}\">{SvgEsc(tbl.Text)}</text>\n");
                                 break;
@@ -2745,10 +3030,11 @@ public sealed partial class ScatterPlot : UserControl
         return (double.NaN, double.NaN);
     }
 
-    /// <summary>Canvas X → real data X through the visible range and the frame (zoom release uses the same mapping).</summary>
+    /// <summary>Canvas X → real data X through the visible range and the frame as last drawn (a hidden right-axis
+    /// series leaves no right axis; zoom release uses the same mapping).</summary>
     private bool TryPixelXToDataX(double pxX, out double dataX)
     {
-        var frame = PlotArea(ShowSecondaryAxis);
+        var frame = PlotArea(_hasSecondaryDrawn);
         if (frame.Width <= 0)
         {
             dataX = double.NaN;
@@ -3009,15 +3295,16 @@ public sealed partial class ScatterPlot : UserControl
                 X2 = px,
                 Y2 = rect.Bottom,
                 Stroke = stroke,
-                StrokeThickness = color.HasValue ? 2 : 1,
+                StrokeThickness = ES(color.HasValue ? 2 : 1),
                 StrokeDashArray = new DoubleCollection { 4, 4 },
                 IsHitTestVisible = false,
+                Tag = DataLineTag,
             });
             if (!string.IsNullOrEmpty(label))
             {
-                double lx = px + 3;
-                if (lx > rect.Right - 50) lx = px - 50;
-                AddText(lx, rect.Top, label, color ?? textColor);
+                double lx = px + ES(3);
+                if (lx > rect.Right - ES(50)) lx = px - ES(50);
+                AddText(lx, rect.Top, label, color is { } c ? ExportSafe(c) : textColor);
             }
         }
     }
@@ -3038,15 +3325,16 @@ public sealed partial class ScatterPlot : UserControl
                 X2 = rect.Right,
                 Y2 = py,
                 Stroke = stroke,
-                StrokeThickness = color.HasValue ? 2 : 1,
+                StrokeThickness = ES(color.HasValue ? 2 : 1),
                 StrokeDashArray = new DoubleCollection { 4, 4 },
                 IsHitTestVisible = false,
+                Tag = DataLineTag,
             });
             if (!string.IsNullOrEmpty(label))
             {
-                double ly = py - 14;
-                if (ly < rect.Top) ly = py + 2;
-                AddText(rect.Left + 4, ly, label, color ?? textColor);
+                double ly = py - ES(14);
+                if (ly < rect.Top) ly = py + ES(2);
+                AddText(rect.Left + ES(4), ly, label, color is { } c ? ExportSafe(c) : textColor);
             }
         }
     }
@@ -3072,11 +3360,11 @@ public sealed partial class ScatterPlot : UserControl
             if (axisXMax <= axisXMin) return;
             double px1 = rect.Left + (from - axisXMin) / (axisXMax - axisXMin) * rect.Width;
             double px2 = rect.Left + (to - axisXMin) / (axisXMax - axisXMin) * rect.Width;
-            if (Math.Abs(px2 - px1) < 4) return;
+            if (Math.Abs(px2 - px1) < ES(4)) return;
             double py = rect.Top + rect.Height * 0.28;
             AddDoubleHeadedArrow(px1, py, px2, py, brush);
             if (!string.IsNullOrEmpty(label))
-                AddText((px1 + px2) / 2 - 18, py - 18, label, accent);
+                AddText((px1 + px2) / 2 - ES(18), py - ES(18), label, accent);
         }
         else
         {
@@ -3084,11 +3372,11 @@ public sealed partial class ScatterPlot : UserControl
             if (axisYMax <= axisYMin) return;
             double py1 = rect.Top + (1.0 - (from - axisYMin) / (axisYMax - axisYMin)) * rect.Height;
             double py2 = rect.Top + (1.0 - (to - axisYMin) / (axisYMax - axisYMin)) * rect.Height;
-            if (Math.Abs(py2 - py1) < 4) return;
+            if (Math.Abs(py2 - py1) < ES(4)) return;
             double px = rect.Left + rect.Width * 0.72;
             AddDoubleHeadedArrow(px, py1, px, py2, brush);
             if (!string.IsNullOrEmpty(label))
-                AddText(px + 6, (py1 + py2) / 2 - 8, label, accent);
+                AddText(px + ES(6), (py1 + py2) / 2 - ES(8), label, accent);
         }
     }
 
@@ -3101,8 +3389,9 @@ public sealed partial class ScatterPlot : UserControl
             X2 = x2,
             Y2 = y2,
             Stroke = brush,
-            StrokeThickness = 2.25,
+            StrokeThickness = ES(2.25),
             IsHitTestVisible = false,
+            Tag = DataLineTag,
         });
 
         AddArrowHeadAt(x2, y2, x2 - x1, y2 - y1, brush);
@@ -3115,7 +3404,7 @@ public sealed partial class ScatterPlot : UserControl
         if (len < 1e-6) return;
         double ux = dirX / len;
         double uy = dirY / len;
-        const double size = 8;
+        double size = ES(8);
         double bx = tipX - ux * size;
         double by = tipY - uy * size;
         double px = -uy;
@@ -3165,8 +3454,11 @@ public sealed partial class ScatterPlot : UserControl
         bool rightOnRows = !(inc2 > 0);
         bool rightOwnTicks = inc2 > 0 && ymax2 > ymin2 && (ymax2 - ymin2) / inc2 <= 500;
         double firstRight = Math.Ceiling(ymin2 / inc2) * inc2;
-        // Values riding the left rows are unevenly spaced in right-axis units; label precision comes from that spacing.
-        double rowStep2 = TwoFigures((ymax2 - ymin2) / (rowValues.Count - 1));
+        // Values riding the left rows are the right axis's values at those heights (the rows need not reach the top of
+        // the axis); label precision comes from their spacing in right-axis units.
+        double span1 = ymax1 - ymin1;
+        double rightPerLeft = span1 > 0 ? (ymax2 - ymin2) / span1 : 0;
+        double rowStep2 = TwoFigures(rowStep * rightPerLeft);
 
         // Horizontal gridlines. Their values sit just above the line: left ones right-aligned 11 px before the
         // frame, right ones left-aligned 11 px past it.
@@ -3180,8 +3472,8 @@ public sealed partial class ScatterPlot : UserControl
             Canvas.SetLeft(leftValue, r.Left - gap - leftValue.DesiredSize.Width);
             if (hasSecondary && rightOnRows)
             {
-                double share = (double)i / (rowValues.Count - 1);
-                AddText(r.Right + gap, py - lift, FmtY2(ymin2 + share * (ymax2 - ymin2), rowStep2), textColor);
+                double v2 = ymin2 + (rowValues[i] - ymin1) * rightPerLeft;
+                AddText(r.Right + gap, py - lift, FmtY2(v2, rowStep2), textColor);
             }
         }
 
@@ -3341,7 +3633,7 @@ public sealed partial class ScatterPlot : UserControl
         double xmin, double xmax, double lo, double hi)
     {
         double zero = TYa(0, onRight);
-        double baseline = ToCanvas(xmin, Math.Clamp(double.IsFinite(zero) ? zero : lo, lo, hi), xmin, xmax, lo, hi, r).Y;
+        double baseline = ToCanvas(xmin, Pin(double.IsFinite(zero) ? zero : lo, lo, hi), xmin, xmax, lo, hi, r).Y;
         byte alpha = (byte)Math.Round(255 * Math.Clamp(opacity, 0, 1));
         var area = new Polygon
         {
@@ -3434,6 +3726,7 @@ public sealed partial class ScatterPlot : UserControl
             Stroke = pen,
             StrokeThickness = width,
             IsHitTestVisible = false,
+            Tag = DataLineTag,
         });
 
         int count = Math.Min(Math.Min(s.X.Length, s.Y.Length), sigma.Length);
@@ -3462,6 +3755,10 @@ public sealed partial class ScatterPlot : UserControl
     /// <summary>Tag of the Path that holds a series' scatter markers (read back by the SVG export).</summary>
     private const string MarkerPathTag = "ScatterMarkers";
 
+    /// <summary>Tag of the Lines that are data (error bars, reference lines, match arrows), unlike the grid and frame:
+    /// the exported legend keeps clear of them.</summary>
+    private const string DataLineTag = "DataLine";
+
     private void DrawScatterPoints(
         PlotSeries s, FrameBox r,
         double xmin, double xmax,
@@ -3481,6 +3778,8 @@ public sealed partial class ScatterPlot : UserControl
         var taken = new HashSet<long>();
         foreach (var p in ProjectInRange(s, onRight, r, xmin, xmax, lo, hi))
         {
+            // Points above or below a pinned Y range stay off the margins and the axis values; edge markers stay whole.
+            if (p.Y < r.Top - 0.5 || p.Y > r.Bottom + 0.5) continue;
             if (taken.Add(HalfPixelKey(p))) dots.Children.Add(new EllipseGeometry { Center = p, RadiusX = radius, RadiusY = radius });
         }
 
@@ -3551,7 +3850,7 @@ public sealed partial class ScatterPlot : UserControl
                 Y1 = r.Top,
                 Y2 = r.Bottom,
                 Stroke = new SolidColorBrush(axisColor),
-                StrokeThickness = 1.4,
+                StrokeThickness = ES(1.4),
                 StrokeDashArray = new DoubleCollection { 4, 3 },
             };
             PlotCanvas.Children.Add(ln);
@@ -3562,23 +3861,21 @@ public sealed partial class ScatterPlot : UserControl
         _cursLine1 = MakeCursorLine();
         _cursLine2 = MakeCursorLine();
 
-        _cursReadout = new TextBlock { FontSize = 11.5, Foreground = new SolidColorBrush(textColor) };
+        _cursReadout = new TextBlock { FontSize = ES(11.5), Foreground = new SolidColorBrush(textColor) };
         if (_exportMode) _cursReadout.FontFamily = ExportFont;
         var box = new Border
         {
-            Background = new SolidColorBrush(_exportMode
-                ? Color.FromArgb(235, 255, 255, 255)
-                : Color.FromArgb(170, 32, 32, 32)),
+            Background = ReadoutBackground(),
             BorderBrush = new SolidColorBrush(Color.FromArgb(120, 128, 128, 128)),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(8, 4, 8, 4),
+            BorderThickness = new Thickness(ES(1)),
+            CornerRadius = new CornerRadius(ES(4)),
+            Padding = new Thickness(ES(8), ES(4), ES(8), ES(4)),
             Child = _cursReadout,
             IsHitTestVisible = false,
         };
         PlotCanvas.Children.Add(box);
-        Canvas.SetLeft(box, r.Left + 8);
-        Canvas.SetTop(box, r.Top + 8);
+        Canvas.SetLeft(box, r.Left + ES(8));
+        Canvas.SetTop(box, r.Top + ES(8));
         Canvas.SetZIndex(box, 9001);
         UpdateCursorVisuals();
     }
@@ -3597,6 +3894,11 @@ public sealed partial class ScatterPlot : UserControl
             text += $"\ny1 = {y1:0.####}    y2 = {y2:0.####}    Δy = {y2 - y1:0.####}";
         _cursReadout.Text = text;
     }
+
+    /// <summary>The readout boxes' backdrop: light behind the dark text of the Light theme and of exports, dark otherwise.</summary>
+    private SolidColorBrush ReadoutBackground() => new(_exportMode || ActualTheme == ElementTheme.Light
+        ? Color.FromArgb(235, 255, 255, 255)
+        : Color.FromArgb(170, 32, 32, 32));
 
     /// <summary>The nearest data point's Y on the first primary-axis series.</summary>
     private double? SampleFirstPrimary(double xReal)
@@ -3653,7 +3955,7 @@ public sealed partial class ScatterPlot : UserControl
             _hoverText = new TextBlock { FontSize = 11.5, Foreground = new SolidColorBrush(textColor) };
             _hoverBox = new Border
             {
-                Background = new SolidColorBrush(Color.FromArgb(170, 32, 32, 32)),
+                Background = ReadoutBackground(),
                 BorderBrush = new SolidColorBrush(Color.FromArgb(120, 128, 128, 128)),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
@@ -3740,10 +4042,11 @@ public sealed partial class ScatterPlot : UserControl
     {
         foreach (var band in ShadedRegions)
         {
-            double a = TX(Math.Min(band.X0, band.X1)), b = TX(Math.Max(band.X0, band.X1));
-            if (!double.IsFinite(a) || !double.IsFinite(b)) continue;
-            a = Math.Max(a, xmin);
-            b = Math.Min(b, xmax);
+            double e0 = TX(band.X0), e1 = TX(band.X1);
+            if (!double.IsFinite(e0) || !double.IsFinite(e1)) continue;
+            // Ordered after the transform: an eV axis runs opposite to wavelength.
+            double a = Math.Max(Math.Min(e0, e1), xmin);
+            double b = Math.Min(Math.Max(e0, e1), xmax);
             if (b <= a || xmax <= xmin) continue;
 
             double left = r.PxX(a, xmin, xmax), right = r.PxX(b, xmin, xmax);
@@ -3760,7 +4063,7 @@ public sealed partial class ScatterPlot : UserControl
             }
             else if (!string.IsNullOrWhiteSpace(band.Label))
             {
-                AddText(left + 4, r.Top + 2, band.Label!, textColor);
+                AddText(left + ES(4), r.Top + ES(2), band.Label!, textColor);
             }
         }
     }
@@ -3779,17 +4082,17 @@ public sealed partial class ScatterPlot : UserControl
     /// <summary>A hatched band's label, centered over the band but kept inside the frame.</summary>
     private void AddBandTitle(string text, double left, double right, FrameBox r, Color color)
     {
-        var title = AddText(0, r.Top + 2, text, color);
+        var title = AddText(0, r.Top + ES(2), text, color);
         title.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double width = title.DesiredSize.Width;
-        Canvas.SetLeft(title, Pin((left + right) / 2 - width / 2, r.Left + 2, r.Right - width - 2));
+        Canvas.SetLeft(title, Pin((left + right) / 2 - width / 2, r.Left + ES(2), r.Right - width - ES(2)));
     }
 
     /// <summary>Cross-hatch (both diagonals, clipped to the band) plus solid vertical lines at the band's edges. The
     /// label row at the top is left clear.</summary>
     private void DrawHatch(double px0, double px1, FrameBox r, Color c)
     {
-        double top = r.Top + 18, w = px1 - px0, h = r.Bottom - top;
+        double top = r.Top + ES(18), w = px1 - px0, h = r.Bottom - top;
         if (h <= 0) return;
         var stroke = new SolidColorBrush(ExportSafe(Color.FromArgb(110, c.R, c.G, c.B)));
         var hatch = new Canvas
@@ -3797,11 +4100,11 @@ public sealed partial class ScatterPlot : UserControl
             Width = w, Height = h, IsHitTestVisible = false,
             Clip = new RectangleGeometry { Rect = new Windows.Foundation.Rect(0, 0, w, h) },
         };
-        const double Pitch = 7;
-        for (double s = -h; s < w; s += Pitch)
+        double pitch = ES(7), weight = ES(1);
+        for (double s = -h; s < w; s += pitch)
         {
-            hatch.Children.Add(new Line { X1 = s, Y1 = h, X2 = s + h, Y2 = 0, Stroke = stroke, StrokeThickness = 1 });
-            hatch.Children.Add(new Line { X1 = s, Y1 = 0, X2 = s + h, Y2 = h, Stroke = stroke, StrokeThickness = 1 });
+            hatch.Children.Add(new Line { X1 = s, Y1 = h, X2 = s + h, Y2 = 0, Stroke = stroke, StrokeThickness = weight });
+            hatch.Children.Add(new Line { X1 = s, Y1 = 0, X2 = s + h, Y2 = h, Stroke = stroke, StrokeThickness = weight });
         }
 
         Canvas.SetLeft(hatch, px0);
@@ -3812,7 +4115,7 @@ public sealed partial class ScatterPlot : UserControl
         foreach (double x in new[] { px0, px1 })
             PlotCanvas.Children.Add(new Line
             {
-                X1 = x, Y1 = top, X2 = x, Y2 = r.Bottom, Stroke = edge, StrokeThickness = 1.5, IsHitTestVisible = false,
+                X1 = x, Y1 = top, X2 = x, Y2 = r.Bottom, Stroke = edge, StrokeThickness = ES(1.5), IsHitTestVisible = false,
             });
     }
 
@@ -3916,7 +4219,7 @@ public sealed partial class ScatterPlot : UserControl
             if (_exportMode) tb.FontFamily = ExportFont;
             tb.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Canvas.SetLeft(tb, Math.Max(r.Left, Math.Min(p.X - tb.DesiredSize.Width / 2, r.Right - tb.DesiredSize.Width)));
-            Canvas.SetTop(tb, Math.Max(r.Top, p.Y - tb.DesiredSize.Height - 8));
+            Canvas.SetTop(tb, Math.Max(r.Top, p.Y - tb.DesiredSize.Height - ES(8)));
             Canvas.SetZIndex(tb, 7901);
             PlotCanvas.Children.Add(tb);
         }
@@ -3944,7 +4247,7 @@ public sealed partial class ScatterPlot : UserControl
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot,
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(box.Text)) return;
+        if (await ShowEditorAsync(dialog) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(box.Text)) return;
 
         var (vlo, vhi) = VisibleXRange;
         double y = double.IsFinite(_shownY1.Lo) && double.IsFinite(_shownY1.Hi)
@@ -3962,10 +4265,12 @@ public sealed partial class ScatterPlot : UserControl
     private async Task AddShadedRegionAsync()
     {
         if (XamlRoot is null) return;
+        // The boxes speak the axis's displayed units (eV when that axis is on); the region is stored in real units.
         var (vlo, vhi) = VisibleXRange;
-        double span = double.IsFinite(vlo) && double.IsFinite(vhi) ? vhi - vlo : 1;
-        var fromBox = new NumberBox { Header = "From (x)", Value = double.IsFinite(vlo) ? vlo + span / 3 : 0, MinWidth = 140 };
-        var toBox = new NumberBox { Header = "To (x)", Value = double.IsFinite(vlo) ? vlo + 2 * span / 3 : 1, MinWidth = 140 };
+        double dlo = Math.Min(DisplayX(vlo), DisplayX(vhi)), dhi = Math.Max(DisplayX(vlo), DisplayX(vhi));
+        double span = double.IsFinite(dlo) && double.IsFinite(dhi) ? dhi - dlo : 1;
+        var fromBox = new NumberBox { Header = "From (x)", Value = double.IsFinite(dlo) ? dlo + span / 3 : 0, MinWidth = 140 };
+        var toBox = new NumberBox { Header = "To (x)", Value = double.IsFinite(dlo) ? dlo + 2 * span / 3 : 1, MinWidth = 140 };
         var labelBox = new TextBox { Header = "Label (optional)", MinWidth = 140 };
         var panel = new StackPanel { Spacing = 8 };
         panel.Children.Add(fromBox);
@@ -3980,13 +4285,14 @@ public sealed partial class ScatterPlot : UserControl
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot,
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-        if (!double.IsFinite(fromBox.Value) || !double.IsFinite(toBox.Value) || toBox.Value == fromBox.Value) return;
+        if (await ShowEditorAsync(dialog) != ContentDialogResult.Primary) return;
+        double x0 = DisplayX(fromBox.Value), x1 = DisplayX(toBox.Value);   // its own inverse: back to real units
+        if (!double.IsFinite(x0) || !double.IsFinite(x1) || x0 == x1) return;
 
         ShadedRegions.Add(new PlotShadedRegion
         {
-            X0 = Math.Min(fromBox.Value, toBox.Value),
-            X1 = Math.Max(fromBox.Value, toBox.Value),
+            X0 = Math.Min(x0, x1),
+            X1 = Math.Max(x0, x1),
             Label = string.IsNullOrWhiteSpace(labelBox.Text) ? null : labelBox.Text.Trim(),
         });
         Redraw();
@@ -4055,6 +4361,8 @@ public sealed partial class ScatterPlot : UserControl
     /// <summary>
     /// The left or right Y range for the curves' points inside [xMin, xMax], padded 5 % each way; flat data opens to
     /// ±25 % of its level (0..1 when that level is zero). Finite pins replace either end; no data gives the fallback.
+    /// The range always ascends: a pinned pair given high-to-low is swapped, and a single pin beyond the other end of
+    /// the data keeps the data's span on its free side.
     /// </summary>
     private (double lo, double hi) VisibleYExtent(
         List<PlotSeries> series, double xMin, double xMax,
@@ -4064,8 +4372,11 @@ public sealed partial class ScatterPlot : UserControl
     {
         var (lo, hi) = (fallbackLo, fallbackHi);
         if (TrySpan(YValuesWithin(series, xMin, xMax, ty), out double a, out double b)) (lo, hi) = PaddedExtent(a, b);
-        if (double.IsFinite(pinLo)) lo = pinLo;
-        if (double.IsFinite(pinHi)) hi = pinHi;
+        double span = hi - lo;
+        bool pinnedLo = double.IsFinite(pinLo), pinnedHi = double.IsFinite(pinHi);
+        if (pinnedLo && pinnedHi) return pinLo <= pinHi ? (pinLo, pinHi) : (pinHi, pinLo);
+        if (pinnedLo) return (pinLo, pinLo < hi ? hi : pinLo + span);
+        if (pinnedHi) return (pinHi > lo ? lo : pinHi - span, pinHi);
         return (lo, hi);
     }
 

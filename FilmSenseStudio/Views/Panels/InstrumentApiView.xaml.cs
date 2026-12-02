@@ -25,6 +25,9 @@ public sealed partial class InstrumentApiView : UserControl
         InitializeComponent();
         DataContext = _vm;
         ToolTabs.SelectedItem = _procedureTab || Calibration.WavelengthCalProcedure.Current.IsRunning ? ProcedureTab : StatusTab;
+        // User rules: a click into a value box selects it; the plain wheel scrolls the panel, Shift+wheel nudges.
+        SelectAllOnFocus.Attach(PolarizerAngleBox, WaveplateSecondsBox, WaveplateMoveBox);
+        ShiftWheel.Attach(PolarizerAngleBox, WaveplateSecondsBox, WaveplateMoveBox);
 
         Loaded += (_, _) =>
         {
@@ -57,9 +60,9 @@ public sealed partial class InstrumentApiView : UserControl
     // async void: must never let an exception escape (dispatcher UnhandledException).
     private async void Refresh()
     {
-        // Skip while a refresh or a polarizer command is in flight (they share the command socket), and while the
-        // Status tab is hidden (the procedure owns the instrument then).
-        if (_refreshing || _vm.Working || _procedureTab) return;
+        // Skip while a refresh, a polarizer command or a source waveplate move is in flight (they share the command socket),
+        // and while the Status tab is hidden (the procedure owns the instrument then).
+        if (_refreshing || _vm.Working || _vm.Waveplate.Working || _procedureTab) return;
         _refreshing = true;
         try { await _vm.RefreshAsync(); }
         catch (Exception ex) { AppLog.Error("Instrument (FS-API) view refresh failed", ex); }

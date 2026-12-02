@@ -198,8 +198,13 @@ public sealed partial class AnalysisSession
             fitted = map.FitMse != null && index < map.FitMse.Count && double.IsFinite(map.FitMse[index]);
         }
 
-        // The map fit runs over the full spectrum (no visible-range filter).
-        return new PointSetup(map.ToEllipsometryData(index), model, fitted, UseRange: false);
+        // As the map fit (FitOneMapPoint): the Fit button's window and unticked LEDs.
+        var data = map.ToEllipsometryData(index);
+        data.SelectedRange = new DisplayedRange
+        {
+            MinWavelength = VisibleRangeMin, MaxWavelength = VisibleRangeMax, ExcludedWavelengths = ExcludedWavelengths.ToList(),
+        };
+        return new PointSetup(data, model, fitted, VisibleRangeSet);
     }
 
     /// <summary>Dynamic time point <paramref name="index"/>'s slice and model: a copy of the model the dynamic fit started

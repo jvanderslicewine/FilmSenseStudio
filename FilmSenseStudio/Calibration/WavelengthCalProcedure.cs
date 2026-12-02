@@ -51,8 +51,9 @@ public enum WvlProcStep
 ///  5. the final System Calibration.
 /// Every result is logged as it comes in one production-history record (<see cref="ProductionRecord.Stages"/>).
 /// An RMSE over its limit (<see cref="ProductionAlarms"/>) or a value outside the production limits is
-/// flagged and the operator chooses Continue or Cancel. Cancelling sets <see cref="CalibrationRequired"/>
-/// (measuring disabled, "Calibration Required") until the procedure completes or a System Calibration succeeds.
+/// flagged and the operator chooses Continue or Cancel. A real run sets <see cref="CalibrationRequired"/>
+/// (measuring disabled, "Calibration Required") when it starts, so a cancel, closing FS Studio or a crash leaves it
+/// set until the procedure completes or a System Calibration succeeds.
 /// A singleton: a run survives navigating away from Factory Setup (the views are rebuilt on every visit).
 /// In Simulation mode the spectrometer steps and the pads are simulated (no hardware needed).
 /// </summary>
@@ -158,8 +159,15 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
 
     private bool CanPrimary() => WaitingForOperator && PrimaryEnabled;
 
+    private long _waitStarted;   // Environment.TickCount64 when the current wait for the operator began
+
     [RelayCommand(CanExecute = nameof(CanPrimary))]
-    private void Primary() => _operator?.TrySetResult(true);
+    private void Primary()
+    {
+        // The second click of a double-click must not answer the prompt that follows at once (e.g. skip the clean-wafer warning).
+        if (Environment.TickCount64 - _waitStarted < 500) return;
+        _operator?.TrySetResult(true);
+    }
 
     private bool CanCancel() => IsRunning;
 
@@ -179,6 +187,10 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
 
     private async Task RunAsync(CancellationToken ct)
     {
+        Simulated = AppServices.Instrument.UseSimulation;
+        // The unit connected when it starts: its record and its Calibration Required flag, whatever is connected later.
+        string unit = _unit = ConnectedUnit.Name;
+        _host = _fs.Host;
         WvlProcStep current = WvlProcStep.Setup;
         foreach (var s in Steps) s.Status = SetupStepStatus.Pending;
         RecordId = null;
@@ -186,7 +198,6 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
         {
             // 0) Setup checks.
             current = Begin(WvlProcStep.Setup);
-            string unit = ConnectedUnit.Name;
             if (!(_fs.ConnectionState == FsConnectionState.Connected)) throw new ProcedureError("The instrument is not connected. Connect it on the Measurement panel first.");
             var info = _fs.Api2Info;
             int[] needed = { 140, 141, 142, 150, 151, 155, 156, 157 };
@@ -194,8 +205,19 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
                 throw new ProcedureError($"The instrument's firmware ({info?.Firmware ?? "older than 9.x"}) does not support this procedure: " +
                                          "it needs firmware 9.01 or later (straight-through and System Calibration commands).");
             if (!info.HasPolarizerMotor) throw new ProcedureError("This instrument has no polarizer motor; the calibrations need it.");
+            // The source waveplate rotator is R&D work, which stays out of the production history (user, 2026-11-25).
+            if (info.HasSourceWaveplate)
+                throw new ProcedureError("The source waveplate rotator is installed. This production procedure records every step in the " +
+                                         "production history, and the waveplate work stays out of it: remove the rotator and restart " +
+                                         "the instrument first. With the rotator in, calibrate the plate under Factory Setup ▸ " +
+                                         "Instrument (FS-API) ▸ Status ▸ Source waveplate and run the System Calibration from the " +
+                                         "Measurement panel; neither is recorded in the production history.");
             string modelPath = EnsureModelPath();
             var replaceIds = await AskReplaceAsync(unit);
+            // A run of this unit left "In progress" (FS Studio was closed or stopped during it) ended there.
+            foreach (var old in ProductionHistory.Records.Where(r => r.Procedure == Name && r.ProcedureStatus == "In progress"
+                         && r.Simulated == Simulated && string.Equals(r.Unit, unit, StringComparison.OrdinalIgnoreCase)))
+                ProductionHistory.Update(old.Id, r => r.ProcedureStatus = "Cancelled");
             var record = new ProductionRecord
             {
                 Unit = unit, Instrument = InstrumentText, Pinhole = PinholeText, Date = DateTime.Now,
@@ -206,6 +228,9 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             };
             ProductionHistory.Add(record);
             RecordId = record.Id;
+            // Set from the start, so closing FS Studio or a crash mid-run can't leave a part-calibrated unit measurable;
+            // completion clears it. The flag is keyed to the address: a simulated run must not lock out the real unit.
+            if (!Simulated) CalibrationRequired.Set(unit, "Wavelength Calibration in progress");
             RecordChanged?.Invoke();
             Done(current);
 
@@ -221,7 +246,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             Done(current);
 
             current = Begin(WvlProcStep.SpectrometerCal);
-            var spectrometerLeds = await SpectrometerCalAsync(replaceIds, ct);
+            var spectrometerLeds = await SpectrometerCalAsync(unit, replaceIds, ct);
             Done(current);
 
             // 2) Straight-through calibration.
@@ -271,21 +296,27 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             Mark(current, SetupStepStatus.Failed);
             string why = cancelled ? $"Cancelled at: {Steps.First(s => s.Step == current).Title}." : ex.Message;
             AppLog.Warn($"Wavelength Calibration {(cancelled ? "cancelled" : "stopped")}: {why}");
-            try { if ((_fs.ConnectionState == FsConnectionState.Connected)) await _fs.AbortAsync(); } catch { }
+            // (Not when another instrument is connected now: its work isn't this run's.)
+            try { if (_fs.ConnectionState == FsConnectionState.Connected && IsSameUnit()) await _fs.AbortAsync(); } catch { }
             if (RecordId != null)
             {
                 Update(r =>
                 {
                     r.ProcedureStatus = "Cancelled";
                     r.Stages ??= new();
-                    r.Stages.Add(new CalStage
+                    string kind = StageKindOf(current), note = cancelled ? "cancelled" : why;
+                    // The step already recorded its values (its stage is the last, e.g. Cancel at its check prompt): mark that one
+                    // rather than add an empty one, which would hide them (the history shows a step's latest record).
+                    if (r.Stages.LastOrDefault() is { } done && done.Kind == kind)
                     {
-                        Kind = StageKindOf(current), Time = DateTime.Now, Cancelled = true, Note = cancelled ? "cancelled" : why,
-                    });
+                        done.Cancelled = true;
+                        done.Note = string.IsNullOrEmpty(done.Note) ? note : $"{done.Note}; {note}";
+                    }
+                    else r.Stages.Add(new CalStage { Kind = kind, Time = DateTime.Now, Cancelled = true, Note = note });
                 });
                 // The flag is keyed to the instrument's address: a simulated run must not lock out the real unit.
                 if (!Simulated)
-                    CalibrationRequired.Set(ConnectedUnit.Name, $"Wavelength Calibration {(cancelled ? "cancelled" : "stopped")} — {why}");
+                    CalibrationRequired.Set(unit, $"Wavelength Calibration {(cancelled ? "cancelled" : "stopped")} — {why}");
             }
             Show(cancelled ? "Wavelength Calibration cancelled" : "Wavelength Calibration stopped",
                  why + (RecordId != null && !Simulated ? "\n\nMeasuring is disabled (\"Calibration Required\") until the procedure is completed " +
@@ -298,7 +329,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             if (RecordId != null)
             {
                 Update(r => r.ProcedureStatus = "Cancelled");
-                if (!Simulated) CalibrationRequired.Set(ConnectedUnit.Name, $"Wavelength Calibration failed — {ex.Message}");
+                if (!Simulated) CalibrationRequired.Set(unit, $"Wavelength Calibration failed — {ex.Message}");
             }
             Show("Wavelength Calibration failed", ex.Message);
         }
@@ -352,7 +383,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
 
     /// <summary>The spectrometer calibration, its production check and the send. Returns the 9 values per LED
     /// (P Amp W E_L E_R E_L2 E_R2 S Err) — the Amp and Err the final lineshapes carry.</summary>
-    private async Task<List<double[]>> SpectrometerCalAsync(List<string> replaceIds, CancellationToken ct)
+    private async Task<List<double[]>> SpectrometerCalAsync(string unit, List<string> replaceIds, CancellationToken ct)
     {
         while (true)
         {
@@ -364,7 +395,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             {
                 await Task.Delay(1500, ct);
                 leds = SimulatedSpectrometerLeds();
-                check = ProductionCheck.Check(ConnectedUnit.Name, new ProductionCheck.CalRun(ConnectedUnit.Name, leds.ToArray()),
+                check = ProductionCheck.Check(unit, new ProductionCheck.CalRun(unit, leds.ToArray()),
                     ProductionHistory.Records.Where(r => r.Id != RecordId), DateTime.Now);
             }
             else
@@ -401,13 +432,19 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
                 continued = true;
             }
 
-            // Send (the tool updates this run's record with the LEDs; Simulation: a dry run, recorded here).
+            // Send (the tool updates this run's record with the LEDs; Simulation: a dry run, recorded here). Never to another
+            // instrument connected meanwhile.
+            EnsureSameUnit();
             ProgressStep("Writing the LED lineshapes to the instrument…");
             if (Simulated)
             {
                 await Task.Delay(500, ct);
                 Update(r => { r.Leds = leds; r.Source = Name + " procedure (simulated)"; r.Check = check.Summary; });
-                foreach (var id in replaceIds) ProductionHistory.Delete(id);
+                // Checked again, as the stand-alone tool's send does: a simulated run never deletes a real record.
+                foreach (var old in ProductionHistory.Records.Where(r => replaceIds.Contains(r.Id) && r.Simulated
+                             && string.Equals(r.Unit, unit, StringComparison.OrdinalIgnoreCase)
+                             && r.InstrumentType == InstrumentText && r.Pinhole == PinholeText))
+                    ProductionHistory.Delete(old.Id);
             }
             else
             {
@@ -426,7 +463,8 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
                 Kind = CalStageKind.SpectrometerCal, Time = DateTime.Now, Alarm = check.AnyOutside, Continued = continued,
                 Report = check.Summary,
             });
-            Detail = $"Spectrometer calibration written to the instrument. Production check: {check.Summary}.";
+            Detail = (Simulated ? "Spectrometer calibration: simulated (not written to an instrument)." : "Spectrometer calibration written to the instrument.")
+                     + $" Production check: {check.Summary}.";
 
             if (_spec != null) { await _spec.CleanupAsync(); _spec = null; }
             return leds;
@@ -447,6 +485,23 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
         while (true)
         {
             var status = await _fs.StartStraightThroughCalibrationAsync(ct);
+            // Busy with a straight-through calibration waiting for the operator: one an earlier run left when it lost contact (a
+            // fresh connection no longer aborts it), which keeps the instrument busy for good. Abort it, wait for it to end and
+            // start once more. (Only one started over FS-API reads as running here: the web page's own never does.)
+            if (status == FsApiStatus.Busy && await _fs.GetStraightThroughCalibrationAsync(ct) is { State: FsSystemCalState.Running, Waiting: true })
+            {
+                AppLog.Warn("Wavelength Calibration: a straight-through calibration was left waiting on the instrument; aborting it.");
+                ProgressStep("Stopping a straight-through calibration left waiting on the instrument…");
+                await _fs.AbortAsync(ct);
+                // It ends within seconds (the saved calibration is reloaded, the polarizer may home again).
+                for (int i = 0; i < 30; i++)
+                {
+                    await Task.Delay(1000, ct);
+                    if (await _fs.GetStraightThroughCalibrationAsync(ct) is { State: not FsSystemCalState.Running }) break;
+                }
+                ShowProgress = false;
+                status = await _fs.StartStraightThroughCalibrationAsync(ct);
+            }
             if (status != FsApiStatus.Ok)
             {
                 string msg = status == FsApiStatus.Busy ? "The instrument is busy (measuring or calibrating)." : $"The instrument did not start it ({status}).";
@@ -455,13 +510,29 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             }
 
             FsStraightThroughCalStatus? s = null;
-            bool aborted = false;
+            bool aborted = false, abortReached = false;
+            DateTime? lostSince = null;
             while (true)
             {
-                if (ct.IsCancellationRequested && !aborted) { aborted = true; await _fs.AbortAsync(); }
+                if (ct.IsCancellationRequested) aborted = true;
+                // Abort on the instrument (true: it was running, so it stops); one that didn't reach it is sent again once the
+                // instrument answers.
+                if (aborted && !abortReached && lostSince == null) abortReached = await _fs.AbortAsync() is true;
                 await Task.Delay(1000);
-                s = await _fs.GetStraightThroughCalibrationAsync();
-                if (s == null) continue;
+                var reply = await _fs.GetStraightThroughCalibrationAsync();
+                if (reply == null)
+                {
+                    // Lost contact (FS Studio's automatic reconnect may resume it): cancelled a minute after a Cancel, else
+                    // stopped after the lost-contact limit.
+                    lostSince ??= DateTime.UtcNow;
+                    if (aborted && DateTime.UtcNow - lostSince > TimeSpan.FromSeconds(60)) throw new OperationCanceledException();
+                    if (DateTime.UtcNow - lostSince > SystemCalRunner.ContactLostAfter)
+                        throw new ProcedureError("The connection to the instrument was lost during the straight-through calibration. " +
+                                                 "Reconnect, then start the procedure again.");
+                    continue;
+                }
+                lostSince = null;
+                s = reply;
                 if (s.State != FsSystemCalState.Running) break;
                 if (s.Waiting && !aborted)
                 {
@@ -525,7 +596,14 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             var o = await SystemCalRunner.RunAsync(_fs, progress, ct);
             if (o.Started) AppServices.Measurement.ForgetInstrumentGrid();   // Real Time measures its grid again
             ShowProgress = false;
-            if (!o.Started) { alignNote = o.StartFailure; continue; }
+            if (!o.Started)
+            {
+                ct.ThrowIfCancellationRequested();   // cancelled before it started
+                alignNote = o.StartFailure;
+                continue;
+            }
+            // Outcome unknown (the instrument may have finished and saved it): the run can't go on from here.
+            if (o.ContactLost) throw new ProcedureError(SystemCalRunner.ContactLostText);
             if (o.State == FsSystemCalState.Cancelled) throw new OperationCanceledException();
             var stage = new CalStage
             {
@@ -594,7 +672,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
         var terms = WvlCalProcedureSettings.Terms(ledCount);
 
         // The pads must have been measured with the lineshapes just calibrated (the instrument applies a new
-        // WvlCal at the start of each measurement).
+        // WvlCal at the start of each measurement): if not, the operator decides (CheckStageAsync).
         string? note = null;
         var header = pads[0].LedLineshapes!;
         if (header.Count == spectrometerLeds.Count
@@ -631,7 +709,8 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
             Kind = CalStageKind.WvlModelFit, Time = DateTime.Now, Values = values, Note = note,
             Report = $"Model: {Path.GetFileName(modelPath)}; {terms.Count} lineshape values fitted.",
         };
-        await CheckStageAsync(stage, ct);
+        await CheckStageAsync(stage, ct, note == null ? null
+            : note + " (the instrument may not be using it, so the final lineshapes would mix the two)");
 
         // Write the final lineshapes to the instrument and the run folder.
         ProgressStep("Writing the final LED lineshapes to the instrument…");
@@ -660,18 +739,25 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
 
     // ---- checks and the Continue / Cancel rule ----
 
-    /// <summary>Records <paramref name="stage"/> with its limit and production-check result. Over the limit, failed or
-    /// outside the production limits: the operator chooses Continue or Cancel (Cancel throws).</summary>
-    private async Task CheckStageAsync(CalStage stage, CancellationToken ct)
+    /// <summary>Records <paramref name="stage"/> with its limit and production-check result. Over the limit, failed, outside the
+    /// production limits or with another <paramref name="problem"/>: the operator chooses Continue or Cancel (Cancel throws).</summary>
+    private async Task CheckStageAsync(CalStage stage, CancellationToken ct, string? problem = null)
     {
         ct.ThrowIfCancellationRequested();
+        EnsureSameUnit();   // the result is the connected instrument's: recorded only as this run's unit
         stage.Limit = ProductionAlarms.Limit(stage.Kind);
         string? limited = Views.Panels.ProductionTables.LimitedValue(stage);
-        stage.OverLimit = stage.Limit is { } lim && limited != null && stage.Values.TryGetValue(limited, out double v) && v > lim;
+        stage.OverLimit = stage.Limit is { } lim && limited != null && stage.Values.TryGetValue(limited, out double v)
+                          && double.IsFinite(v) && v > lim;
+        // A value that isn't a number (e.g. from an acquisition with no signal) is a problem of its own, also when there are too
+        // few other systems for a production check. Saving the history leaves it out, so the note says what was there.
+        var invalid = stage.Values.Where(p => !double.IsFinite(p.Value)).Select(p => p.Key).ToList();
+        string? invalidText = invalid.Count > 0 ? "no valid number for " + string.Join(", ", invalid) : null;
+        if (invalidText != null) stage.Note = string.IsNullOrEmpty(stage.Note) ? invalidText : $"{stage.Note}; {invalidText}";
 
         var rec = ProductionHistory.Records.FirstOrDefault(r => r.Id == RecordId);
         var checks = rec != null ? ProductionCheck.CheckStage(rec, stage, ProductionHistory.Records) : new();
-        string outside = ProductionCheck.OutsideList(checks);
+        string outside = ProductionCheck.OutsideList(checks.Where(c => double.IsFinite(c.Value)));   // the others: invalidText
         stage.Alarm = outside.Length > 0;
 
         var problems = new List<string>();
@@ -679,6 +765,8 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
         if (stage.OverLimit && limited != null)
             problems.Add($"{limited} {stage.Values[limited] * 1000:0.000} is over the limit {stage.Limit * 1000:0.###} (×1000)");
         if (stage.Alarm) problems.Add($"outside the production limits ({ProductionAlarms.ToleranceText}): {outside}");
+        if (invalidText != null) problems.Add(invalidText);
+        if (problem != null) problems.Add(problem);
 
         if (problems.Count > 0)
         {
@@ -702,10 +790,32 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
 
     // ---- helpers ----
 
-    private bool Simulated => AppServices.Instrument.UseSimulation;
+    /// <summary>This run is simulated: read once when it starts, so switching Simulation meanwhile can't mix real and simulated
+    /// records (each step checks that it wasn't switched, <see cref="Begin"/>).</summary>
+    private bool Simulated { get; set; }
+
+    /// <summary>The unit this run calibrates (connected when it started), and the address its connection dialed.</summary>
+    private string _unit = "", _host = "";
+
+    // Connecting to another instrument changes both the unit's name (the saved address) and the dialed address. Only one changes
+    // when the address is edited in Options (the connection stays) or this unit is dialed again as name.local.
+    private bool IsSameUnit() => string.Equals(ConnectedUnit.Name, _unit, StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(_fs.Host, _host, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Stops the run when another instrument was connected meanwhile: what follows would drive it, and be recorded, as
+    /// this run's unit. Checked at every step, after every operator wait and before results are recorded or sent.</summary>
+    private void EnsureSameUnit()
+    {
+        if (!IsSameUnit())
+            throw new ProcedureError($"The connection was switched to {ConnectedUnit.Name} during the procedure. Connect to {_unit} and start it again.");
+    }
 
     private WvlProcStep Begin(WvlProcStep step)
     {
+        // Steps after a Simulation switch would talk to the other instrument while recording as this run.
+        if (AppServices.Instrument.UseSimulation != Simulated)
+            throw new ProcedureError($"Simulation was switched {(Simulated ? "off" : "on")} during the procedure. Start it again.");
+        EnsureSameUnit();
         Mark(step, SetupStepStatus.Current);
         StepTitle = Steps.First(s => s.Step == step).Title;
         Warning = "";
@@ -753,12 +863,14 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
     private async Task WaitForOperatorAsync(CancellationToken ct)
     {
         _operator = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _waitStarted = Environment.TickCount64;
         WaitingForOperator = true;
         PrimaryCommand.NotifyCanExecuteChanged();
         try
         {
             using (ct.Register(() => _operator.TrySetCanceled()))
                 await _operator.Task;
+            EnsureSameUnit();   // the operator may have connected to another instrument meanwhile
         }
         finally
         {
@@ -847,7 +959,7 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
     {
         var rec = ProductionHistory.Records.FirstOrDefault(r => r.Id == RecordId);
         if (rec?.SourceFile is { } dir && Directory.Exists(dir)) return dir;
-        string unitDir = Path.Combine(WvlCalArchive.ArchiveRoot, ConnectedUnit.Name);
+        string unitDir = Path.Combine(WvlCalArchive.ArchiveRoot, _unit);
         string run = WvlCalArchive.NewRunFolder(unitDir, DateTime.Now, continuous: false);
         Directory.CreateDirectory(run);
         Update(r => r.SourceFile ??= run);
@@ -875,12 +987,14 @@ public sealed partial class WavelengthCalProcedure : ObservableObject
     /// spectrometer calibration is sent).</summary>
     private async Task<List<string>> AskReplaceAsync(string unit)
     {
-        var recent = ProductionHistory.RecentSameConfig(unit, InstrumentText, PinholeText, DateTime.Now);
+        // A simulated run replaces only simulated runs (the unit name is the last real instrument's), a real run only real ones.
+        var recent = ProductionHistory.RecentSameConfig(unit, InstrumentText, PinholeText, DateTime.Now)
+            .Where(r => r.Simulated == Simulated).ToList();
         if (recent.Count == 0) return new();
         var last = recent[0];
         int days = (int)(DateTime.Now - last.Date).TotalDays;
         string ago = days <= 0 ? "today" : days == 1 ? "yesterday" : $"{days} days ago";
-        bool replace = await AskAsync("Replace the recent calibration?",
+        bool replace = await AskAsync(Simulated ? "Replace the recent simulated calibration?" : "Replace the recent calibration?",
             $"{unit} ({InstrumentText}, {PinholeText} pinhole) was already calibrated {ago} ({last.Date:yyyy-MM-dd HH:mm})" +
             (recent.Count > 1 ? $", and {recent.Count - 1} more time(s) in the last {ProductionHistory.ReplaceWindowDays} days" : "") +
             ".\n\nShould this calibration replace " + (recent.Count > 1 ? "those records" : "that record") + " in the production " +

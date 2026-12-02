@@ -7,10 +7,11 @@
 <linker>
   <assembly fullname="Newtonsoft.Json" preserve="all" />
   <assembly fullname="FilmSense.Core">
-    <!-- models, materials, oscillators, tabulated data, the system model -->
+    <!-- models, materials, oscillators, Mueller element models, tabulated data, the system model -->
     <namespace fullname="FilmSenseStudio.Model" />
     <namespace fullname="FilmSenseStudio.Model.Oscillators" />
     <namespace fullname="FilmSenseStudio.Model.Context" />
+    <namespace fullname="FilmSenseStudio.Model.Elements" />
     <namespace fullname="FilmSenseStudio.Data" />
     <namespace fullname="FilmSenseStudio.SystemModel" />
     <namespace fullname="FilmSenseStudio.Analysis.Mapping" />

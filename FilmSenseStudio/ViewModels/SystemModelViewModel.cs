@@ -83,6 +83,21 @@ public sealed partial class SystemModelViewModel : ObservableObject
 
     public bool IsIdle => !IsBusy;
 
+    partial void OnIsBusyChanged(bool value) => RefreshEditors();
+
+    /// <summary>The setup (parameter modes, included LEDs, Reset) can change: no fit runs, this editor's or the toolbar's,
+    /// nor another operation (a fit works on the setup as it started).</summary>
+    public bool CanEditSetup => !IsBusy && !_session.IsBusy;
+
+    private void RefreshEditors()
+    {
+        OnPropertyChanged(nameof(CanEditSetup));
+        ResetParametersCommand.NotifyCanExecuteChanged();
+        foreach (var g in Groups)
+            foreach (var r in g.Rows) r.RefreshCanEdit();
+        foreach (var led in Leds) led.RefreshCanEdit();
+    }
+
     [ObservableProperty]
     private bool _isBatchRunning;
 
@@ -125,6 +140,7 @@ public sealed partial class SystemModelViewModel : ObservableObject
         _session.SystemModelChanged += (_, _) => RunOnUi(SyncFromSession);
         _session.GeneratedChanged += (_, _) => RunOnUi(RefreshResults);
         _session.SystemBatchChanged += (_, _) => RunOnUi(() => OnPropertyChanged(nameof(HasBatch)));
+        _session.BusyChanged += (_, _) => RunOnUi(RefreshEditors);   // a fit started or ended (here or on the toolbar)
         SyncFromSession();
     }
 
@@ -158,10 +174,10 @@ public sealed partial class SystemModelViewModel : ObservableObject
             {
                 var vm = new SystemParamGroupViewModel(grp.Key, ExpandedGroups.TryGetValue(grp.Key, out bool open) && open,
                     expanded => ExpandedGroups[grp.Key] = expanded);
-                foreach (var (_, p) in grp) vm.Rows.Add(new SystemParamRowViewModel(p, s));
+                foreach (var (_, p) in grp) vm.Rows.Add(new SystemParamRowViewModel(p, s, this));
                 Groups.Add(vm);
             }
-            for (int i = 0; i < s.LedCount; i++) Leds.Add(new SystemLedViewModel(s, i));
+            for (int i = 0; i < s.LedCount; i++) Leds.Add(new SystemLedViewModel(s, i, this));
         }
         RefreshResults();
     }
@@ -271,12 +287,22 @@ public sealed partial class SystemModelViewModel : ObservableObject
     private void Cancel() => _cts?.Cancel();
 
     /// <summary>Every system parameter back to FS-1's starting value and fit flag, per LED.</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanEditSetup))]
     private void ResetParameters()
     {
-        if (IsBusy) return;
+        if (!CanEditSetup) return;
         _session.ResetSystemParameters();
         Status = "System parameters reset to FS-1's starting values.";
+    }
+
+    /// <summary>An editor's change while a fit runs is refused: <paramref name="revert"/> puts its control back to the
+    /// value the setup keeps (once the control's own change has finished), and the status line says why.</summary>
+    internal bool RefusedWhileBusy(Action revert)
+    {
+        if (CanEditSetup) return false;
+        Status = AnalysisSession.BusyMessage;
+        _dispatcher?.TryEnqueue(() => revert());
+        return true;
     }
 
     /// <summary>The Fit-all-records result as CSV: time, temperatures, RMSE (×1000) and every fitted value per
@@ -354,15 +380,22 @@ public sealed partial class SystemParamGroupViewModel : ObservableObject
 public sealed partial class SystemParamRowViewModel : ObservableObject
 {
     private readonly SystemModelState _state;
+    private readonly SystemModelViewModel _owner;
     private SpectralMode _builtMode;
     private int _builtOrder = -1;
 
-    public SystemParamRowViewModel(SpectralParameter p, SystemModelState state)
+    public SystemParamRowViewModel(SpectralParameter p, SystemModelState state, SystemModelViewModel owner)
     {
         P = p;
         _state = state;
+        _owner = owner;
         BuildValues();
     }
+
+    /// <summary>The mode and order can change now (<see cref="SystemModelViewModel.CanEditSetup"/>).</summary>
+    public bool CanEdit => _owner.CanEditSetup;
+
+    public void RefreshCanEdit() => OnPropertyChanged(nameof(CanEdit));
 
     public SpectralParameter P { get; }
     public string Label => string.IsNullOrEmpty(P.Unit) || P.Unit == "deg" ? P.Label : $"{P.Label} ({P.Unit})";
@@ -379,7 +412,7 @@ public sealed partial class SystemParamRowViewModel : ObservableObject
         get => (int)P.Mode;
         set
         {
-            if (value < 0 || value == (int)P.Mode) return;
+            if (value < 0 || value == (int)P.Mode || _owner.RefusedWhileBusy(() => OnPropertyChanged(nameof(ModeIndex)))) return;
             AppServices.Analysis.SetSystemParameterMode(P, (SpectralMode)value);
         }
     }
@@ -389,7 +422,7 @@ public sealed partial class SystemParamRowViewModel : ObservableObject
         get => P.Order;
         set
         {
-            if (value < 0 || value == P.Order) return;
+            if (value < 0 || value == P.Order || _owner.RefusedWhileBusy(() => OnPropertyChanged(nameof(OrderIndex)))) return;
             AppServices.Analysis.SetSystemParameterMode(P, SpectralMode.Parameterized, value);
         }
     }
@@ -490,10 +523,12 @@ public sealed class SystemValueViewModel : INotifyPropertyChanged
 public sealed partial class SystemLedViewModel : ObservableObject
 {
     private readonly SystemModelState _state;
+    private readonly SystemModelViewModel _owner;
 
-    public SystemLedViewModel(SystemModelState state, int index)
+    public SystemLedViewModel(SystemModelState state, int index, SystemModelViewModel owner)
     {
         _state = state;
+        _owner = owner;
         Index = index;
         Name = $"{state.Data.Wavelengths[index]:0} nm";
     }
@@ -501,12 +536,17 @@ public sealed partial class SystemLedViewModel : ObservableObject
     public int Index { get; }
     public string Name { get; }
 
+    /// <summary>The LED can go in or out of the fits now (<see cref="SystemModelViewModel.CanEditSetup"/>).</summary>
+    public bool CanEdit => _owner.CanEditSetup;
+
+    public void RefreshCanEdit() => OnPropertyChanged(nameof(CanEdit));
+
     public bool Included
     {
         get => _state.IncludedLeds[Index];
         set
         {
-            if (value == _state.IncludedLeds[Index]) return;
+            if (value == _state.IncludedLeds[Index] || _owner.RefusedWhileBusy(() => OnPropertyChanged(nameof(Included)))) return;
             AppServices.Analysis.SetSystemLedIncluded(Index, value);
             OnPropertyChanged();
         }

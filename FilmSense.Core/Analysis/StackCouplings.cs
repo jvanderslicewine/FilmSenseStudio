@@ -16,11 +16,15 @@ namespace FilmSenseStudio.Analysis;
 public static class StackCouplings
 {
     /// <summary>The stack's layers in combined order and its parameters by key, before a structure change.</summary>
-    public sealed record Before(List<LayerModel> Layers, Dictionary<string, Parameter> Keys);
+    public sealed record Before(List<LayerModel> Layers, Dictionary<string, Parameter> Keys)
+    {
+        /// <summary>How many of <see cref="Layers"/> were front layers (the rest were backside films).</summary>
+        public int FrontCount { get; init; }
+    }
 
     public static Before Capture(ModelObject m) => new(
         m.Layers.Concat(m.BacksideLayers).ToList(),
-        Optimize.CollectAllParamsForModel(m).ToDictionary(kv => kv.Key, kv => kv.Value.Ref));
+        Optimize.CollectAllParamsForModel(m).ToDictionary(kv => kv.Key, kv => kv.Value.Ref)) { FrontCount = m.Layers.Count };
 
     /// <summary>
     /// After the change: layer and parameter couplings point at the same layers as before. <paramref name="others"/> are
@@ -31,6 +35,44 @@ public static class StackCouplings
     {
         RemapLayerReferences(before.Layers, m);
         RemapParameterCouplings(before.Keys, m, selfIndex, others);
+    }
+
+    /// <summary>
+    /// After a structure change on several samples' models (<paramref name="models"/> by sample index, each changed one
+    /// with its <paramref name="before"/>; null for a model that did not change): each changed model's own couplings
+    /// follow, and so do the couplings between the samples that point into it ("@S{i}.key" parameters, cross-sample
+    /// coupled layers), wherever they are.
+    /// </summary>
+    public static void FollowSamples(IReadOnlyList<Before> before, IReadOnlyList<ModelObject> models)
+    {
+        for (int i = 0; i < models.Count; i++)
+        {
+            if (i >= before.Count || before[i] == null || models[i] == null) continue;
+            Follow(before[i], models[i], i, models.Where((o, j) => j != i && o != null).ToList());
+            RemapSampleLayerReferences(before[i].Layers, models[i], i, models);
+        }
+    }
+
+    /// <summary>Cross-sample coupled layers (in any of <paramref name="models"/>) that mirror a layer of sample
+    /// <paramref name="sampleIndex"/> follow it to its new index; one whose target was deleted keeps the target's optical
+    /// constants as an independent copy of its material.</summary>
+    private static void RemapSampleLayerReferences(List<LayerModel> before, ModelObject target, int sampleIndex,
+        IEnumerable<ModelObject> models)
+    {
+        var after = target.Layers.Concat(target.BacksideLayers).ToList();
+        foreach (var m in models)
+        {
+            if (m == null) continue;
+            foreach (var l in m.Layers.Concat(m.BacksideLayers))
+            {
+                if (l.Material is not CoupledModel cm || cm.TargetSampleIndex != sampleIndex) continue;
+                int old = cm.TargetLayerIndex;
+                if (old < 0 || old >= before.Count) continue;
+                int nt = after.IndexOf(before[old]);
+                if (nt >= 0) cm.TargetLayerIndex = nt;
+                else l.Material = before[old].Material.DeepClone();
+            }
+        }
     }
 
     /// <summary>

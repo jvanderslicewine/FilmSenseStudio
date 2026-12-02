@@ -53,7 +53,7 @@ public sealed class CameraService
     /// <summary>Plays the live stream while the camera is open; null otherwise.</summary>
     public MediaPlayer? Player { get; private set; }
 
-    /// <summary>Why the last open failed, or null.</summary>
+    /// <summary>Why the last open failed, or why the open camera closed by itself; null otherwise.</summary>
     public string? Error { get; private set; }
 
     public static async Task<IReadOnlyList<CameraInfo>> ListAsync()
@@ -81,6 +81,7 @@ public sealed class CameraService
             Error = null;
 
             var capture = new MediaCapture();
+            capture.Failed += (sender, args) => _ = Task.Run(() => OnFailedAsync(sender, args.Message));
             try
             {
                 await capture.InitializeAsync(new MediaCaptureInitializationSettings
@@ -139,6 +140,33 @@ public sealed class CameraService
         {
             _gate.Release();
             StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>
+    /// The open camera stopped (unplugged, or its stream failed): it is closed, so the views don't keep a frozen
+    /// picture and grabs don't wait for frames that won't come, and opening it again starts afresh.
+    /// </summary>
+    private async Task OnFailedAsync(MediaCapture failed, string? message)
+    {
+        AppLog.Info($"Camera failed: {message}");
+        bool closed = false;
+        await _gate.WaitAsync();
+        try
+        {
+            if (!ReferenceEquals(_capture, failed)) return;   // not the open one (closed, or still opening)
+            CloseCore();
+            Error = "The camera was disconnected. Plug it in, then leave Map mode and come back.";
+            closed = true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Closing the failed camera", ex);
+        }
+        finally
+        {
+            _gate.Release();
+            if (closed) StateChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 

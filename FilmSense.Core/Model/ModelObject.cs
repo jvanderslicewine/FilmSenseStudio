@@ -144,8 +144,16 @@ public class ModelObject
     [JsonProperty]
     public List<LayerModel> BacksideLayers { get; set; } = new();
 
-    public object SystemParameters { get; set; }
-    public object Options { get; set; }
+    /// <summary>
+    /// A Mueller element model (a retarder or a polarizer, <see cref="Elements.ElementModel"/>): when set, the Analysis
+    /// window's model is that element, fitted to a Mueller matrix measurement, and the layer stack is unused. Null for every
+    /// thin-film model.
+    /// </summary>
+    public Elements.ElementModel Element { get; set; }
+
+    /// <summary>True when the model is a Mueller element model (<see cref="Element"/>).</summary>
+    [JsonIgnore]
+    public bool IsElement => Element != null;
 
     public ModelObject()
     {

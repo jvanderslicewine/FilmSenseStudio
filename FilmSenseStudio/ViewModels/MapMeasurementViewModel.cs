@@ -33,6 +33,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
     private CancellationTokenSource? _runCts;
     private bool _stagePollInFlight;
     private bool _wasConnected;
+    private FsApiInfo? _cameraForInfo;   // the instrument info the camera was last loaded for
 
     public MapMeasurementViewModel(MeasurementViewModel shared, IFsApiService api, AnalysisSession session)
     {
@@ -75,8 +76,9 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowPanelCamera));
             CameraChanged?.Invoke(this, EventArgs.Empty);
         });
-        // Raised as each connect handshake settles: only then is it known whether the instrument has a stage.
-        _api.ControlStateChanged += (_, _) => _dispatcher.TryEnqueue(RefreshStageSystem);
+        // Raised as each connect handshake settles: only then is it known whether the instrument has a stage, and its
+        // serial number (which names its camera). "Connected" comes before that, with no instrument info yet.
+        _api.ControlStateChanged += (_, _) => _dispatcher.TryEnqueue(OnInstrumentStateChanged);
         RefreshStageSystem();
     }
 
@@ -158,10 +160,14 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
     private void OnInstrumentStateChanged()
     {
         if (!_shared.IsConnected) { Stage = null; }
-        if (_shared.IsConnected != _wasConnected)
+        // Another instrument may have another camera; and a connect's instrument info (stage, serial) comes after it opens.
+        var info = _shared.IsConnected ? _api.Api2Info : null;
+        if (_shared.IsConnected != _wasConnected || !ReferenceEquals(info, _cameraForInfo))
         {
             _wasConnected = _shared.IsConnected;
-            _ = ReloadCameraAsync();   // another instrument may have another camera
+            _cameraForInfo = info;
+            _stageRefused = false;   // another connection: its stage answers for itself
+            _ = ReloadCameraAsync();
         }
         OnPropertyChanged(nameof(HasStage));
         OnPropertyChanged(nameof(ShowNoStage));
@@ -218,11 +224,26 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
     public bool IsNamedRecipe => SelectedRecipe is { IsBuiltIn: false };
 
     public string ScanText => SelectedRecipe is { IsSinglePoint: true } ? "—"
-        : SelectedRecipe is { } r ? r.Summary(ScanPatternGenerator.Generate(r).Count)
+        : SelectedRecipe is { } r ? r.Summary(PointsOf(r).Count)
         : string.Empty;
 
     /// <summary>The scan's full description, behind the info icon (none for Single Point).</summary>
-    public string ScanDetails => SelectedRecipe is { IsSinglePoint: false } r ? r.Details(ScanPatternGenerator.Generate(r).Count) : string.Empty;
+    public string ScanDetails => SelectedRecipe is { IsSinglePoint: false } r ? r.Details(PointsOf(r).Count) : string.Empty;
+
+    private (MapRecipe Recipe, List<MapPatternPoint> Points)? _points;
+
+    /// <summary>
+    /// A named recipe's points, solved once: a large grid set by its point count takes a moment, and the scan lines
+    /// and <see cref="ReachWarning"/> (raised with every stage reading) all need them. A saved recipe is replaced on
+    /// an edit (the editor works on a copy), never changed in place, so its object stands for its points.
+    /// </summary>
+    private List<MapPatternPoint> PointsOf(MapRecipe r)
+    {
+        if (_points is { } c && ReferenceEquals(c.Recipe, r)) return c.Points;
+        var pts = ScanPatternGenerator.Generate(r);
+        _points = (r, pts);
+        return pts;
+    }
 
     public bool HasScanDetails => SelectedRecipe is { IsSinglePoint: false };
 
@@ -246,9 +267,11 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         get
         {
             if (SelectedRecipe is not { IsSinglePoint: false } r || Stage is not { RangeDefined: true } st) return string.Empty;
-            var pts = ScanPatternGenerator.Generate(r);
+            var pts = PointsOf(r);
             var (ox, oy) = MapScanRunner.Origin(r, pts, st);
-            int far = pts.Count(q => !st.Reaches(q.X + ox, q.Y + oy));
+            // An R-θ stage checks a move itself, after pre-align offsets it doesn't report: counted here by its radius alone.
+            bool Far(double x, double y) => st.Type == FsStageType.RTheta ? Math.Sqrt(x * x + y * y) > st.XMax + 1e-6 : !st.Reaches(x, y);
+            int far = pts.Count(q => Far(q.X + ox, q.Y + oy));
             return far == 0 ? string.Empty
                 : $"{far} point{(far == 1 ? " is" : "s are")} beyond the stage's reach and will be skipped.";
         }
@@ -292,10 +315,15 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         if (SelectedRecipe is null || !Recipes.Contains(SelectedRecipe)) SelectedRecipe = SinglePoint;
     }
 
-    private static void TrySave(MapRecipe r)
+    /// <summary>Writes the recipe's file; a failure is said in the page's status line (the recipe still works until FS Studio closes).</summary>
+    private void TrySave(MapRecipe r)
     {
         try { MapRecipeStore.Save(r); }
-        catch (Exception ex) { AppLog.Error($"Saving map recipe '{r.Name}' failed", ex); }
+        catch (Exception ex)
+        {
+            AppLog.Error($"Saving map recipe '{r.Name}' failed", ex);
+            Status = $"The recipe \"{r.Name}\" could not be saved: {ex.Message}";
+        }
     }
 
     /// <summary>A name not yet used ("Copy of X", "Copy of X (2)").</summary>
@@ -371,14 +399,39 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         nameof(MoveZCommand), nameof(SamplePositionCommand), nameof(JogZCommand))]
     private bool _stageBusy;
 
-    /// <summary>The connected instrument has the FS-API stage commands (firmware 9.02 with a mapping stage).</summary>
-    public bool HasStage => _shared.IsConnected && _api.Api2Info?.SupportsStage == true;
+    /// <summary>The connected instrument has the FS-API stage commands (firmware 9.02 with a mapping stage), and hasn't
+    /// refused one as unsupported on this connection (<see cref="NoteStageStatusAsync"/>).</summary>
+    public bool HasStage => _shared.IsConnected && _api.Api2Info?.SupportsStage == true && !_stageRefused;
 
-    /// <summary>A map recipe without a stage to run it (Single Point needs none).</summary>
-    public bool ShowNoStage => !HasStage && SelectedRecipe is { IsSinglePoint: false };
+    /// <summary>A stage command was answered NotSupported on this connection: see <see cref="NoteStageStatusAsync"/>.</summary>
+    private bool _stageRefused;
+
+    /// <summary>
+    /// 9.x firmware can list a mapping stage it can't drive ('Disable Mapping Stage' set, or a manual stage); it then
+    /// answers every stage command NotSupported. From that answer on, this connection counts as having no stage: no
+    /// polls, jogs (cmd 43) or Z aligns, and the page shows itself without one.
+    /// </summary>
+    private async Task NoteStageStatusAsync(FsApiStatus status)
+    {
+        if (status != FsApiStatus.NotSupported || _stageRefused) return;
+        _stageRefused = true;
+        AppLog.Warn("The instrument refused a stage command as not supported: treated as having no mapping stage until it reconnects.");
+        // Single measurements clear the instrument's scan pattern only while there is a stage (with one selected, a manual
+        // stage's cmd 13 runs the instrument's own scan): cleared here, before the stage goes.
+        await _api.SetScanPatternAsync(0);
+        Stage = null;
+        OnInstrumentStateChanged();
+        _ = ReloadCameraAsync();   // the camera belongs to the stage
+    }
+
+    /// <summary>A map recipe without a stage to run it (Single Point needs none). Not while a connect's handshake is still
+    /// reading what the instrument has.</summary>
+    public bool ShowNoStage => !HasStage && SelectedRecipe is { IsSinglePoint: false } && (!_shared.IsConnected || _api.ControlSettled);
 
     public string NoStageText => !_shared.IsConnected
         ? "Connect to an instrument with a mapping stage."
+        : _stageRefused
+        ? "This recipe needs a mapping stage, and this instrument's stage can't be driven (it is disabled or manual). Single Point measures without one."
         : "This recipe needs a mapping stage, and this instrument has none that FS Studio can drive (it needs firmware 9.02 or later). Single Point measures without one.";
 
     /// <summary>Stage coordinates (Options): r, θ (θ counterclockwise from +X) instead of x, y.</summary>
@@ -425,30 +478,19 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         else if (!on && _stageTimer.IsRunning) _stageTimer.Stop();
     }
 
-    private bool _hadStage;
-
     /// <summary>Reads the stage now (Motor Movement opening), unless something has the instrument.</summary>
     public Task RefreshStageAsync() => PollStageAsync();
 
     private async Task PollStageAsync()
     {
-        // The firmware's command list arrives a moment after the connection opens.
-        if (HasStage != _hadStage)
-        {
-            _hadStage = HasStage;
-            OnPropertyChanged(nameof(HasStage));
-            OnPropertyChanged(nameof(ShowNoStage));
-            OnPropertyChanged(nameof(NoStageText));
-            RefreshStageSystem();
-            NotifyCanExecuteChanged();
-            await ReloadCameraAsync();
-        }
         // GetStage would stop live alignment, and the instrument answers busy while it measures or moves.
         if (_stagePollInFlight || StageBusy || IsRunning || _shared.IsBusy || _shared.IsAligning || _shared.Dynamic.IsRunning || !HasStage) return;
         _stagePollInFlight = true;
         try
         {
-            Stage = await _api.GetStageAsync() ?? Stage;
+            var r = await _api.GetStageResultAsync();
+            if (r.Value is { } st) Stage = st;
+            await NoteStageStatusAsync(r.Status);   // a stage it can't drive: no more polls
         }
         catch (Exception ex)
         {
@@ -475,6 +517,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
             var r = await action();
             if (r.Value is { } st) Stage = st;
             Status = r.Ok ? string.Empty : Describe(r.Status);
+            await NoteStageStatusAsync(r.Status);
             return r.Ok;
         }
         catch (Exception ex)
@@ -501,6 +544,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         await _shared.StopAlignmentIfActiveAsync();
         var r = await _api.StageMoveToAsync(0, 0);
         if (r.Value is { } st) Stage = st;
+        await NoteStageStatusAsync(r.Status);
         return r.Ok ? null : $"The sample is at the load position and couldn't be moved to the center: {Describe(r.Status)}";
     }
 
@@ -665,6 +709,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
             r = await _api.StageAutoAlignAsync(fromNominal: true, searchIfNoSignal: true);
         }
         if (r.Value?.Stage is { } st) Stage = st;
+        await NoteStageStatusAsync(r.Status);
         string message = !r.Ok ? Describe(r.Status)
             : r.Value!.Aligned ? (r.Value.Searched ? "There was no signal, so Z was searched from the top of its range; aligned where the signal appeared." : string.Empty)
             : r.Value.Result == 2 ? "Z align was cancelled."
@@ -889,23 +934,25 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
             return;
         }
         if (Calibration is not { } cal || !CanUseStage()) return;
-        var st = await SafeGetStageAsync();
-        if (st is null) { Status = "The stage position could not be read."; return; }
-        // The click's offset from the beam, through the calibration, is the sample point to bring under the beam;
-        // an R-θ stage gets there by the R and θ move said here, with a Z align after it so the beam mark is true on
-        // a sample that isn't flat. Then the camera checks and corrects with small moves (CameraStageServo).
-        var (x, y) = cal.SampleAt(st.X, st.Y, u, v);
-        if (!st.Reaches(x, y)) { Status = "That spot is beyond the stage's reach."; return; }
-        string how = st.Type == FsStageType.RTheta ? CameraCalibration.RThetaMoveText(st.X, st.Y, x, y) : $"to ({x:0.00}, {y:0.00}) mm";
-        StageBusy = true;
-        Status = $"Moving {how}…";
-        StageMoveStarted?.Invoke(this, EventArgs.Empty);
+        StageBusy = true;   // before the first await: a second click (a double click) must not start a second move
         try
         {
+            var st = await SafeGetStageAsync();
+            if (st is null) { Status = "The stage position could not be read."; return; }
+            // The click's offset from the beam, through the calibration, is the sample point to bring under the beam;
+            // an R-θ stage gets there by the R and θ move said here, with a Z align after it so the beam mark is true on
+            // a sample that isn't flat. Then the camera checks and corrects with small moves (CameraStageServo).
+            var (x, y) = cal.SampleAt(st.X, st.Y, u, v);
+            if (!st.Reaches(x, y)) { Status = "That spot is beyond the stage's reach."; return; }
+            string how = st.Type == FsStageType.RTheta ? CameraCalibration.RThetaMoveText(st.X, st.Y, x, y) : $"to ({x:0.00}, {y:0.00}) mm";
+            Status = $"Moving {how}…";
+            StageMoveStarted?.Invoke(this, EventArgs.Empty);
             await _shared.StopAlignmentIfActiveAsync();
-            var o = await CameraStageServo.CenterAsync(new ClickMover(_api, CameraService.Current.IsOpen), cal, st.X, st.Y, u, v, CancellationToken.None);
+            var mover = new ClickMover(_api, CameraService.Current.IsOpen);
+            var o = await CameraStageServo.CenterAsync(mover, cal, st.X, st.Y, u, v, CancellationToken.None);
             Stage = await SafeGetStageAsync() ?? Stage;
-            Status = o is null ? "The stage did not move."
+            // An R-θ stage checks its reach itself (with its pre-align offsets): it refuses a spot beyond it as BadArgument.
+            Status = o is null ? (mover.LastStatus == FsApiStatus.BadArgument ? "That spot is beyond the stage's reach." : "The stage did not move.")
                 : o.Note is { } note ? note
                 : o.Corrections > 0 ? $"On the beam within {o.ErrorPx:0.0} pixels, after {o.Corrections} correction{(o.Corrections == 1 ? "" : "s")} by the camera."
                 : string.Empty;
@@ -952,9 +999,13 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
 
         public ClickMover(IFsApiService api, bool camera) { _api = api; _camera = camera; }
 
+        /// <summary>The instrument's answer to the last move.</summary>
+        public FsApiStatus LastStatus { get; private set; } = FsApiStatus.Ok;
+
         public async Task<(double X, double Y)?> MoveToAsync(double x, double y, bool alignZ, CancellationToken ct)
         {
             var r = await _api.StageMoveToAsync((float)x, (float)y);
+            LastStatus = r.Status;
             if (!r.Ok || r.Value is not { } s) return null;
             if (alignZ) await AlignZOrRestoreAsync(_api, s, "Click-to-move");
             return (s.X, s.Y);
@@ -974,7 +1025,22 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(StopCommand), nameof(LoadPositionCommand), nameof(LoadOrCenterCommand), nameof(CenterCommand),
         nameof(MoveToCommand), nameof(AlignZCommand), nameof(HomeXYCommand), nameof(HomeZCommand), nameof(JogCommand),
         nameof(MoveZCommand), nameof(SamplePositionCommand), nameof(JogZCommand))]
+    [NotifyPropertyChangedFor(nameof(ShowCancel), nameof(CancelText), nameof(CancelToolTip))]
     private bool _isRunning;
+
+    /// <summary>Single Point's Mueller matrix measurement is under way: Cancel takes Measure's place, as for a map.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(StopCommand))]
+    [NotifyPropertyChangedFor(nameof(ShowCancel), nameof(CancelText), nameof(CancelToolTip))]
+    private bool _isMuellerRunning;
+
+    private CancellationTokenSource? _muellerCts;
+
+    public bool ShowCancel => IsRunning || IsMuellerRunning;
+    public string CancelText => IsMuellerRunning ? "Cancel" : "Cancel map";
+    public string CancelToolTip => IsMuellerRunning
+        ? "Stop the Mueller matrix measurement (nothing is kept)"
+        : "End the map after the current step; the points measured so far are kept in the measurement history";
 
     // While a map runs the camera views show the live image, labeled with the run's step, so moving and standing still
     // both show (user, 2026-11-22: it replaced a fixed picture of each point).
@@ -1003,7 +1069,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
     private bool CanStart() => _shared.IsConnected && !IsRunning && !StageBusy && !_shared.IsBusy && !_shared.CalibrationRequiredNow
         && SelectedRecipe is { AcquisitionTime: > 0 } r && (r.IsSinglePoint || (HasStage && ScanPatternGenerator.Validate(r) is null));
 
-    private bool CanStop() => IsRunning;
+    private bool CanStop() => IsRunning || IsMuellerRunning;
 
     [RelayCommand(CanExecute = nameof(CanStart))]
     private async Task StartAsync()
@@ -1021,6 +1087,30 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
                 Status = "Transmission intensity measurements aren't available from the instrument yet.";
                 return;
             }
+            if (_shared.IsMuellerMeasurement)
+            {
+                // The matrix shows on the Graphs panel's Mueller tab; a reflection measurement's N, C, S are also the measured
+                // data, fit with the recipe's model when it has one (loaded once the last data has left the screen, as Single
+                // Point does). Straight-through there is no sample surface to align on; reflection aligns as Single Point does.
+                if (!_shared.StraightThrough && !await ChooseSinglePointPlaceAsync()) return;
+                _muellerCts = new CancellationTokenSource();
+                IsMuellerRunning = true;
+                try
+                {
+                    bool straight = _shared.StraightThrough;
+                    await _shared.Single.MeasureMuellerAsync(_shared.AcquisitionTimeSeconds, straight,
+                        _shared.MeasurementLogDetail(), _muellerCts.Token,
+                        afterClear: () => { if (!straight && recipe.ModelJson is { Length: > 0 } model) LoadModelIntoAnalysis(model); });
+                }
+                finally
+                {
+                    IsMuellerRunning = false;
+                    _muellerCts.Dispose();
+                    _muellerCts = null;
+                }
+                if (!_shared.StraightThrough) Stage = await SafeGetStageAsync() ?? Stage;
+                return;
+            }
             if (!await ChooseSinglePointPlaceAsync()) return;
             // Simulation makes the measurement from a model: with none at all, stop before aligning or clearing anything.
             if (AppServices.Instrument.UseSimulation && recipe.ModelJson is not { Length: > 0 } && (_session.Model?.Layers.Count ?? 0) == 0)
@@ -1033,6 +1123,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
             // The last measurement leaves the screen now. Before the recipe's model: leaving multi-sample mode fixes the
             // shared parameters of the model that was fit, not the recipe's.
             _session.ClearForNewMeasurement();
+            await _session.WhenDataLoadedAsync();   // after a running fit has stopped: the model isn't loaded under it
             if (recipe.ModelJson is { Length: > 0 } model) LoadModelIntoAnalysis(model);
             await _shared.Single.MeasureWithAsync(_shared.AcquisitionTimeSeconds, _shared.HighAccuracy, _shared.MeasurementLogDetail, aligned: true);
             Stage = await SafeGetStageAsync() ?? Stage;
@@ -1051,6 +1142,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
             return;
         }
         _session.ClearForNewMeasurement();   // now, and before the recipe's model (as for Single Point)
+        await _session.WhenDataLoadedAsync();   // after a running fit has stopped: the model isn't loaded under it
         if (recipe.ModelJson is { Length: > 0 } json) LoadModelIntoAnalysis(json);
         if (simulate && (_session.Model?.Layers.Count ?? 0) == 0)
         {
@@ -1066,13 +1158,15 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         Status = recipe.SaveImages && !images ? "No camera is open: the map runs without images." : string.Empty;
         SkippedText = string.Empty;
         ProgressText = "Starting…";
-        _runCts = new CancellationTokenSource();
+        var run = _runCts = new CancellationTokenSource();
         MapRunResult result;
         try
         {
             await _shared.StopAlignmentIfActiveAsync();
             var progress = new Progress<MapRunProgress>(p =>
             {
+                // Posted, so one can arrive after the run has ended: the end's lines stay.
+                if (_runCts != run) return;
                 ProgressText = p.Index >= p.Count
                     ? p.Step
                     : $"Point {p.Index + 1} / {p.Count}  ({p.X:0.0}, {p.Y:0.0})  ·  {p.Step}" +
@@ -1107,7 +1201,8 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         if (result.Skipped.Count > 0)
             SkippedText = $"Left out ({result.Skipped.Count}):\n" + string.Join("\n", result.Skipped.Take(12))
                 + (result.Skipped.Count > 12 ? $"\n… and {result.Skipped.Count - 12} more" : "");
-        Stage = await SafeGetStageAsync() ?? Stage;
+        await NoteStageStatusAsync(result.StageStatus);   // a stage it can't drive: the page shows the instrument without one
+        if (HasStage) Stage = await SafeGetStageAsync() ?? Stage;
 
         // Keep the map (a stopped one too) in the measurement history, with its camera images.
         MeasurementLogEntry? logged = null;
@@ -1128,6 +1223,11 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanStop))]
     private void Stop()
     {
+        if (IsMuellerRunning)
+        {
+            _muellerCts?.Cancel();
+            return;
+        }
         _runCts?.Cancel();
         ProgressText = "Cancelling after this step…";
         // Said on the map, where the run's progress shows (the runner's next update is its end).
@@ -1138,21 +1238,6 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
     {
         try { return await _api.GetStageAsync(); }
         catch { return null; }
-    }
-
-    // ---------------- Pattern files ----------------
-
-    public MapRecipe ImportPattern(string path)
-    {
-        var p = ScanPatternFile.Read(path);
-        p.Name = UniqueName(p.Name);
-        SaveRecipe(p);
-        return p;
-    }
-
-    public void ExportPattern(string path)
-    {
-        if (SelectedRecipe is { } r) ScanPatternFile.Write(path, r);
     }
 }
 

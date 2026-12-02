@@ -19,8 +19,16 @@ public sealed partial class MeasurementPanel : UserControl
         UpdateModeButtons(MeasurementPanelMode.Map);
         DataContextChanged += OnDataContextChanged;
         ShiftWheel.Attach(MoveABox, MoveBBox, MoveZBox);
-        Loaded += (_, _) => _vm?.Map.SetPanelShown(true);
+        Loaded += (_, _) => UpdatePanelShown();
         Unloaded += (_, _) => _vm?.Map.SetPanelShown(false);
+        RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => UpdatePanelShown());
+    }
+
+    /// <summary>Shown = loaded and not folded away (the Dashboard collapses the panel on a narrow window), or with its camera
+    /// in the graph window (Large view, which a fold must not close): only then is the camera kept open and the stage polled.</summary>
+    private void UpdatePanelShown()
+    {
+        if (_vm?.Map is { } map) map.SetPanelShown(IsLoaded && (Visibility == Visibility.Visible || map.CameraInGraphs));
     }
 
     private void OnDataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
@@ -53,7 +61,7 @@ public sealed partial class MeasurementPanel : UserControl
             UpdateStageSignalRow();
             vm.Map.PlaceRequested = AskSinglePointPlaceAsync;
             OnCameraChanged(null, EventArgs.Empty);
-            if (IsLoaded) vm.Map.SetPanelShown(true);
+            if (IsLoaded) UpdatePanelShown();
         }
     }
 
@@ -68,6 +76,8 @@ public sealed partial class MeasurementPanel : UserControl
     private void OnMapPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(MapMeasurementViewModel.HasStage)) UpdateStageSignalRow();
+        // The Large view closed while the panel is folded: nothing shows the camera now.
+        else if (e.PropertyName == nameof(MapMeasurementViewModel.CameraInGraphs) && IsLoaded) UpdatePanelShown();
         // Only the label: re-attaching the stream at every step would flash the image.
         else if (e.PropertyName == nameof(MapMeasurementViewModel.RunStep)
                  && !_cameraDialogOpen && _vm?.Map is { CameraInGraphs: false, PointImage: null } map)
@@ -100,17 +110,31 @@ public sealed partial class MeasurementPanel : UserControl
         catch (Exception ex) { Services.AppLog.Error("Moving to a clicked camera point failed", ex); }
     }
 
+    /// <summary>Why Camera or System Calibration can't open now (they drive the stage and the instrument), or null.</summary>
+    private static string? CalibrationBlockedText(MeasurementViewModel vm) =>
+        !vm.IsConnected ? "The instrument isn't connected."
+        : !vm.Api.ControlSettled ? "Still connecting to the instrument; try again in a moment."
+        : !vm.CanCalibrate ? "Wait until the measurement or stage move has finished."
+        : null;
+
     private async void CameraCalibration_Click(object sender, RoutedEventArgs e)
     {
         try
         {
             if (_vm is null || XamlRoot is null) return;
             var map = _vm.Map;
+            string title = map.HasCamera ? "Camera Calibration" : "Camera Setup";   // as the button says
+            // Its stage moves and its camera choice would land in a map run or a measurement under way.
+            if (CalibrationBlockedText(_vm) is { } blocked)
+            {
+                await ShowMessageAsync(title, blocked);
+                return;
+            }
             await _vm.StopAlignmentIfActiveAsync();
             var dialog = new Dialogs.CameraCalibrationDialog(_vm.Api, map.InstrumentKey, map.Calibration)
             {
                 XamlRoot = XamlRoot,
-                Title = map.HasCamera ? "Camera Calibration" : "Camera Setup",   // as the button says
+                Title = title,
             };
             _cameraDialogOpen = true;
             try { await dialog.ShowAsync(); }
@@ -401,23 +425,28 @@ public sealed partial class MeasurementPanel : UserControl
             ? Task.FromResult(false)
             : Dialogs.AlignmentDialog.AlignAsync(_vm, XamlRoot, actionText, note);
 
-    /// <summary>System Calibration: the guided dialog on FS-API v2 firmware; otherwise explains where to do it.</summary>
+    /// <summary>System Calibration: the guided dialog on FS-API v2 firmware; otherwise explains where to do it. With the source
+    /// waveplate rotator installed it needs firmware that calibrates with it (9.16); on older firmware it explains why not.</summary>
     private async void SystemCalibration_Click(object sender, RoutedEventArgs e)
     {
         try
         {
             if (DataContext is not MeasurementViewModel vm || XamlRoot is null) return;
-            if (!SystemCalibrationViewModel.IsAvailable(Services.AppServices.FsApi))
+            var api = Services.AppServices.FsApi;
+            // Not while something else uses the instrument, nor during the connect handshake (its API info, which says what
+            // the firmware can do, isn't read yet).
+            string? refusal = CalibrationBlockedText(vm) is { } blocked ? blocked
+                : !SystemCalibrationViewModel.IsAvailable(api)
+                ? "This instrument's firmware can't run System Calibration from FS Studio (it needs firmware 9.x " +
+                  "or later, and a polarizer motor). Run it from the instrument's web page: Cal/Test ▸ System Calibration."
+                : Calibration.SystemCalRunner.WaveplateMustBeRemoved(api.Api2Info) ? Calibration.SystemCalRunner.WaveplateRemoveText
+                : null;
+            if (refusal is not null)
             {
                 await new ContentDialog
                 {
                     Title = "System Calibration",
-                    Content = new TextBlock
-                    {
-                        Text = "This instrument's firmware can't run System Calibration from FS Studio (it needs firmware 9.x " +
-                               "or later, and a polarizer motor). Run it from the instrument's web page: Cal/Test ▸ System Calibration.",
-                        TextWrapping = TextWrapping.Wrap, MaxWidth = 420,
-                    },
+                    Content = new TextBlock { Text = refusal, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 },
                     CloseButtonText = "OK",
                     XamlRoot = XamlRoot,
                 }.ShowAsync();
@@ -478,13 +507,23 @@ public sealed partial class MeasurementPanel : UserControl
 
     // ---- Measurement history ------------------------------------------------------------------------
 
+    /// <summary>The history's own note line, under its title: a save's outcome, or a file that couldn't be read. Shown
+    /// whatever the connection (the status line says that), red for a problem; null clears it. The next change to the list
+    /// or the next save replaces it.</summary>
+    private void ShowLogNote(string? text, bool error = false)
+    {
+        LogNote.Text = text ?? string.Empty;
+        LogNote.Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[error ? "SystemFillColorCriticalBrush" : "TextFillColorSecondaryBrush"];
+        LogNote.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     /// <summary>Click a logged measurement: load it into Analysis.</summary>
     private void LogList_ItemClick(object sender, ItemClickEventArgs e)
     {
         if (IsModifierDown(Windows.System.VirtualKey.Control) || IsModifierDown(Windows.System.VirtualKey.Shift))
             return;   // building a multi-selection, not opening
         if (e.ClickedItem is MeasurementLogItem item && _vm is not null && !_vm.Log.Open(item))
-            _vm.StatusNote = "That measurement's data file couldn't be read.";
+            ShowLogNote("That measurement's data file couldn't be read.", error: true);
     }
 
     private async void LogSave_Click(object sender, RoutedEventArgs e)
@@ -497,6 +536,7 @@ public sealed partial class MeasurementPanel : UserControl
         catch (Exception ex)
         {
             Services.AppLog.Error("Saving a logged measurement failed", ex);
+            ShowLogNote($"Saving failed: {ex.Message}", error: true);
         }
     }
 
@@ -530,6 +570,7 @@ public sealed partial class MeasurementPanel : UserControl
         catch (Exception ex)
         {
             Services.AppLog.Error("Saving a logged measurement failed", ex);
+            ShowLogNote($"Saving failed: {ex.Message}", error: true);
         }
     }
 
@@ -547,6 +588,7 @@ public sealed partial class MeasurementPanel : UserControl
     private void OnActiveSelectionNeeded(object? sender, EventArgs e)
         => DispatcherQueue.TryEnqueue(() =>
         {
+            ShowLogNote(null);   // the list changed, or another measurement is shown: the last note is old
             if (_vm?.Log.ActiveItem is not { } active) return;
             if (LogList.SelectedItems.Count > 1 && LogList.SelectedItems.Contains(active)) return;
             // Only the newest is listed until "N more" is on: an older active one shows once it is.
@@ -578,12 +620,17 @@ public sealed partial class MeasurementPanel : UserControl
     private async void SaveSelected_Click(object sender, RoutedEventArgs e)
     {
         try { await SaveManyAsync(SelectedLogItems()); }
-        catch (Exception ex) { Services.AppLog.Error("Saving selected measurements failed", ex); }
+        catch (Exception ex)
+        {
+            Services.AppLog.Error("Saving selected measurements failed", ex);
+            ShowLogNote($"Saving failed: {ex.Message}", error: true);
+        }
     }
 
     /// <summary>Saves the row's measurement — or every selected one when the row is part of a multi-selection.</summary>
     private async Task SaveItemOrSelectionAsync(MeasurementLogItem item)
     {
+        ShowLogNote(null);
         var selected = SelectedLogItems();
         if (selected.Count > 1 && selected.Contains(item)) await SaveManyAsync(selected);
         else if (_vm is not null) await _vm.Log.SaveAsync(item);
@@ -675,7 +722,8 @@ public sealed partial class MeasurementPanel : UserControl
             string? problem =
                 !System.IO.Directory.Exists(folder) ? "Choose a folder that exists."
                 : names.Any(string.IsNullOrWhiteSpace) ? "Every measurement needs a file name."
-                : names.GroupBy(n => n, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1) is { } dup ? $"\"{dup.Key}\" is used more than once."
+                // By the file names written ("Wafer" and "Wafer.txt" are one file).
+                : names.Select(WithTxt).GroupBy(n => n, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1) is { } dup ? $"\"{dup.Key}\" is used more than once."
                 : names.FirstOrDefault(n => System.IO.File.Exists(System.IO.Path.Combine(folder, WithTxt(n)))) is { } exists ? $"\"{WithTxt(exists)}\" already exists in that folder."
                 : null;
             if (problem is not null)
@@ -688,18 +736,36 @@ public sealed partial class MeasurementPanel : UserControl
 
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
 
+        // One file that can't be written (open in another program, a read-only folder) doesn't stop the rest; each is named.
         int saved = 0;
+        var failed = new System.Collections.Generic.List<string>();
         foreach (var (it, box) in boxes)
         {
+            string name = WithTxt(SafeFileName(box.Text.Trim()));
             var bytes = Services.MeasurementLog.ReadData(it.Entry);
-            if (bytes is null) continue;
-            string path = System.IO.Path.Combine(folder, WithTxt(SafeFileName(box.Text.Trim())));
-            await System.IO.File.WriteAllBytesAsync(path, bytes);
+            if (bytes is null)
+            {
+                failed.Add($"{name} (its data file couldn't be read)");
+                continue;
+            }
+            string path = System.IO.Path.Combine(folder, name);
+            try
+            {
+                await System.IO.File.WriteAllBytesAsync(path, bytes);
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+            {
+                Services.AppLog.Error($"Saving a logged measurement to {path} failed", ex);
+                failed.Add($"{name} ({ex.Message})");
+                continue;
+            }
             Services.MeasurementLog.CopyImages(it.Entry, path);
             saved++;
         }
         Services.LastFolder.Note(System.IO.Path.Combine(folder, "x.txt"));
-        if (_vm is not null) _vm.StatusNote = $"Saved {saved} measurement{(saved == 1 ? "" : "s")} to {folder}.";
+        ShowLogNote(failed.Count == 0
+            ? $"Saved {saved} measurement{(saved == 1 ? "" : "s")} to {folder}."
+            : $"Saved {saved} of {boxes.Count} to {folder}. Couldn't write {string.Join("; ", failed)}.", error: failed.Count > 0);
     }
 
     private static string SafeFileName(string name)
@@ -752,7 +818,17 @@ public sealed partial class MeasurementPanel : UserControl
         if (path is null) return null;
 
         FilmSenseStudio.Services.LastFolder.Note(path);
-        await System.IO.File.WriteAllBytesAsync(path, bytes);
+        try
+        {
+            await System.IO.File.WriteAllBytesAsync(path, bytes);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            // The picker confirmed it, so the user would take it as written (open in another program, a read-only folder).
+            Services.AppLog.Error($"Saving a logged measurement to {path} failed", ex);
+            ShowLogNote($"Couldn't write {System.IO.Path.GetFileName(path)}: {ex.Message}", error: true);
+            return null;
+        }
         return path;
     }
 }

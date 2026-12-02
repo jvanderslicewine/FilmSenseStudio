@@ -268,6 +268,7 @@ public sealed partial class RealFsApiService : IFsApiService
             ? (int)Math.Max(DefaultTimeoutMs, (resumeUntil - DateTime.UtcNow).TotalMilliseconds)
             : DefaultTimeoutMs;
         _zoneAverage = null;   // unknown until cmd 133 reports it
+        _ledCount = 0;
         LastConnectError = null;
         ClaimRefusedUntil = null;
         _controlSettled = false;
@@ -342,8 +343,12 @@ public sealed partial class RealFsApiService : IFsApiService
                 return false;
             }
             AppLog.Error($"Connect to {host}:{port} failed", ex);
-            SetState(FsConnectionState.Error);
-            DisposeSockets();
+            // Failed after claiming (the caller's cancel while a clean-up command waited on a leftover run, say): the claim
+            // is orphaned, and this key takes it back within the lease, counted from the command still running.
+            if (_holdsControl) OpenResumeWindow(_ioBusyUntilUtc);
+            DisposeSockets();   // first: a command still running on it then fails as a closed connection's, and the state set here stands
+            // The caller's own cancel isn't a connection error.
+            SetState(cancellationToken.IsCancellationRequested ? FsConnectionState.Disconnected : FsConnectionState.Error);
             return false;
         }
         finally
@@ -414,8 +419,11 @@ public sealed partial class RealFsApiService : IFsApiService
         }
 
         // A fresh claim: cancel what the instrument's web page started (Cal/Test loops and the like): its banner page
-        // can't cancel it any more. Never on a resume: the work running then is this program's own.
-        if (claimed == FsClaimOutcome.Claimed && _api2Info?.Supports(102) == true) await AbortAsync(ct);
+        // can't cancel it any more. Never on a resume: the work running then is this program's own. Nor while a
+        // calibration or a Mueller run goes on: it may be this program's own too, started on a connection whose claim has
+        // lapsed since (an unattended waveplate calibration).
+        if (claimed == FsClaimOutcome.Claimed && _api2Info?.Supports(102) == true && !await ProcedureRunningAsync(ct))
+            await AbortAsync(ct);
 
         if (!(claimed == FsClaimOutcome.Resumed && CarryRun))
         {
@@ -437,6 +445,16 @@ public sealed partial class RealFsApiService : IFsApiService
         return Live() && SettleControl();
     }
 
+    /// <summary>The instrument is busy with a System Calibration (cmd 151), a straight-through or source waveplate calibration
+    /// (157) or a Mueller run (171).</summary>
+    private async Task<bool> ProcedureRunningAsync(CancellationToken ct)
+    {
+        if (await GetStateAsync(ct) is not { IsBusy: true }) return false;
+        return (await GetSystemCalibrationAsync(ct))?.State == FsSystemCalState.Running
+            || (await GetStraightThroughCalibrationAsync(ct))?.State == FsSystemCalState.Running
+            || (await GetMuellerAsync(ct))?.State == FsMuellerState.Running;
+    }
+
     /// <summary>End of a handshake: still connected (a clear command may itself have dropped us)? Then control is settled
     /// and the UI may show it.</summary>
     private bool SettleControl()
@@ -444,7 +462,7 @@ public sealed partial class RealFsApiService : IFsApiService
         if (_state != FsConnectionState.Connected) return false;
         CloseResumeWindow();
         _controlSettled = true;
-        ControlStateChanged?.Invoke(this, EventArgs.Empty);
+        Raise(() => ControlStateChanged?.Invoke(this, EventArgs.Empty), nameof(ControlStateChanged));
         return true;
     }
 
@@ -563,7 +581,9 @@ public sealed partial class RealFsApiService : IFsApiService
 
     public Task<bool> CommunicationCheckAsync(CancellationToken ct = default) => SimpleAsync(28, null, ct);
     public Task<bool> SetLockAsync(bool locked, CancellationToken ct = default) => SimpleAsync(10, new[] { (byte)(locked ? 1 : 0) }, ct);
-    public Task<bool> SetModelAsync(int modelIndex, CancellationToken ct = default) => SimpleAsync(12, new[] { (byte)modelIndex }, ct);
+    // cmd 66 (with cmd 65 in every firmware since 2.59): a 4-byte index into cmd 65's list, folders included. cmd 12 takes a
+    // byte index into the top-level models only.
+    public Task<bool> SetModelAsync(int modelIndex, CancellationToken ct = default) => SimpleAsync(66, BitConverter.GetBytes(modelIndex), ct);
     public Task<bool> SetAcquisitionTimeAsync(float seconds, CancellationToken ct = default)
     {
         _acqSeconds = Math.Clamp(seconds, 0f, 300f);   // the firmware clamps cmd 18 to 0..300 s
@@ -600,9 +620,23 @@ public sealed partial class RealFsApiService : IFsApiService
         return resp.Length == 1 && resp[0] == 1;
     }
 
-    public Task<bool> SetFastModeAsync(bool noDarkCorrection, int acqTimeIndex, int gainIndex, IReadOnlyList<int> wavelengthIndices, CancellationToken ct = default)
+    private int _ledCount;   // the instrument's LEDs from cmd 42 (0 = not read on this connection): Set Fast Mode's check
+
+    public async Task<bool> SetFastModeAsync(bool noDarkCorrection, int acqTimeIndex, int gainIndex, IReadOnlyList<int> wavelengthIndices, CancellationToken ct = default)
     {
         var wvls = wavelengthIndices ?? Array.Empty<int>();
+        // The FS-1 refuses more LEDs than it has without reading them, and they misframe the next command (4.14 also uses
+        // an index unchecked, past its 8-entry table): nothing is sent then. No LEDs (the disarm) always goes.
+        if (wvls.Count > 0)
+        {
+            if (_api2Info is null && _ledCount == 0) await GetNominalAoiAsync(ct);   // cmd 42 also gives the LED count
+            int leds = _api2Info?.LedCount ?? _ledCount;
+            if (wvls.Count > leds || wvls.Any(w => w < 0 || w >= leds))
+            {
+                AppLog.Warn($"FS-API cmd 67 not sent: LEDs {string.Join(",", wvls)} for an instrument with {leds}.");
+                return false;
+            }
+        }
         var payload = new byte[4 + wvls.Count];
         payload[0] = (byte)(noDarkCorrection ? 1 : 0);
         payload[1] = (byte)acqTimeIndex;
@@ -610,7 +644,7 @@ public sealed partial class RealFsApiService : IFsApiService
         payload[3] = (byte)wvls.Count;
         for (int i = 0; i < wvls.Count; i++)
             payload[4 + i] = (byte)wvls[i];
-        return SimpleAsync(67, payload, ct);
+        return await SimpleAsync(67, payload, ct);
     }
 
     // ---- Factory wavelength-cal service (legacy raw protocol, port 4010) ----
@@ -637,8 +671,8 @@ public sealed partial class RealFsApiService : IFsApiService
     /// status line — the factory floor should not need the log file), or null on success.</summary>
     public string? LastCalError { get; private set; }
 
-    /// <summary>Legacy cal cmd 10 "Set LED": LED index 0..7 = only that LED on; 9 = dark state
-    /// (used for dark/background captures); 10 = LEDs off / idle.</summary>
+    /// <summary>Legacy cal cmd 10 "Set LED": LED index 0..7 = only that LED on; 9 = all LEDs off
+    /// (the dark state, for dark/background captures); 10 = all LEDs cycling (the normal idle).</summary>
     public Task<bool> SetCalibrationLedAsync(int? ledIndex, bool dark = false, CancellationToken ct = default)
     {
         byte state = ledIndex is int i ? (byte)i : dark ? (byte)9 : (byte)10;
@@ -660,6 +694,12 @@ public sealed partial class RealFsApiService : IFsApiService
                 (float)s.P, (float)s.W, (float)s.E_L, (float)s.E_R,
                 (float)f.Amplitude, (float)f.ErrOverAmp, (float)s.E_L2, (float)s.E_R2, (float)s.S,
             };
+            if (RefusedLineshape(dat) is { } why)
+            {
+                LastCalError = $"Nothing was sent: the instrument refuses LED {i + 1}'s lineshape ({why}).";
+                AppLog.Warn($"SendLedLineshapesAsync: LED {i + 1} not sendable ({why}); nothing sent.");
+                return false;
+            }
             var frame = new byte[2 + 9 * 4];
             frame[0] = 12;
             frame[1] = (byte)i;
@@ -677,6 +717,21 @@ public sealed partial class RealFsApiService : IFsApiService
         return ok;
     }
 
+    private static readonly string[] LineshapeNames = { "P", "W", "E_L", "E_R", "Amp", "RMSE", "E_L2", "E_R2", "S" };
+
+    /// <summary>Why the instrument would refuse this cmd 12 lineshape (in the frame's order), or null. The firmware (main.c)
+    /// takes only finite values, P 250–1100 nm and W, E_L, E_R above 0; it refuses another by closing the connection, with
+    /// the LEDs before it written already.</summary>
+    private static string? RefusedLineshape(float[] dat)
+    {
+        for (int k = 0; k < dat.Length; k++)
+            if (!float.IsFinite(dat[k])) return $"{LineshapeNames[k]} is not a valid number";
+        if (!(dat[0] >= 250 && dat[0] <= 1100)) return $"P {dat[0]:0.#} nm is outside 250–1100 nm";
+        for (int k = 1; k <= 3; k++)
+            if (!(dat[k] > 0)) return $"{LineshapeNames[k]} is not above 0";
+        return null;
+    }
+
     /// <summary>Sends a sequence of raw cal-service frames over a SINGLE connection (open once,
     /// send + read each 1-byte ack, close once). Serialized by <see cref="_calLock"/>; the socket
     /// is always disposed on exit so the firmware is never left holding a session.</summary>
@@ -686,7 +741,8 @@ public sealed partial class RealFsApiService : IFsApiService
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(Math.Max(DefaultTimeoutMs, 2000 + commands.Count * 1000));
+            // Each cmd 12 first waits up to 5 s for the previous one's remount, then writes WvlCal.txt durably (firmware 9.17).
+            timeout.CancelAfter(Math.Max(DefaultTimeoutMs, 2000 + commands.Count * 6000));
             if (!await EnsureCalConnectedAsync(timeout.Token)) return false;
 
             foreach (var (frame, what) in commands)
@@ -872,7 +928,11 @@ public sealed partial class RealFsApiService : IFsApiService
             var head = await ReadExactAsync(stream, 12, token);
             double angle = BitConverter.ToDouble(head, 0);
             int leds = BitConverter.ToInt32(head, 8);
-            if (leds is > 0 and <= 64) await ReadExactAsync(stream, leds * 7 * 8, token);
+            if (leds is > 0 and <= 64)
+            {
+                await ReadExactAsync(stream, leds * 7 * 8, token);
+                _ledCount = leds;
+            }
             return double.IsFinite(angle) && angle is > 0 and < 90 ? angle : (double?)null;
         }, DefaultTimeoutMs, ct, null, "cmd 42 (nominal AOI)");
     }
@@ -887,6 +947,7 @@ public sealed partial class RealFsApiService : IFsApiService
             int leds = BitConverter.ToInt32(head, 8);
             if (leds is not (> 0 and <= 64)) return null;
             var terms = await ReadExactAsync(stream, leds * 7 * 8, token);
+            _ledCount = leds;
             double T(int led, int k) => BitConverter.ToDouble(terms, (led * 7 + k) * 8);
             return Enumerable.Range(0, leds).Select(i => new Data.LedLineshape
             {
@@ -909,7 +970,8 @@ public sealed partial class RealFsApiService : IFsApiService
         // ExecAsync runs inside WithIoAsync, which drains any leftover bytes after the read — so a
         // firmware that DOES send the old 64-byte layout is handled: we take the first 16 (the
         // reference position) and the trailing 48 are cleared before the next command.
-        var resp = await ExecAsync(31, null, 16, DefaultTimeoutMs, ct);
+        // It measures first (the acquisition time, with Zone Average), so it gets the measurement timeout.
+        var resp = await ExecAsync(31, null, 16, MeasureTimeoutMs, ct);
         if (resp.Length != 16) return null;
 
         return new FsSignalParms(
@@ -932,7 +994,9 @@ public sealed partial class RealFsApiService : IFsApiService
         {
             await WriteCommandAsync(stream, 65, null, token);
             int count = await ReadInt32Async(stream, token);
-            var list = new List<FsModel>(Math.Max(0, count));
+            // Each name takes at least its length byte of the instrument's one-buffer reply: a larger count was misread.
+            if (count is < 0 or > CommandBufferBytes) throw new IOException($"FS-API cmd 65: implausible model count {count}.");
+            var list = new List<FsModel>();
             for (int i = 0; i < count; i++)
             {
                 string name = await ReadStringAsync(stream, token);
@@ -962,7 +1026,8 @@ public sealed partial class RealFsApiService : IFsApiService
     public Task<bool> OpenSingleMeasurementAsync(string folder, string fileName, CancellationToken ct = default)
         => SimpleAsync(30, EncodeFolderAndFile(folder, fileName), ct);
 
-    public Task<byte[]?> SaveSingleMeasurementExternalAsync(CancellationToken ct = default) => ReadByteBlockAsync(44, ct);
+    // The instrument sends a measurement's file from its command buffer in one piece.
+    public Task<byte[]?> SaveSingleMeasurementExternalAsync(CancellationToken ct = default) => ReadByteBlockAsync(44, ct, maxBytes: CommandBufferBytes);
     // The instrument writes the whole run to its storage first, then sends it: a long Fast Mode run is tens of MB.
     public Task<byte[]?> SaveDynamicMeasurementsExternalAsync(CancellationToken ct = default) => ReadByteBlockAsync(46, ct, 600000);
 
@@ -1025,13 +1090,19 @@ public sealed partial class RealFsApiService : IFsApiService
         }, DefaultTimeoutMs, ct, Array.Empty<FsParameter>(), $"cmd {id} (parms)");
     }
 
-    private Task<byte[]?> ReadByteBlockAsync(byte id, CancellationToken ct, int timeoutMs = MeasurementTimeoutMs)
+    // The instrument's command buffer (maxbuf in WtApp.cpp, 100 000 bytes in every firmware): a reply sent from it in one
+    // piece can't be longer.
+    private const int CommandBufferBytes = 100000;
+
+    private Task<byte[]?> ReadByteBlockAsync(byte id, CancellationToken ct, int timeoutMs = MeasurementTimeoutMs, int maxBytes = 1 << 30)
     {
         return WithIoAsync(async (stream, token) =>
         {
             await WriteCommandAsync(stream, id, null, token);
             int count = await ReadInt32Async(stream, token);
             if (count <= 0) return (byte[]?)null;
+            // A length past what the instrument sends was misread (the stream is out of step): drop rather than allocate it.
+            if (count > maxBytes) throw new IOException($"FS-API cmd {id}: implausible data length {count}.");
             return await ReadExactAsync(stream, count, token);
         }, timeoutMs, ct, null, $"cmd {id} (block)");
     }
@@ -1069,6 +1140,9 @@ public sealed partial class RealFsApiService : IFsApiService
         }, timeoutMs, ct, Array.Empty<byte>(), $"cmd {id}");
     }
 
+    /// <param name="ct">Stops the command only until it is sent. After that the caller stops waiting at once, but the exchange
+    /// runs on to its reply (or its timeout drops the connection) and holds the connection until then: a reply left on the
+    /// socket would be read as the next command's.</param>
     /// <param name="dropOnFailure">False only when the caller closes the connection next (Disconnect's release): a failure
     /// then mustn't report a drop, which would start an automatic reconnect.</param>
     /// <param name="lockWaitMs">How long to wait for a command in flight before giving up (skipped: failureValue).</param>
@@ -1112,28 +1186,41 @@ public sealed partial class RealFsApiService : IFsApiService
             AppLog.Warn($"FS-API {label} skipped: a command in flight still held the connection after {lockWaitMs} ms.");
             return failureValue;
         }
+        // Re-check under the lock: while this call waited, the command ahead of it may have failed and dropped the
+        // connection (HandleIoFailure nulls the stream), or a newer connect replaced it.
+        if (!ReferenceEquals(_stream, stream) || _state != FsConnectionState.Connected)
+        {
+            _ioLock.Release();
+            AppLog.Warn($"FS-API {label} skipped: the connection dropped while it waited (state={_state}).");
+            return failureValue;
+        }
+        if (ct.IsCancellationRequested)   // the last point a cancel stops the command: nothing is sent yet
+        {
+            _ioLock.Release();
+            ct.ThrowIfCancellationRequested();
+        }
+        return await ExchangeAsync(op, stream, timeoutMs, failureValue, label, dropOnFailure).WaitAsync(ct);
+    }
+
+    /// <summary>One command's exchange on <paramref name="stream"/>, under <see cref="_ioLock"/> (taken by
+    /// <see cref="WithIoAsync"/>, released here once the reply is read or the connection is dropped). Only its own timeout
+    /// ends it, never the caller's cancel.</summary>
+    private async Task<T> ExchangeAsync<T>(Func<NetworkStream, CancellationToken, Task<T>> op, NetworkStream stream, int timeoutMs,
+        T failureValue, string label, bool dropOnFailure)
+    {
         var startedUtc = DateTime.UtcNow;   // with timeoutMs: until when the instrument may run this command (HandleIoFailure)
         _ioBusyUntilUtc = startedUtc.AddMilliseconds(timeoutMs);
         try
         {
-            // Re-check under the lock: while this call waited, the command ahead of it may have failed and dropped the
-            // connection (HandleIoFailure nulls the stream), or a newer connect replaced it.
-            if (!ReferenceEquals(_stream, stream) || _state != FsConnectionState.Connected)
-            {
-                AppLog.Warn($"FS-API {label} skipped: the connection dropped while it waited (state={_state}).");
-                return failureValue;
-            }
-
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(timeoutMs);
+            using var timeoutCts = new CancellationTokenSource(timeoutMs);
             var result = await op(stream, timeoutCts.Token);
             if (ReferenceEquals(_stream, stream)) _anyReply = true;   // a replaced connection's late reply isn't the current one's
             DrainCommandSocket(stream);   // discard any leftover/over-length bytes so the next command starts clean
             return result;
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            // Timeout: the instrument accepted the command but never sent the (full) response in time.
+            // Timeout (the only cancel here): the instrument accepted the command but never sent the (full) response in time.
             AppLog.Error($"FS-API {label} TIMED OUT after {timeoutMs} ms (instrument went silent mid-response); dropping connection.");
             if (dropOnFailure) HandleIoFailure(stream, startedUtc, timeoutMs);
             return failureValue;
@@ -1147,7 +1234,7 @@ public sealed partial class RealFsApiService : IFsApiService
             // unmistakable in the diagnostics.
             AppLog.Error($"FS-API {label}: instrument GRACEFULLY CLOSED the command socket (FIN / end-of-stream) — it ended the session itself (not a timeout or network reset). Dropping connection.", ex);
             // It closes a connection only once its command has returned (and has orphaned a claim then): the lease runs from now.
-            if (dropOnFailure) { NoteClosedAtConnect(); HandleIoFailure(stream, DateTime.UtcNow, 0); }
+            if (dropOnFailure) { NoteClosedAtConnect(stream); HandleIoFailure(stream, DateTime.UtcNow, 0); }
             return failureValue;
         }
         catch (IOException ex)
@@ -1160,7 +1247,7 @@ public sealed partial class RealFsApiService : IFsApiService
                 || (code == SocketError.ConnectionAborted && DateTime.UtcNow - startedUtc < TimeSpan.FromSeconds(2));
             string how = reset ? "remote RST / forcibly closed by the instrument" : ex.GetType().Name;
             AppLog.Error($"FS-API {label} IO error ({how}); dropping connection.", ex);
-            if (dropOnFailure) { if (reset) NoteClosedAtConnect(); HandleIoFailure(stream, startedUtc, timeoutMs); }
+            if (dropOnFailure) { if (reset) NoteClosedAtConnect(stream); HandleIoFailure(stream, startedUtc, timeoutMs); }
             return failureValue;
         }
         catch (SocketException ex)
@@ -1175,6 +1262,13 @@ public sealed partial class RealFsApiService : IFsApiService
             AppLog.Warn($"FS-API {label}: the connection was closed while the command ran.");
             if (dropOnFailure) HandleIoFailure(stream, startedUtc, timeoutMs);
             return failureValue;
+        }
+        catch (Exception ex)
+        {
+            // Anything else (a fault in the reply's parsing): where the stream stands is unknown, so the connection goes.
+            AppLog.Error($"FS-API {label} failed ({ex.GetType().Name}); dropping connection.", ex);
+            if (dropOnFailure) HandleIoFailure(stream, startedUtc, timeoutMs);
+            throw;
         }
         finally
         {
@@ -1281,9 +1375,12 @@ public sealed partial class RealFsApiService : IFsApiService
     ///   page as where to see who, and set <see cref="ClaimRefusedUntil"/> so the one retry after a refusal runs once that
     ///   wait can have ended.
     /// </summary>
-    private void NoteClosedAtConnect()
+    /// <param name="closed">The connection that closed: nothing to say when this program had closed it already (a Disconnect,
+    /// a cancelled or a newer connect).</param>
+    private void NoteClosedAtConnect(NetworkStream closed)
     {
-        if (_anyReply || _handshakeDone.Task.IsCompleted || !ReferenceEquals(HandshakeOwner.Value, _handshakeDone)) return;
+        if (!ReferenceEquals(_stream, closed) || _anyReply || _handshakeDone.Task.IsCompleted
+            || !ReferenceEquals(HandshakeOwner.Value, _handshakeDone)) return;
         if (ControlResumableUntil is not null)
         {
             LastConnectError = "The instrument closed the connection at once: it is still holding this program's control for " +
@@ -1545,23 +1642,28 @@ public sealed partial class RealFsApiService : IFsApiService
         _peer = null;
         _controlState = null;
         _controlSettled = false;
-        if (abortive)
-        {
-            SetAbortive(_command);
-            SetAbortive(_async);
-        }
-        try { _stream?.Dispose(); } catch { /* ignore */ }
-        try { _command?.Dispose(); } catch { /* ignore */ }
-        try { _async?.Dispose(); } catch { /* ignore */ }
+        // The fields go before the sockets close: a command still running here (its caller stopped waiting) fails at the
+        // close, and must find its connection gone (HandleIoFailure), not report a drop of one closed on purpose.
+        var stream = _stream;
+        var command = _command;
+        var data = _async;
         _stream = null;
         _command = null;
         _async = null;
+        if (abortive)
+        {
+            SetAbortive(command);
+            SetAbortive(data);
+        }
+        try { stream?.Dispose(); } catch { /* ignore */ }
+        try { command?.Dispose(); } catch { /* ignore */ }
+        try { data?.Dispose(); } catch { /* ignore */ }
         DisposeCalSocket();
         RemoveHolder();   // a closed connection holds nothing
         if (_holdsControl)
         {
             _holdsControl = false;
-            ControlStateChanged?.Invoke(this, EventArgs.Empty);
+            Raise(() => ControlStateChanged?.Invoke(this, EventArgs.Empty), nameof(ControlStateChanged));
         }
     }
 
@@ -1577,6 +1679,14 @@ public sealed partial class RealFsApiService : IFsApiService
         _state = state;
         if (state == FsConnectionState.Connected) StartKeepAlive();
         else StopKeepAlive();
-        ConnectionStateChanged?.Invoke(this, state);
+        Raise(() => ConnectionStateChanged?.Invoke(this, state), nameof(ConnectionStateChanged));
+    }
+
+    /// <summary>Raises an event so that a subscriber's exception (a UI handler on the wrong thread, say) is logged, not thrown
+    /// into the teardown or the command that raised it: the sockets must still be closed after a failure.</summary>
+    private static void Raise(Action raise, string what)
+    {
+        try { raise(); }
+        catch (Exception ex) { AppLog.Error($"FS-API: a {what} handler threw", ex); }
     }
 }

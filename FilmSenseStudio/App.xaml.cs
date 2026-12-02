@@ -49,8 +49,9 @@ public partial class App : Application
     private static void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
         AppLog.Error($"Unhandled XAML exception: {e.Message}", e.Exception);
-        // Mark handled so a stray async/background exception cannot tear down the whole app.
-        e.Handled = true;
+        // Mark handled so a stray async/background exception cannot tear down the whole app. Not before the window
+        // exists: a failed start must end, not leave a windowless copy that holds the single-instance claim.
+        e.Handled = MainWindow is not null;
     }
 
     private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
@@ -155,6 +156,8 @@ public partial class App : Application
                     // Data: same routing as Open FS Data (map / plain FS by content); an FS-1 model .txt opens as a model.
                     if (Analysis.FsModelFile.IsFsModel(path))
                         analysis.LoadModel(path);
+                    else if (Analysis.MuellerFile.IsMuellerFile(path))
+                        analysis.OpenMuellerFile(path);
                     else if (Analysis.FsMapDataParser.IsMapFile(path) || Analysis.PsiMapDataParser.IsPsiMapFile(path))
                         analysis.OpenMapData(path);
                     else
@@ -166,5 +169,90 @@ public partial class App : Application
         {
             AppLog.Error("File activation failed", ex);
         }
+    }
+
+    // ---- the instrument connection: what runs on the instrument stops before the connection closes ----------------
+
+    /// <summary>
+    /// Nothing runs on the instrument that switching to or from the simulation would cut off: a measurement, a map, a
+    /// Mueller run or a calibration (the setup wizard's steps too). The switch disconnects the instrument, so the Simulation
+    /// toggles are disabled meanwhile.
+    /// </summary>
+    public static bool CanSwitchSimulation
+    {
+        get
+        {
+            var m = AppServices.MeasurementViewModel;
+            return !m.IsBusy && !m.Dynamic.IsRunning && !m.Map.IsRunning && !m.Map.IsMuellerRunning && !m.Map.StageBusy
+                   && !Calibration.WavelengthCalProcedure.Current.IsRunning && !Calibration.WaveplateCalibrationSession.Current.IsRunning
+                   && !ViewModels.WavelengthCalibrationViewModel.AnyRunning && !Setup.SetupWizardViewModel.AnyStepRunning;
+        }
+    }
+
+    /// <summary>
+    /// Saves the Simulation choice, then switches to it (the status bar, Options, the Wavelength Calibration tool): live
+    /// alignment stops first. Refused (false) when it would switch while <see cref="CanSwitchSimulation"/> is false.
+    /// </summary>
+    public static async Task<bool> SwitchSimulationAsync(bool on)
+    {
+        var instrument = AppServices.Instrument;
+        bool switching = instrument.UseSimulation != on;
+        if (switching && !CanSwitchSimulation) return false;
+        InstrumentSettings.Current.UseSimulation = on;   // first: the saved choice is the latest request
+        if (switching)
+        {
+            await StopRunsAsync();
+            if (!CanSwitchSimulation)   // a measurement started meanwhile: it keeps the instrument
+            {
+                InstrumentSettings.Current.UseSimulation = instrument.UseSimulation;
+                return false;
+            }
+        }
+        await instrument.SetUseSimulationAsync(InstrumentSettings.Current.UseSimulation);
+        return true;
+    }
+
+    /// <summary>The status bar's Disconnect: a Real Time run and live alignment stop first, then the connection closes.</summary>
+    public static async Task DisconnectInstrumentAsync()
+    {
+        await StopRunsAsync();
+        await StopAndDisconnectAsync(AppServices.FsApi);
+    }
+
+    /// <summary>
+    /// A Real Time run stops through its own Stop (its points are fetched and logged), and live alignment stops (on
+    /// firmware without FS-API v2 it is a dynamic acquisition, which the instrument goes on with when the client leaves).
+    /// </summary>
+    private static async Task StopRunsAsync()
+    {
+        var m = AppServices.MeasurementViewModel;
+        try
+        {
+            if (!m.IsConnected) return;
+            var stop = m.Dynamic.StopCommand;
+            if (stop.CanExecute(null)) await stop.ExecuteAsync(null);
+            else if (stop.ExecutionTask is { IsCompleted: false } stopping) await stopping;   // a Stop already under way
+            await m.StopAlignmentIfActiveAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Stopping the run before the connection closes failed", ex);
+        }
+    }
+
+    /// <summary>
+    /// Stops a Real Time run, or live alignment on firmware without FS-API v2, on the instrument (2 s at most, a command in
+    /// flight included; nothing is fetched), then disconnects: control goes back and any reconnecting ends. Closing the
+    /// window runs it on a worker thread.
+    /// </summary>
+    public static async Task StopAndDisconnectAsync(IFsApiService api)
+    {
+        if (api.ConnectionState == FsConnectionState.Connected && (api.CarryRun || api.Api2Info is null))
+        {
+            using var limit = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try { await api.StopDynamicAsync(limit.Token); }
+            catch { /* out of time: the Disconnect still goes */ }
+        }
+        await api.DisconnectAsync();
     }
 }

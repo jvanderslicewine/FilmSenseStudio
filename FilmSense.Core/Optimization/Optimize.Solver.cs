@@ -33,27 +33,19 @@ public partial class Optimize
         CollectParameters();
         ResetLinearSystem(fitParams.Count);
         derivWorkers = null;   // the fit set may have changed; the Jacobian workers rebuild on demand
-        IsFitting = true;
-        try
+        if (fitParams == null || fitParams.Count == 0)
         {
-            if (fitParams == null || fitParams.Count == 0)
-            {
-                double still = ComputeMSE(ComputeModel(model, parallelWavelengths: true));
-                LastIterations = 0;
-                LastStopReason = "no parameters to fit";
-                return Tuple.Create(new Dictionary<string, double>(), still);
-            }
+            double still = ComputeMSE(ComputeModel(model, parallelWavelengths: true));
+            LastIterations = 0;
+            LastStopReason = "no parameters to fit";
+            return Tuple.Create(new Dictionary<string, double>(), still);
+        }
 
-            if (gridSearchStart) GridSearchStartingValues();
-            var (iterations, mse, final) = Iterate();
-            LastIterations = iterations;
-            LastFitErrors = ComputeParameterErrors(final);
-            return Tuple.Create(fitParams.ToDictionary(p => p.Name, p => p.Value), mse);
-        }
-        finally
-        {
-            IsFitting = false;
-        }
+        if (gridSearchStart) GridSearchStartingValues();
+        var (iterations, mse, final) = Iterate();
+        LastIterations = iterations;
+        LastFitErrors = ComputeParameterErrors(final);
+        return Tuple.Create(fitParams.ToDictionary(p => p.Name, p => p.Value), mse);
     }
 
     // Stop after two consecutive accepted steps that are both tiny (scaled step < 1e-4) and gain almost nothing

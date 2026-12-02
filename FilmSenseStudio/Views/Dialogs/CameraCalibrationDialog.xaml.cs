@@ -45,6 +45,7 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
     private bool _loading = true;
     private string? _alignNote;
     private bool _closeWhenStopped;
+    private bool _closed;   // closed while something was still loading: it must not start the poll or take the camera's stream
 
     // Following the marked feature: its picture when marked, where the stage was then, and where it was last found.
     private FeatureTemplate? _trackTpl;
@@ -57,6 +58,7 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
     private (double X, double Y)? _trackSample;     // calibrated: the box center's place on the sample (mm)
     private bool _trackLost;
     private (double X, double Y)? _ioStage;         // while calibrating or moving: where the stage was last put
+    private bool _nearCenter;                       // an R-θ stage at the chuck's center: it can't be calibrated from there
 
     /// <summary>The calibration as saved (after Save).</summary>
     public CameraCalibration Calibration => _cal;
@@ -79,13 +81,14 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
         _poll.Tick += async (_, _) => await TickAsync();
         Closed += (_, _) =>
         {
+            _closed = true;
             CameraService.Current.StateChanged -= OnCameraStateChanged;
             _poll.Stop();
         };
         Loaded += async (_, _) =>
         {
             await LoadCamerasAsync();
-            _poll.Start();
+            if (!_closed) _poll.Start();   // closed while the camera opened: nothing more to poll
         };
         View.Beam = Beam();
         Refresh();
@@ -105,6 +108,7 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
     private async Task LoadCamerasAsync()
     {
         var list = (await CameraService.ListAsync()).ToList();
+        if (_closed) return;
         // A calibrated camera that is unplugged still shows, so the lock is visible.
         if (!string.IsNullOrEmpty(_cal.CameraId) && list.All(c => c.Id != _cal.CameraId))
             list.Insert(0, new CameraInfo(_cal.CameraId, $"{_cal.CameraName} (not connected)"));
@@ -113,12 +117,14 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
         CameraCombo.SelectedItem = list.FirstOrDefault(c => c.Id == _cal.CameraId) ?? NoCamera;
         _loading = false;
         if (CameraCombo.SelectedItem is CameraInfo { Id.Length: > 0 } cam) await CameraService.Current.OpenAsync(cam.Id);
+        if (_closed) return;   // the Map panel has the stream back by now
         View.AttachPlayer();
         Refresh();
     }
 
     private void OnCameraStateChanged(object? sender, EventArgs e) => _dispatcher.TryEnqueue(() =>
     {
+        if (_closed) return;
         View.AttachPlayer();
         Refresh();
     });
@@ -252,8 +258,11 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
             if (!st.Reaches(x, y)) { ShowResult(InfoBarSeverity.Warning, "Not moved", "Out of the stage's reach."); return; }
             string how = st.Type == FsStageType.RTheta ? CameraCalibration.RThetaMoveText(st.X, st.Y, x, y) : $"to ({x:0.00}, {y:0.00}) mm";
             ShowResult(InfoBarSeverity.Informational, "Moving", $"{how}…");
-            var o = await CameraStageServo.CenterAsync(new IO(this), _cal, st.X, st.Y, u, v, ct);
-            if (o is null) ShowResult(InfoBarSeverity.Error, "Not moved", "The stage did not move.");
+            var io = new IO(this);
+            var o = await CameraStageServo.CenterAsync(io, _cal, st.X, st.Y, u, v, ct);
+            // An R-θ stage checks its own reach (Reaches is always true there): it refuses a move beyond it as BadArgument.
+            if (o is null && io.LastStatus == FsApiStatus.BadArgument) ShowResult(InfoBarSeverity.Warning, "Not moved", "Out of the stage's reach.");
+            else if (o is null) ShowResult(InfoBarSeverity.Error, "Not moved", "The stage did not move.");
             else if (o.Note is null)
                 ShowResult(InfoBarSeverity.Success, "On the beam", $"{o.ErrorPx:0.0} px from the beam mark"
                     + (o.Corrections > 0 ? $", {o.Corrections} correction{(o.Corrections == 1 ? "" : "s")}" : "") + ".");
@@ -272,6 +281,7 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
             _run?.Dispose();
             _run = null;
             Refresh();
+            CloseIfAsked();
         }
     }
 
@@ -393,14 +403,20 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
     /// <summary>Every 0.4 s: the ring where the calibration expects its spot, and the marked feature found again.</summary>
     private async Task TickAsync()
     {
-        if (_ticking) return;
+        if (_ticking || _closed) return;
         _ticking = true;
         try
         {
             // While the stage is being moved here, where it was last put (the instrument is busy with the move).
             (double X, double Y)? st = _ioStage;
-            if (!Running && await SafeStageAsync() is { } s) st = (s.X, s.Y);
-            if (!Running && _mode == ClickMode.Test && _cal.HasStage && _cal.FeatureX is double fx && _cal.FeatureY is double fy && st is { } p)
+            if (!Running && await SafeStageAsync() is { } s)
+            {
+                st = (s.X, s.Y);
+                bool near = s.Type == FsStageType.RTheta && CameraStageCalibrator.NearChuckCenter(s.X, s.Y);
+                if (near != _nearCenter) { _nearCenter = near; Refresh(); }
+            }
+            // Not while the beam is being marked: redrawing the marks would end a handle drag part way.
+            if (!Running && !View.EditBeam && _mode == ClickMode.Test && _cal.HasStage && _cal.FeatureX is double fx && _cal.FeatureY is double fy && st is { } p)
             {
                 var (u, v) = _cal.ImageOf(p.X, p.Y, fx, fy);
                 View.ExpectedMark = u >= 0 && u <= 1 && v >= 0 && v <= 1 ? (u, v) : null;
@@ -499,6 +515,35 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
 
     // ---------------- Stage calibration ----------------
 
+    /// <summary>R-θ at the chuck's center: the sample 1 mm off center, where the feature is then marked and calibrated.</summary>
+    private async void OffCenter_Click(object sender, RoutedEventArgs e)
+    {
+        if (Running) return;
+        _run = new CancellationTokenSource();
+        ClearPick();   // a box drawn here would be on the image as it was
+        HideResult();
+        Refresh();
+        try
+        {
+            var at = await new IO(this).MoveToAsync(0, 2 * CameraStageCalibrator.MinThetaRadius, alignZ: true, _run.Token);
+            if (at is { } p) _nearCenter = CameraStageCalibrator.NearChuckCenter(p.X, p.Y);
+            else ShowResult(InfoBarSeverity.Error, "Not moved", "The stage did not move.");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLog.Error("Moving off the chuck's center failed", ex);
+            ShowResult(InfoBarSeverity.Error, "Not moved", ex.Message);
+        }
+        finally
+        {
+            _run?.Dispose();
+            _run = null;
+            Refresh();
+            CloseIfAsked();
+        }
+    }
+
     private async void Calibrate_Click(object sender, RoutedEventArgs e)
     {
         if (_pick is not { } pick || _spot is not { } spot || !_cal.HasBeam || Running || _pickProblem is not null) return;
@@ -565,7 +610,7 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
             if (start is not null && !done)
                 try { await _api.StageMoveToAsync(start.X, start.Y); } catch { }
             Refresh();
-            if (_closeWhenStopped) Hide();
+            CloseIfAsked();
         }
     }
 
@@ -573,6 +618,17 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
     {
         _run?.Cancel();
         _locate?.TrySetResult(null);
+    }
+
+    /// <summary>
+    /// At the end of every run (test move, off-center move, calibration): the dialog was closed during it, so it closes
+    /// now, without saving. Posted: a run can end inside Dialog_Closing's Cancel(), where Hide() would be re-entrant.
+    /// </summary>
+    private void CloseIfAsked()
+    {
+        if (!_closeWhenStopped) return;
+        _closeWhenStopped = false;
+        _dispatcher.TryEnqueue(Hide);
     }
 
     /// <summary>The calibration's state over the image: progress, then the result.</summary>
@@ -593,10 +649,14 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
 
         public IO(CameraCalibrationDialog d) => _d = d;
 
+        /// <summary>The last move's answer (BadArgument: beyond the stage's reach).</summary>
+        public FsApiStatus LastStatus { get; private set; } = FsApiStatus.Ok;
+
         public async Task<(double X, double Y)?> MoveToAsync(double x, double y, bool alignZ, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
             var r = await _d._api.StageMoveToAsync((float)x, (float)y);   // a move always finishes
+            LastStatus = r.Status;
             if (!r.Ok || r.Value is not { } s) return null;
             _d._ioStage = (s.X, s.Y);
             // A sample that isn't flat sits at another height here, which moves where the oblique beam lands; the Z
@@ -657,9 +717,10 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
         BeamStatus.Text = (_cal.HasBeam ? "Marked." : "Not marked.") + (_alignNote is { } note ? "  " + note : "");
 
         CalibrateButton.IsEnabled = open && _cal.HasBeam && _pick is not null && _pickChecked && _pickProblem is null && !_trackLost
-            && !Running && _mode != ClickMode.Test && !View.EditBeam;
+            && !Running && _mode != ClickMode.Test && !View.EditBeam && !_nearCenter;
         StopButton.IsEnabled = Running;
         PickAgainButton.Visibility = _mode == ClickMode.Test && !Running ? Visibility.Visible : Visibility.Collapsed;
+        OffCenterButton.Visibility = _nearCenter && _mode == ClickMode.Pick && !Running ? Visibility.Visible : Visibility.Collapsed;
         StageStatus.Text = _cal.HasStage ? $"Calibrated {_cal.StageCalibrated:yyyy-MM-dd} · {FieldOfView()}" : string.Empty;
 
         View.DrawBox = open && _cal.HasBeam && _mode == ClickMode.Pick && !Running && !View.EditBeam;
@@ -671,6 +732,7 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
             : _trackLost ? "Feature out of view."
             : _mode == ClickMode.Test ? "Click a spot to bring it to the beam."
             : !_cal.HasBeam ? "Mark the beam first."
+            : _nearCenter ? "The stage can't be calibrated at the chuck's center. Move Off Center, then box a feature there."
             : _pick is null ? "Drag a box around a distinct feature."
             : !_pickChecked ? "Checking…"
             : _pickProblem ?? "Drag the crosshair to the exact spot, then Calibrate.";
@@ -695,9 +757,11 @@ public sealed partial class CameraCalibrationDialog : ContentDialog
     private void Dialog_Closing(ContentDialog sender, ContentDialogClosingEventArgs args)
     {
         if (!Running) return;
-        _run?.Cancel();   // stop first; the dialog closes once the stage is back
-        _locate?.TrySetResult(null);
+        // Stop first; the dialog closes once the stage is back (CloseIfAsked). Asked before Cancel(): a run can end
+        // inside it.
         _closeWhenStopped = true;
+        _run?.Cancel();
+        _locate?.TrySetResult(null);
         args.Cancel = true;
     }
 }

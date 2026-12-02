@@ -209,11 +209,37 @@ public static class CameraCalibrationStore
 
     public static void Save(string instrument, CameraCalibration? calibration)
     {
-        var all = ReadAll();
+        var all = ReadForSave();
         if (calibration is null) all.Remove(instrument);
         else all[instrument] = calibration;
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        File.WriteAllText(FilePath, JsonSerializer.Serialize(all, JsonOpts));
+        string tmp = FilePath + ".tmp";   // write-then-replace: a crash never leaves a half-written file
+        File.WriteAllText(tmp, JsonSerializer.Serialize(all, JsonOpts));
+        File.Move(tmp, FilePath, overwrite: true);
+    }
+
+    /// <summary>
+    /// The calibrations a save adds to. The file holds every instrument's, so one that can't be read is never written
+    /// over (that would lose the others): Save throws. A damaged file is moved aside first (kept as .bak), so saving
+    /// again starts a new one.
+    /// </summary>
+    private static Dictionary<string, CameraCalibration> ReadForSave()
+    {
+        if (!File.Exists(FilePath)) return new Dictionary<string, CameraCalibration>();
+        string text;
+        try { text = File.ReadAllText(FilePath); }
+        catch (Exception ex) { throw new IOException($"The calibration file could not be read ({ex.Message}). Try again.", ex); }
+        try
+        {
+            return JsonSerializer.Deserialize<Dictionary<string, CameraCalibration>>(text, JsonOpts) ?? new Dictionary<string, CameraCalibration>();
+        }
+        catch (JsonException ex)
+        {
+            string bak = FilePath + ".bak";
+            File.Move(FilePath, bak, overwrite: true);
+            Services.AppLog.Error($"Camera calibration file is damaged: moved to {bak}", ex);
+            throw new InvalidDataException($"The calibration file was damaged, so it was set aside as {Path.GetFileName(bak)}. Save again to start a new one.", ex);
+        }
     }
 
     private static Dictionary<string, CameraCalibration> ReadAll()

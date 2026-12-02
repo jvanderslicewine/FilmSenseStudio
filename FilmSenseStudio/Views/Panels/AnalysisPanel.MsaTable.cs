@@ -196,6 +196,10 @@ public sealed partial class AnalysisPanel
                                 $"RMSE {r.MseBefore:F2} → {r.MseAfter:F2}.";
             RefreshMsaTable();
         }
+        catch (OperationCanceledException)
+        {
+            _vm.FitStatus = "Auto MSA stopped.";   // data was measured or opened meanwhile: it loads now
+        }
         catch (System.Exception ex)
         {
             Services.AppLog.Error("Auto MSA failed", ex);
@@ -211,6 +215,7 @@ public sealed partial class AnalysisPanel
     {
         var model = Services.AppServices.Analysis.Model;
         if (model == null || sender is not FrameworkElement anchor) return;
+        if (!CanToggleMsa(false)) { _vm.FitStatus = MsaNeedsSamples; return; }   // as Ctrl+right-click: only with several samples
         var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom };
         var candidates = Optimization.Optimize.CollectAllParamsForModel(model)
             .Where(kv => kv.Value.Ref.Fit && !kv.Value.Ref.IsMSA && string.IsNullOrEmpty(kv.Value.Ref.CoupledTo))

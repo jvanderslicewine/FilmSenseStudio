@@ -35,6 +35,10 @@ public sealed class ProjectSample
 
     internal IntensityData? Intensity { get; init; }
     internal SampleDataType DataType { get; init; } = SampleDataType.Ellipsometry;
+
+    // FS Studio's multi-sample fit settings, carried through a re-save (not exposed)
+    internal bool IncludeInFit { get; init; } = true;
+    internal double FitWeightPercent { get; init; } = 100.0;
 }
 
 /// <summary>
@@ -108,6 +112,8 @@ public sealed class FilmProject
                 Selected = s.IsSelected,
                 Intensity = ellipsometry ? null : s.Intensity,
                 DataType = s.DataType,
+                IncludeInFit = s.IncludeInFit,
+                FitWeightPercent = s.FitWeightPercent,
             });
         }
         if (!double.IsNaN(data.LastFitMse))
@@ -132,6 +138,8 @@ public sealed class FilmProject
             Data = s.Measurement?.Data,
             Intensity = s.Intensity,
             ModelJson = s.Model.ToJson(),
+            IncludeInFit = s.IncludeInFit,
+            FitWeightPercent = s.FitWeightPercent,
         }).ToList();
         data.ActiveSampleIndex = Math.Clamp(ActiveIndex, 0, Samples.Count - 1);
         data.LastFileName = Active?.Name ?? "";

@@ -27,7 +27,7 @@ public sealed class MeasurementLogItem
 
     /// <summary>Default name offered when renaming / saving.</summary>
     public string DefaultName => Entry.Name
-        ?? $"{Entry.Kind switch { "Real Time" => "FilmSense_Dyn", "Map" => "FilmSense_Map", _ => "FilmSense" }}_{Entry.Time:yyyyMMdd_HHmmss}";
+        ?? $"{Entry.Kind switch { "Real Time" => "FilmSense_Dyn", "Map" => "FilmSense_Map", "Mueller Matrix" => "FilmSense_MM", _ => "FilmSense" }}_{Entry.Time:yyyyMMdd_HHmmss}";
     public string DeletedText => Entry.Deleted is { } d ? $"Deleted {d:yyyy-MM-dd HH:mm}" : "";
     public string ToolTip => $"{Entry.Kind} measurement, {Entry.Time:yyyy-MM-dd HH:mm:ss}. Click to view it in Analysis.";
 }
@@ -64,7 +64,7 @@ public sealed partial class MeasurementLogViewModel : ObservableObject
     }
 
     [ObservableProperty] private string _binButtonText = "Recycle bin";
-    [ObservableProperty] private bool _isEmpty = true;
+    [ObservableProperty] private bool _isEmpty;   // until the first read says so
     [ObservableProperty] private bool _isBinEmpty = true;
 
     public string RetentionText =>
@@ -88,35 +88,156 @@ public sealed partial class MeasurementLogViewModel : ObservableObject
     /// <summary>Raised to save an entry's data to a user-chosen file (the view owns the file picker); returns the path, or null.</summary>
     public event Func<byte[], string, Task<string?>>? SaveRequested;
 
+    private bool _loaded;   // the first read (every sidecar) has finished
+
     public MeasurementLogViewModel()
     {
-        MeasurementLog.Changed += (_, _) =>
+        MeasurementLog.Changed += (_, e) =>
         {
-            if (_dispatcher is null || _dispatcher.HasThreadAccess) Reload();
-            else _dispatcher.TryEnqueue(Reload);
+            if (_dispatcher is null || _dispatcher.HasThreadAccess) Apply(e as MeasurementLogChangedEventArgs);
+            else _dispatcher.TryEnqueue(() => Apply(e as MeasurementLogChangedEventArgs));
         };
-        MeasurementLog.PurgeExpired();
-        Reload();
+        _ = LoadAsync();
+    }
+
+    /// <summary>The first read of the history (every sidecar) and the bin's purge, off the UI thread.</summary>
+    private async Task LoadAsync()
+    {
+        try
+        {
+            await Task.Run(() =>
+            {
+                MeasurementLog.PurgeExpired();
+                MeasurementLog.List();
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Measurement history: the first read failed", ex);
+        }
+        void Show()
+        {
+            _loaded = true;
+            Reload();   // from the index now
+        }
+        if (_dispatcher is null || _dispatcher.HasThreadAccess) Show();
+        else _dispatcher.TryEnqueue(Show);
     }
 
     public void Reload()
     {
         Items.Clear();
         foreach (var e in MeasurementLog.List()) Items.Add(new MeasurementLogItem(e));
-        IsEmpty = Items.Count == 0;
-        HasOlder = Items.Count > 1;
-        OlderText = Items.Count > 1 ? $"{Items.Count - 1} more" : string.Empty;
         ReloadBin();
         RebuildVisible();
+        UpdateCounts();
     }
 
     public void ReloadBin()
     {
+        // Read first: its purge may raise BinChanged, which reloads the bin itself (the rows would be added twice).
+        var bin = MeasurementLog.ListBin();
         BinItems.Clear();
-        foreach (var e in MeasurementLog.ListBin()) BinItems.Add(new MeasurementLogItem(e));
+        foreach (var e in bin) BinItems.Add(new MeasurementLogItem(e));
+        UpdateCounts();
+        OnPropertyChanged(nameof(RetentionText));
+    }
+
+    private void UpdateCounts()
+    {
+        IsEmpty = Items.Count == 0;
+        HasOlder = Items.Count > 1;
+        OlderText = Items.Count > 1 ? $"{Items.Count - 1} more" : string.Empty;
         BinButtonText = BinItems.Count > 0 ? $"Recycle bin ({BinItems.Count})" : "Recycle bin";
         IsBinEmpty = BinItems.Count == 0;
-        OnPropertyChanged(nameof(RetentionText));
+    }
+
+    /// <summary>One change from <see cref="MeasurementLog"/>: the one row it concerns, not a re-read of the history.</summary>
+    private void Apply(MeasurementLogChangedEventArgs? change)
+    {
+        if (!_loaded) return;   // the first read, still running, has it
+        var e = change?.Entry;
+        switch (change?.Change)
+        {
+            case MeasurementLogChange.Added when e is not null:
+                InsertItem(e);
+                break;
+            case MeasurementLogChange.Renamed when e is not null:
+                ReplaceItem(e);
+                break;
+            case MeasurementLogChange.Deleted when e is not null:
+                RemoveItem(e.Id);
+                if (!BinItems.Any(i => i.Entry.Id == e.Id)) BinItems.Insert(0, new MeasurementLogItem(e));   // the latest deleted first
+                break;
+            case MeasurementLogChange.Restored when e is not null:
+                RemoveBinItem(e.Id);
+                InsertItem(e);
+                break;
+            case MeasurementLogChange.Removed when e is not null:
+                RemoveBinItem(e.Id);
+                break;
+            case MeasurementLogChange.BinChanged:
+                ReloadBin();   // several bin entries went: the bin from the index
+                return;
+            default:
+                Reload();
+                return;
+        }
+        UpdateCounts();
+        ActiveSelectionNeeded?.Invoke(this, EventArgs.Empty);   // a changed row may have lost its selection
+    }
+
+    // Items is newest first; VisibleItems is all of it (ShowAll) or its first item, kept in step with it.
+    private void InsertItem(MeasurementLogEntry e)
+    {
+        if (Items.Any(i => i.Entry.Id == e.Id)) return;
+        int at = 0;
+        while (at < Items.Count && Items[at].Entry.Time > e.Time) at++;
+        var item = new MeasurementLogItem(e);
+        Items.Insert(at, item);
+        if (ShowAll) VisibleItems.Insert(at, item);
+        else if (at == 0) { VisibleItems.Clear(); VisibleItems.Add(item); }
+    }
+
+    private void ReplaceItem(MeasurementLogEntry e)
+    {
+        int at = IndexOf(Items, e.Id);
+        if (at < 0)
+        {
+            int b = IndexOf(BinItems, e.Id);
+            if (b >= 0) BinItems[b] = new MeasurementLogItem(e);
+            return;
+        }
+        var item = new MeasurementLogItem(e);   // a new row: the list shows its new name
+        Items[at] = item;
+        if (ShowAll) VisibleItems[at] = item;
+        else if (at == 0 && VisibleItems.Count > 0) VisibleItems[0] = item;
+    }
+
+    private void RemoveItem(string id)
+    {
+        int at = IndexOf(Items, id);
+        if (at < 0) return;
+        Items.RemoveAt(at);
+        if (ShowAll) VisibleItems.RemoveAt(at);
+        else if (at == 0)
+        {
+            VisibleItems.Clear();
+            if (Items.Count > 0) VisibleItems.Add(Items[0]);
+        }
+    }
+
+    private void RemoveBinItem(string id)
+    {
+        int at = IndexOf(BinItems, id);
+        if (at >= 0) BinItems.RemoveAt(at);
+    }
+
+    private static int IndexOf(ObservableCollection<MeasurementLogItem> list, string id)
+    {
+        for (int i = 0; i < list.Count; i++)
+            if (list[i].Entry.Id == id) return i;
+        return -1;
     }
 
     /// <summary>Loads a logged measurement into Analysis (same path as a fresh measurement).</summary>

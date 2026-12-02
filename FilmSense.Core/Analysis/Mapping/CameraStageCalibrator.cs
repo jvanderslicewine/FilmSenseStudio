@@ -52,7 +52,8 @@ public sealed record StageCalibrationOutcome(StageCameraFit? Fit, IReadOnlyList<
 /// is found again in each frame (<see cref="TemplateMatcher"/>, or the user's click when it cannot be), and the
 /// model of <see cref="CameraCalibration"/> is fit to the sightings. The steps are sized from a first small
 /// move so the feature travels at most a fifth of the image, less when it was boxed nearer an edge, so it stays
-/// in view. An R-θ stage moves in pure R and pure θ steps. Its chuck turns with θ, so the feature is looked for
+/// in view; on an XY stage the Y steps are sized from a half move in Y of their own. An R-θ stage moves in pure R and pure θ steps, starting off the chuck center (<see cref="MinThetaRadius"/>).
+/// Its chuck turns with θ, so the feature is looked for
 /// turned by the chuck's turn since the first frame, both ways (the image's sense isn't known until the fit).
 /// </summary>
 public static class CameraStageCalibrator
@@ -78,8 +79,15 @@ public static class CameraStageCalibrator
     /// <summary>R-θ moves take the boxed feature this share of its room to the image edge.</summary>
     private const double RangeShare = 0.85;
 
-    /// <summary>θ moves are made at least this far from the chuck center (mm); at the center a θ move can't be commanded.</summary>
-    private const double MinThetaRadius = 0.5;
+    /// <summary>
+    /// R-θ: the calibration starts at least this far from the chuck center (mm), and its moves stay out there. At the
+    /// center the stage position doesn't say where the chuck is turned, so the first move out could turn it by any
+    /// amount, up to half a turn: the image swings, and the scale measured from that move is far off.
+    /// </summary>
+    public const double MinThetaRadius = 0.5;
+
+    /// <summary>R-θ: the stage at (x, y) is too near the chuck center to calibrate from.</summary>
+    public static bool NearChuckCenter(double x, double y) => x * x + y * y < MinThetaRadius * MinThetaRadius;
 
     /// <summary>The boxed feature keeps this far from the image's edges (pixels).</summary>
     private const double EdgeMargin = 6;
@@ -108,12 +116,16 @@ public static class CameraStageCalibrator
     {
         var seen = new List<StageSighting>();
         StageCalibrationOutcome Fail(string why) => new(null, seen, why);
+        if (rTheta && NearChuckCenter(startX, startY))
+            return Fail($"Too near the chuck's center. Move the sample at least {MinThetaRadius} mm off center, mark a feature there, and calibrate again.");
         double pickX = spot.X, pickY = spot.Y;
         double ox = spot.X - box.X, oy = spot.Y - box.Y;   // the spot's offset from the box center
 
         var f0 = await io.GrabAsync(ct);
         if (f0 is null) return Fail("No camera image.");
-        if (CheckFeature(f0, box) is { } bad) return Fail(bad);
+        // The matching runs on the thread pool (it only reads the frame and the template), so a large frame doesn't
+        // hold up the caller (the dialog's UI thread); the io calls stay on the caller's context.
+        if (await Task.Run(() => CheckFeature(f0, box), ct) is { } bad) return Fail(bad);
         var tpl = TemplateMatcher.Extract(f0, box)!;
         seen.Add(new(startX, startY, pickX, pickY));
         double wide = 0.5 * Math.Max(f0.Width, f0.Height);
@@ -162,6 +174,8 @@ public static class CameraStageCalibrator
         // if it is lost.
         double step = 0.25, scale = 0;
         double vRx = 0, vRy = 0;   // R-θ: how the image moves per mm of R (pixels), from this first move
+        (double X, double Y) lastAt = (startX, startY);   // where the last first move left the stage, and its step
+        double lastStep = 0, tooSmall = 0;                 // tooSmall: the largest step the spot was found moving too little at
         for (int attempt = 0; attempt < 8 && scale == 0; attempt++)
         {
             ct.ThrowIfCancellationRequested();
@@ -169,18 +183,23 @@ public static class CameraStageCalibrator
             (double X, double Y) first = rTheta ? Polar(r0 + step, phi0) : (startX + step, startY);
             var at = await io.MoveToAsync(first.X, first.Y, alignZ: true, ct);
             if (at is null) return Fail("The stage did not move.");
+            lastAt = at.Value;
+            lastStep = step;
             var f = await io.GrabAsync(ct);
             if (f is null) return Fail("No camera image.");
-            var found = FindSpot(f, Turn(at.Value.X, at.Value.Y), null, pickX, pickY, wide);
+            double turn = Turn(at.Value.X, at.Value.Y);
+            var found = await Task.Run(() => FindSpot(f, turn, null, pickX, pickY, wide), ct);
             if (found is not { } hit)
             {
-                if (step <= 0.03) break;   // the user will place it
+                // The user will place it: past the smallest step, or here when a smaller step moved it too little
+                // to measure (shrinking again would only go back and forth).
+                if (step <= 0.03 || tooSmall > 0) break;
                 step /= 4;
                 continue;
             }
             var p = hit.Spot;
             double moved = Math.Sqrt((p.X - pickX) * (p.X - pickX) + (p.Y - pickY) * (p.Y - pickY));
-            if (moved < 4 && step < 8) { step *= 4; continue; }
+            if (moved < 4 && step < 8) { tooSmall = step; step *= 4; continue; }
             if (moved < 4) return Fail("The image doesn't move with the stage.");
             io.Report("Scale measured.", p, hit.Box, null);
             seen.Add(new(at.Value.X, at.Value.Y, p.X, p.Y));
@@ -190,16 +209,15 @@ public static class CameraStageCalibrator
         }
         if (scale == 0)
         {
-            // Not found on any first move: the user places the spot after the smallest one.
+            // Not measured on any first move: the user places the spot where the last one left the stage.
             var p = await io.AskForSpotAsync("Click the feature in the image.", ct);
             if (p is null) return Fail("Stopped.");
             double moved = Math.Sqrt((p.Value.X - pickX) * (p.Value.X - pickX) + (p.Value.Y - pickY) * (p.Value.Y - pickY));
             if (moved < 2) return Fail("The feature didn't move with the stage.");
-            (double X, double Y) first = rTheta ? Polar(r0 + step, phi0) : (startX + step, startY);
-            seen.Add(new(first.X, first.Y, p.Value.X, p.Value.Y));
-            scale = moved / step;
-            vRx = (p.Value.X - pickX) / step;
-            vRy = (p.Value.Y - pickY) / step;
+            seen.Add(new(lastAt.X, lastAt.Y, p.Value.X, p.Value.Y));
+            scale = moved / lastStep;
+            vRx = (p.Value.X - pickX) / lastStep;
+            vRy = (p.Value.Y - pickY) / lastStep;
         }
 
         // How far the box can shift along the image direction (ux, uy) and stay in view (pixels).
@@ -240,27 +258,24 @@ public static class CameraStageCalibrator
             }
 
             // θ: a pure θ move turns the image about the chuck center, which appears at beam + vR·r. The box
-            // circles it at its distance from there; the turn is sized so the box stays in view. Starting on the
-            // center, θ can't be commanded, so the turns are made half the outward R move out.
-            double rT = r0 >= MinThetaRadius ? r0 : r0 + rOut / 2;
-            double bx = box.X + vRx * (rT - r0), by = box.Y + vRy * (rT - r0);   // the box there
+            // circles it at its distance from there; the turn is sized so the box stays in view.
             double hx = box.X - beamX - vRx * r0, hy = box.Y - beamY - vRy * r0;   // from the chuck center's image
             double far = Math.Sqrt(hx * hx + hy * hy) + 0.5 * Math.Sqrt(box.Width * box.Width + box.Height * box.Height);
-            double dPhi = Math.Min(MaxTurn, RangeShare * RoomAround(bx, by) / Math.Max(far, 1));
+            double dPhi = Math.Min(MaxTurn, RangeShare * RoomAround(box.X, box.Y) / Math.Max(far, 1));
             if (SmallTurn < dPhi / 2)
             {
-                Add(rT, phi0 + SmallTurn, "turning θ a little");
-                Add(rT, phi0 - SmallTurn, "turning θ a little the other way");
+                Add(r0, phi0 + SmallTurn, "turning θ a little");
+                Add(r0, phi0 - SmallTurn, "turning θ a little the other way");
             }
-            Add(rT, phi0 + dPhi / 2, "turning θ one way");
-            Add(rT, phi0 + dPhi, "turning θ further");
-            Add(rT, phi0 - dPhi / 2, "turning θ the other way");
-            Add(rT, phi0 - dPhi, "turning θ further the other way");
+            Add(r0, phi0 + dPhi / 2, "turning θ one way");
+            Add(r0, phi0 + dPhi, "turning θ further");
+            Add(r0, phi0 - dPhi / 2, "turning θ the other way");
+            Add(r0, phi0 - dPhi, "turning θ further the other way");
 
             // θ again at a second radius. How fast the image turns at two radii fixes where the chuck's turning center
             // really is; with turns at one radius, a beam a little off R's line would just bend M.
             double rT2 = r0 + rOut;
-            if (rT2 - rT >= Math.Max(0.5, 0.25 * rT))
+            if (rOut >= Math.Max(0.5, 0.25 * r0))
             {
                 // An R move slides the chuck center and the box together, so the box circles at the same distance.
                 double bx2 = box.X + vRx * (rT2 - r0), by2 = box.Y + vRy * (rT2 - r0);
@@ -274,11 +289,21 @@ public static class CameraStageCalibrator
         }
         else
         {
-            double h = 0.7 * d;   // diagonals: the same distance
-            foreach (var (dx, dy, what) in new[] { (d, 0.0, "in +X"), (0.0, d, "in +Y"), (-d, 0.0, "in −X"), (0.0, -d, "in −Y"), (h, h, "diagonally"), (-h, -h, "diagonally back") })
-                moves.Add((startX + dx, startY + dy, what));
+            // The scale is measured along X only, and a camera that looks at an angle sees Y move more (or less) per
+            // mm. So Y first goes half way, and the other Y moves are sized from that (XYMoves after move 2).
+            moves.Add((startX + d, startY, "in +X"));
+            moves.Add((startX, startY + d / 2, "a little in +Y"));
+            moves.AddRange(XYMoves(d));
         }
         moves.Add((startX, startY, "back to the start"));
+
+        // XY: the moves after the half +Y one, with Y moves of dy (mm); diagonals go as far as the plain moves.
+        List<(double X, double Y, string What)> XYMoves(double dy)
+        {
+            double hx = 0.7 * d, hy = 0.7 * dy;
+            return new[] { (0.0, dy, "in +Y"), (-d, 0.0, "in −X"), (0.0, -dy, "in −Y"), (hx, hy, "diagonally"), (-hx, -hy, "diagonally back") }
+                .Select(m => (startX + m.Item1, startY + m.Item2, m.Item3)).ToList();
+        }
 
         for (int k = 0; k < moves.Count; k++)
         {
@@ -301,12 +326,22 @@ public static class CameraStageCalibrator
             (double X, double Y)? expected = fit is null ? null : Predict(fit, beamX, beamY, at.Value.X, at.Value.Y);
             double turnNow = Turn(at.Value.X, at.Value.Y);
             double[]? map = fit is { Rotation: not 0 } && Math.Abs(turnNow) >= MinTurn ? ImageTurn(fit.MatrixPx, fit.Rotation * turnNow) : null;
-            var found = FindSpot(f, turnNow, map, expected?.X ?? pickX, expected?.Y ?? pickY,
-                expected is null ? wide : 0.2 * Math.Max(f.Width, f.Height));
+            var found = await Task.Run(() => FindSpot(f, turnNow, map, expected?.X ?? pickX, expected?.Y ?? pickY,
+                expected is null ? wide : 0.2 * Math.Max(f.Width, f.Height)), ct);
             io.Report($"{label}.", found?.Spot, found?.Box, expected);
             var p = found?.Spot ?? await io.AskForSpotAsync($"{label}: click the feature in the image.", ct);
             if (p is null) return Fail("Stopped.");
             seen.Add(new(at.Value.X, at.Value.Y, p.Value.X, p.Value.Y));
+
+            // XY: the half +Y move gives Y's own scale; the later Y moves take the feature as far as X's do (at most
+            // twice X's distance: an image that barely moved says the sighting is off, not that Y needs a far longer move).
+            double went = Math.Abs(at.Value.Y - startY);
+            if (!rTheta && k == 1 && went > 1e-6)
+            {
+                double vY = Math.Sqrt((p.Value.X - pickX) * (p.Value.X - pickX) + (p.Value.Y - pickY) * (p.Value.Y - pickY)) / went;
+                var rest = XYMoves(Math.Clamp(travel / Math.Max(vY, 1e-9), 0.005, 2 * d));
+                for (int i = 0; i < rest.Count; i++) moves[2 + i] = rest[i];
+            }
         }
 
         var (result, dropped) = FitRobust(seen, beamX, beamY, rTheta, OutlierFloor(f0));

@@ -47,6 +47,10 @@ public sealed partial class AnalysisSession
     private List<ModelSnapshot>? _historyBeforeSystem;
     private bool _systemFitRunning;
 
+    /// <summary>True while a system fit (one record or all of them) runs on a worker: the chips, their Mueller forms and
+    /// plates stay as the fit has them until it ends.</summary>
+    public bool IsSystemFitRunning => _systemFitRunning;
+
     // System parameters and data round-trip with plain JSON; Replace rebuilds each Parameter through its
     // constructor (keeping its name) instead of filling the defaults' instances.
     private static readonly JsonSerializerSettings SystemJsonSettings = new() { ObjectCreationHandling = ObjectCreationHandling.Replace };
@@ -55,6 +59,7 @@ public sealed partial class AnalysisSession
     /// into System Model mode, with the most recent record selected. The data's wavelengths must already be set.</summary>
     public void OpenSystemModelData(InstrumentMatrixData data)
     {
+        RefuseWhileBusy();   // the Analysis panel ends a running fit first (EndOperationAsync)
         if (data.Records.Count == 0) throw new InvalidOperationException("The file has no calibration records.");
         if (data.Wavelengths.Length != data.LedCount) throw new InvalidOperationException("The LED wavelengths are not set.");
         var state = SystemModelState.Create(data);
@@ -76,7 +81,6 @@ public sealed partial class AnalysisSession
         PerSampleGeneratedIntensity.Clear();
         PerSampleSmoothGenerated.Clear();
         ClearNkComparisonsSilently();
-        LastDeltaRewrapped = false;
         LastFileName = fileName;
         _lastOutcome = null;
 
@@ -240,7 +244,7 @@ public sealed partial class AnalysisSession
     public void SelectSystemChip(int chip)
     {
         var s = CurrentSystemModel;
-        if (s == null) return;
+        if (s == null || _systemFitRunning) return;
         chip = Math.Clamp(chip, -1, s.BeamSplitters.Count - 1);
         if (chip == SystemActiveChip) return;
         SystemActiveChip = chip;
@@ -305,20 +309,21 @@ public sealed partial class AnalysisSession
         GenerateSystem();
     }
 
-    /// <summary>Selects which LEDs take part in fits.</summary>
+    /// <summary>Selects which LEDs take part in fits (not while a system fit runs: it fits the LEDs it started with).</summary>
     public void SetSystemLedIncluded(int led, bool included)
     {
         var s = CurrentSystemModel;
-        if (s == null || led < 0 || led >= s.IncludedLeds.Length || s.IncludedLeds[led] == included) return;
+        if (s == null || _systemFitRunning || led < 0 || led >= s.IncludedLeds.Length || s.IncludedLeds[led] == included) return;
         s.IncludedLeds[led] = included;
         GenerateSystem();
     }
 
-    /// <summary>Changes a system parameter's wavelength dependence (values carry over) and regenerates.</summary>
+    /// <summary>Changes a system parameter's wavelength dependence (values carry over) and regenerates. Not while a system
+    /// fit runs: it fits the parameter's values as it started.</summary>
     public void SetSystemParameterMode(SpectralParameter p, SpectralMode mode, int order = -1)
     {
         var s = CurrentSystemModel;
-        if (s == null) return;
+        if (s == null || _systemFitRunning) return;
         if (order >= 0 && mode == SpectralMode.Parameterized && p.Mode == SpectralMode.Parameterized && order != p.Order)
         {
             var current = s.Data.Wavelengths.Select((w, i) => p.Value(i, w)).ToArray();
@@ -336,11 +341,12 @@ public sealed partial class AnalysisSession
         GenerateSystem();
     }
 
-    /// <summary>Puts every system parameter back to FS-1's starting value and fit flag, per LED.</summary>
+    /// <summary>Puts every system parameter back to FS-1's starting value and fit flag, per LED (not while a system fit
+    /// runs).</summary>
     public void ResetSystemParameters()
     {
         var s = CurrentSystemModel;
-        if (s == null) return;
+        if (s == null || _systemFitRunning) return;
         foreach (var p in s.Parameters.All)
         {
             p.SetMode(SpectralMode.PerLed, s.Data.Wavelengths);
@@ -354,7 +360,7 @@ public sealed partial class AnalysisSession
     public void ResetBeamSplitter(int chip)
     {
         var s = CurrentSystemModel;
-        if (s == null || chip < 0 || chip >= s.BeamSplitters.Count) return;
+        if (s == null || _systemFitRunning || chip < 0 || chip >= s.BeamSplitters.Count) return;
         s.BeamSplitters[chip].Model = BeamSplitterChip.CreateBareModel();
         if (chip == SystemActiveChip)
         {
@@ -368,7 +374,7 @@ public sealed partial class AnalysisSession
     public void SetBeamSplitterOptions(int chip, BeamSplitterForm form, bool averageOverLed)
     {
         var s = CurrentSystemModel;
-        if (s == null || chip < 0 || chip >= s.BeamSplitters.Count) return;
+        if (s == null || _systemFitRunning || chip < 0 || chip >= s.BeamSplitters.Count) return;
         var c = s.BeamSplitters[chip];
         if (c.Form == form && c.AverageOverLed == averageOverLed) return;
         c.Form = form;
@@ -421,9 +427,13 @@ public sealed partial class AnalysisSession
     /// </summary>
     public async Task<FitOutcome> FitSystemAsync(bool fs1Sequence, CancellationToken ct = default)
     {
+        // The session's one operation, also when the System Model view's Fit starts it (the toolbar Fit holds it already):
+        // an undo, a history reset or a model swap is refused until it ends, instead of changing the chips under it.
+        using var op = TryBeginOperation();
         var s = CurrentSystemModel;
         var e = SystemEngine;
-        if (s == null || e == null || _systemFitRunning) return new FitOutcome(false, double.NaN, Array.Empty<(string, double)>());
+        if (op == null || s == null || e == null || _systemFitRunning) return new FitOutcome(false, double.NaN, Array.Empty<(string, double)>());
+        ct = op.Cancellable(ct);
         if (s.Data.IsSimulation)
         {
             s.LastFit = new SystemFitResult
@@ -467,9 +477,11 @@ public sealed partial class AnalysisSession
     /// done. The result is kept for the plots vs time and temperature; the last fitted record stays selected.</summary>
     public async Task<SystemBatchResult?> FitAllSystemRecordsAsync(bool fs1Sequence, IProgress<int>? progress, CancellationToken ct)
     {
+        using var op = TryBeginOperation();   // (as FitSystemAsync)
         var s = CurrentSystemModel;
         var e = SystemEngine;
-        if (s == null || e == null || _systemFitRunning || s.Data.IsSimulation) return null;
+        if (op == null || s == null || e == null || _systemFitRunning || s.Data.IsSimulation) return null;
+        ct = op.Cancellable(ct);
 
         CaptureSystemSnapshot("Before fit all records", SystemFitDiff * 1000);
         if (fs1Sequence) e.PrepareFs1Sequence();

@@ -15,7 +15,7 @@ using FilmSenseStudio.Services;
 
 namespace FilmSenseStudio.Measurement;
 
-/// <summary>Where a map run is, for the progress line; <see cref="Image"/> is the camera's picture of the point, once taken.</summary>
+/// <summary>Where a map run is, for the progress line (<see cref="Index"/> = <see cref="Count"/> once the points are done).</summary>
 public sealed record MapRunProgress(int Index, int Count, double X, double Y, string Step, TimeSpan? Remaining);
 
 public sealed class MapRunResult
@@ -31,6 +31,9 @@ public sealed class MapRunResult
     public string? ImagesFolder { get; set; }
     /// <summary>Something the run could not do as the recipe asked (it still ran), or null.</summary>
     public string? Note { get; set; }
+    /// <summary>The instrument's answer when the run's first stage read gave no position (NotSupported: it lists a stage it
+    /// can't drive), otherwise Ok.</summary>
+    public FsApiStatus StageStatus { get; set; } = FsApiStatus.Ok;
     public TimeSpan Elapsed { get; set; }
 }
 
@@ -68,10 +71,13 @@ public sealed class MapScanRunner
         if (noneModelIndex is int m) await _api.SetModelAsync(m, none);
         await _api.SetAcquisitionTimeAsync((float)recipe.AcquisitionTime, none);
 
-        var stage = await _api.GetStageAsync(none);
-        if (stage is null)
+        var read = await _api.GetStageResultAsync(none);
+        if (read.Value is not { } stage)
         {
-            result.Error = "The stage position could not be read.";
+            result.StageStatus = read.Status;
+            result.Error = read.Status == FsApiStatus.NotSupported
+                ? "This instrument has no mapping stage FS Studio can drive (it is disabled or manual)."
+                : "The stage position could not be read.";
             return result;
         }
 
@@ -189,6 +195,13 @@ public sealed class MapScanRunner
                     result.Error = $"The measurement at {Pt(i)} failed.";
                     break;
                 }
+                // The source waveplate's position unknown (its park failed): this point's data aren't valid, nor would any
+                // later point's be.
+                if (await MeasurementCoordinator.PlatePositionLostAsync(_api, none) is { } lost)
+                {
+                    result.Error = $"The measurement at {Pt(i)} failed: {lost}";
+                    break;
+                }
                 var bytes = await _api.SaveSingleMeasurementExternalAsync(none);
                 if (bytes is not { Length: > 0 })
                 {
@@ -221,21 +234,6 @@ public sealed class MapScanRunner
             }
 
             await pendingFit;
-
-            // Where the instrument's scan leaves the stage.
-            if (recipe.ReturnToLoad)
-            {
-                Report(n, 0, 0, "Back to the load position");
-                await _api.StageHomeAsync(FsStageHome.Load, none);
-            }
-            else if (recipe.Offset == MapPatternOffset.CenterAtCurrentPosition)
-            {
-                await _api.StageMoveToAsync((float)ox, (float)oy, none);
-            }
-            else if (recipe.Offset == MapPatternOffset.FirstPointAtCurrentPosition && n > 0)
-            {
-                await _api.StageMoveToAsync((float)(ox + points[0].X), (float)(oy + points[0].Y), none);
-            }
         }
         catch (Exception ex)
         {
@@ -245,18 +243,45 @@ public sealed class MapScanRunner
         }
         finally
         {
+            // Where the instrument's scan leaves the stage, however the run ended (a stop, an error, an exception),
+            // unless the connection is gone. Nothing here may throw: the result must reach the caller, so the
+            // measured points go into the history.
+            if (map is not null && _api.ConnectionState == FsConnectionState.Connected)
+            {
+                try
+                {
+                    if (recipe.ReturnToLoad)
+                    {
+                        Report(n, 0, 0, "Back to the load position");
+                        await _api.StageHomeAsync(FsStageHome.Load, none);
+                    }
+                    else if (recipe.Offset == MapPatternOffset.CenterAtCurrentPosition)
+                    {
+                        await _api.StageMoveToAsync((float)ox, (float)oy, none);
+                    }
+                    else if (recipe.Offset == MapPatternOffset.FirstPointAtCurrentPosition && n > 0)
+                    {
+                        await _api.StageMoveToAsync((float)(ox + points[0].X), (float)(oy + points[0].Y), none);
+                    }
+                }
+                catch (Exception ex) { AppLog.Error("Map run: the stage move at the end failed", ex); }
+            }
             result.Elapsed = watch.Elapsed;
             await zone.EndAsync();
             if (map is not null)
             {
-                map.ZoneAveraged = zone.Single;
-                var sig = await SafeSignalsAsync();
-                map.Info = string.Format(CultureInfo.InvariantCulture,
-                    "Model: {0}, Pattern: {1}, Date: {2:yyyy-MM-dd HH:mm}, Ver: FS Studio {3}{4}",
-                    recipe.ModelName ?? (_session.Model?.Layers.Count > 0 ? "Current" : "None"),
-                    recipe.Name, DateTime.Now, AppVersion(),
-                    sig is not null && float.IsFinite(sig.Temperature) && sig.Temperature != 0 ? $", Temp: {sig.Temperature:0.0}" : "");
-                await _session.EndLiveMapAsync(map);
+                try
+                {
+                    map.ZoneAveraged = zone.Single;
+                    var sig = await SafeSignalsAsync();
+                    map.Info = string.Format(CultureInfo.InvariantCulture,
+                        "Model: {0}, Pattern: {1}, Date: {2:yyyy-MM-dd HH:mm}, Ver: FS Studio {3}{4}",
+                        recipe.ModelName ?? (_session.Model?.Layers.Count > 0 ? "Current" : "None"),
+                        recipe.Name, DateTime.Now, AppVersion(),
+                        sig is not null && float.IsFinite(sig.Temperature) && sig.Temperature != 0 ? $", Temp: {sig.Temperature:0.0}" : "");
+                    await _session.EndLiveMapAsync(map);
+                }
+                catch (Exception ex) { AppLog.Error("Map run: ending the live map failed", ex); }
             }
             if (timed >= 3) MapSettings.Current.SecondsPerPoint = measuredSeconds / timed;
         }

@@ -26,6 +26,7 @@ public static class Engine
         public double[] Wavelengths;
         public List<LedLineshape> Leds;
         public double Angle;
+        public LedQuadratureDensity Quadrature;   // this handle's LED convolution (not the process-wide setting)
         public double[] Scale;        // per input: the step scale (range width) for the Jacobian
         public bool[] Constant;       // per input: not differentiable (the *_on switches)
         public (double Lo, double Hi)[] NuisanceRange;
@@ -40,13 +41,14 @@ public static class Engine
 
     /// <summary>
     /// A handle for one class on one substrate. <paramref name="layersDir"/> is the app's layers library (substrate
-    /// and native-oxide files); <paramref name="ledQuadrature"/> must match the data ("FilmSense", the app default,
-    /// "HighAccuracy", "Average" or "Sparse"); <paramref name="angle"/> is the angle of incidence (65).
+    /// and native-oxide files; a missing one throws); <paramref name="ledQuadrature"/> must match the data ("FilmSense",
+    /// what the app's training generator always uses, "HighAccuracy", "Average" or "Sparse"), for this handle only;
+    /// <paramref name="angle"/> is the angle of incidence (65).
     /// </summary>
     public static int Create(string recipePath, string layersDir, string className, string substrate,
         string ledQuadrature = "FilmSense", double angle = 65.0)
     {
-        FilmSenseStudio.Services.AnalysisSettings.Current.LedQuadrature = Enum.Parse<LedQuadratureDensity>(ledQuadrature);
+        var quadrature = Enum.Parse<LedQuadratureDensity>(ledQuadrature);
         var recipe = TrainingRecipe.Load(recipePath);
         var files = new Dictionary<string, string>
         {
@@ -54,12 +56,12 @@ public static class Engine
             ["glass"] = Path.Combine("Dielectrics", "Glass.txt"),
             ["sio2"] = Path.Combine("Dielectrics", "SiO2.txt"),
         };
-        var (subMat, subLabel) = MaterialFileLoader.Load(Path.Combine(layersDir, files[substrate]));
-        var (oxide, _) = MaterialFileLoader.Load(Path.Combine(layersDir, files["sio2"]));
+        var (subMat, subLabel) = TrainingRecipe.LoadLibraryFile(layersDir, files[substrate]);
+        var (oxide, _) = TrainingRecipe.LoadLibraryFile(layersDir, files["sio2"]);
         var leds = FsLedDefaults.LedsFor(isFs8: true);
         var wls = leds.Select(l => l.P).ToArray();
         if (recipe.Stacks != null && recipe.Stacks.ContainsKey(className))
-            return CreateStack(recipe, layersDir, className, substrate, subMat, subLabel, oxide, leds, wls, angle);
+            return CreateStack(recipe, layersDir, className, substrate, subMat, subLabel, oxide, leds, wls, angle, quadrature);
         var sampler = new TrainingRecipeSampler(recipe, className, substrate, wls,
             LayerFactory.CreateSubstrate(subMat, subLabel ?? substrate), oxide);
 
@@ -84,7 +86,7 @@ public static class Engine
         Contexts[h] = new Context
         {
             Sampler = sampler, Labels = labels, Nuisances = nuis, Wavelengths = wls, Leds = leds, Angle = angle,
-            Scale = scale.ToArray(), Constant = constant.ToArray(),
+            Quadrature = quadrature, Scale = scale.ToArray(), Constant = constant.ToArray(),
             NuisanceRange = nuis.Select(n => recipe.Nuisance.TryGetValue(n, out var r)
                 ? (Math.Min(r.Lo, r.Hi), Math.Max(r.Lo, r.Hi)) : (0.0, double.MaxValue)).ToArray(),
         };
@@ -94,7 +96,8 @@ public static class Engine
     /// <summary>A two-layer stack (recipe "stacks"): inputs = its labels (Thickness_top, Thickness_bot, top_*, bot_*, and
     /// sub_* for a sampled bulk substrate) then its complexities, all in physical units.</summary>
     private static int CreateStack(TrainingRecipe recipe, string layersDir, string stackName, string substrate,
-        IMaterialModel subMat, string subLabel, IMaterialModel oxide, List<LedLineshape> leds, double[] wls, double angle)
+        IMaterialModel subMat, string subLabel, IMaterialModel oxide, List<LedLineshape> leds, double[] wls, double angle,
+        LedQuadratureDensity quadrature)
     {
         var stack = new TrainingStackSampler(recipe, stackName, substrate, wls,
             LayerFactory.CreateSubstrate(subMat, subLabel ?? substrate), oxide, layersDir);
@@ -120,7 +123,7 @@ public static class Engine
         Contexts[h] = new Context
         {
             Stack = stack, Labels = labels, Nuisances = nuis, Wavelengths = wls, Leds = leds, Angle = angle,
-            Scale = scale.ToArray(), Constant = constant.ToArray(),
+            Quadrature = quadrature, Scale = scale.ToArray(), Constant = constant.ToArray(),
             NuisanceRange = nuis.Select(n => Nr(n) is { } r ? (Math.Min(r.Lo, r.Hi), Math.Max(r.Lo, r.Hi)) : (0.0, double.MaxValue)).ToArray(),
         };
         return h;
@@ -257,7 +260,8 @@ public static class Engine
                 SelectedAngles = new List<double> { c.Angle },
                 LedLineshapes = c.Leds,
             };
-            var (_, _, nArr, cArr, sArr, dArr) = new Optimize(data, model, maxIter: 1).ComputeModel()[c.Angle];
+            var (_, _, nArr, cArr, sArr, dArr) = new Optimize(data, model, maxIter: 1, ledQuadrature: c.Quadrature, forwardOnly: true)
+                .ComputeModel()[c.Angle];
             int w = c.Wavelengths.Length;
             var spec = new double[NumOutputs];
             for (int k = 0; k < w; k++)

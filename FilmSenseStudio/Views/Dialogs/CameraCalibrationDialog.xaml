@@ -88,6 +88,14 @@
 
                 <!--  3. Feature: box a distinct feature, put the crosshair on the exact spot, Calibrate  -->
                 <TextBlock Margin="0,8,0,0" FontWeight="SemiBold" Text="3.  Feature" />
+                <!--  R-θ: calibrated off the chuck's center (there the stage position doesn't say how the chuck is turned)  -->
+                <Button
+                    x:Name="OffCenterButton"
+                    HorizontalAlignment="Stretch"
+                    Click="OffCenter_Click"
+                    Content="Move Off Center"
+                    ToolTipService.ToolTip="The stage can't be calibrated at the chuck's center: this moves the sample 1 mm off center"
+                    Visibility="Collapsed" />
                 <Button
                     x:Name="PickAgainButton"
                     HorizontalAlignment="Stretch"

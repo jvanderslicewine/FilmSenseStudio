@@ -174,6 +174,8 @@ internal interface IRecipeSampler
 /// </summary>
 internal sealed class TrainingRecipe
 {
+    /// <summary>Bump on every range change: each export records the version it was trained on (recipe_version), and the
+    /// app logs an export whose version or film ranges differ from the recipe's.</summary>
     public int Version { get; set; }
     public RecipeThickness Thickness { get; set; } = new();
     public Dictionary<string, double> Opacity { get; set; } = new();
@@ -188,6 +190,17 @@ internal sealed class TrainingRecipe
     public static TrainingRecipe Load(string path = null)
         => JsonConvert.DeserializeObject<TrainingRecipe>(FilmSenseStudio.Services.AssetFiles.ReadAllText(path ?? DefaultPath))
            ?? throw new InvalidDataException("The training recipe file is empty.");
+
+    /// <summary>A layers-library file (written with '\' in the recipe and the code) on any OS. The loader turns a missing
+    /// file into a default Cauchy silently -- on Linux (FsPhysics) "Dielectrics\SiO2 ..." was one file name, and the training
+    /// physics used that Cauchy instead of the thermal SiO2 the data was generated with; a wrong layers folder made every
+    /// substrate and oxide that Cauchy -- so a missing file throws.</summary>
+    public static (IMaterialModel Material, string Label) LoadLibraryFile(string layersDir, string file)
+    {
+        string path = Path.Combine(layersDir, file.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(path)) throw new FileNotFoundException($"Layer library file not found: {path}", path);
+        return MaterialFileLoader.Load(path);
+    }
 }
 
 /// <summary>One accepted training row: the network labels, the nuisances, the opacity flag and the built model.</summary>
@@ -567,6 +580,7 @@ internal sealed class TrainingStackSampler : IRecipeSampler
     private readonly IMaterialModel _topFixed, _botFixed, _subFixed;
     private readonly List<(string Name, RecipeRange Range)> _nuis;
     private readonly Dictionary<string, double> _fixedNuis;
+    private readonly RecipeRange? _backside;                 // this stack's backside range (its override, else the recipe's)
     private readonly double[] _nSub;                         // substrate n at the LEDs (substrate-contrast filter)
 
     public TrainingStackSampler(TrainingRecipe recipe, string stackName, string substrate, double[] wavelengths,
@@ -586,7 +600,7 @@ internal sealed class TrainingStackSampler : IRecipeSampler
 
         (TrainingRecipeSampler, IMaterialModel) Layer(RecipeStackLayer l) => l.Class != null
             ? (new TrainingRecipeSampler(recipe, l.Class, substrate, wavelengths, substrateLayer, nativeOxide), null)
-            : (null, LoadLibraryFile(layersDir, l.File));
+            : (null, TrainingRecipe.LoadLibraryFile(layersDir, l.File).Material);
 
         // complexities: the recipe's (this substrate's) with the stack's overrides; grading only with a grade layer;
         // the native oxide only when the stack has one
@@ -599,19 +613,10 @@ internal sealed class TrainingStackSampler : IRecipeSampler
             if (name == "gradingPct" && _st.GradeLayer == null) continue;
             if (name == "nativeOxideNm" && (!_st.NativeOxide || _st.ReplacesSubstrate)) continue;
             if (name == "backsidePct" && _st.ReplacesSubstrate) continue;   // an opaque bulk substrate has no backside
+            if (name == "backsidePct") _backside = r;
             if (r.IsFixed) _fixedNuis[name] = r.Value!.Value;
             else _nuis.Add((name, r));
         }
-    }
-
-    /// <summary>A recipe's library file (written with '\' in the JSON) on any OS. The loader turns a missing file into
-    /// a default Cauchy silently -- on Linux (FsPhysics) "Dielectrics\SiO2 ..." was one file name, and the training
-    /// physics used that Cauchy instead of the thermal SiO2 the data was generated with -- so a missing file throws.</summary>
-    private static IMaterialModel LoadLibraryFile(string layersDir, string file)
-    {
-        string path = Path.Combine(layersDir, file.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar));
-        if (!File.Exists(path)) throw new FileNotFoundException($"Recipe layer file not found: {path}");
-        return MaterialFileLoader.Load(path).material;
     }
 
     public IReadOnlyList<string> LabelNames => new[] { "Thickness_top", "Thickness_bot" }
@@ -782,8 +787,8 @@ internal sealed class TrainingStackSampler : IRecipeSampler
             m.ThicknessNonUniformityEnabled = true;
             m.NonUniformityPercent.Value = nu;
         }
-        if (nuis.TryGetValue("backsidePct", out var b)
-            && !(_recipe.Nuisance.TryGetValue("backsidePct", out var br) ? br.IsOff(b) : b <= 0))
+        // on/off by this stack's own range (an override's offBelow), as its labels were drawn
+        if (nuis.TryGetValue("backsidePct", out var b) && !(_backside?.IsOff(b) ?? b <= 0))
         {
             m.IncludeBacksideReflection = true;
             m.BacksidePercent.Value = b;

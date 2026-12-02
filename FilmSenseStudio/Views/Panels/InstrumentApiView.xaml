@@ -241,6 +241,7 @@
                             CommandParameter="-45"
                             Content="−45°" />
                         <NumberBox
+                            x:Name="PolarizerAngleBox"
                             Width="120"
                             Margin="16,0,0,0"
                             Maximum="360"
@@ -256,6 +257,99 @@
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                         Text="Moves are rounded to the motor's 1.8° step. Moves are refused while the instrument is measuring or calibrating; a measurement started afterwards moves the polarizer back to +45° first."
                         TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <!--  Source waveplate rotator (firmware 9.15): its state (cmd 173), its straight-through calibration (cmd 155 mode 1,
+                  progress and result from cmd 157) and its moves (cmd 174). Only on an instrument that has it.  -->
+            <Border Style="{StaticResource CardStyle}" Visibility="{Binding HasWaveplate, Converter={StaticResource BoolToVisibilityConverter}}">
+                <StackPanel Spacing="10" DataContext="{Binding Waveplate}">
+                    <TextBlock Style="{StaticResource CardTitleStyle}" Text="Source waveplate" />
+                    <Grid ColumnSpacing="16" RowSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="140" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Style="{StaticResource LabelStyle}" Text="State" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding StateText}" />
+                        <TextBlock
+                            Grid.Row="1"
+                            Style="{StaticResource LabelStyle}"
+                            Text="Position"
+                            ToolTipService.ToolTip="The plate's motor count in units of 7.2°, relative to where its calibration started (there is no home sensor)" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding PositionText}" />
+                        <TextBlock Grid.Row="2" Style="{StaticResource LabelStyle}" Text="Orientations" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding OrientationsText}" />
+                        <TextBlock Grid.Row="3" Style="{StaticResource LabelStyle}" Text="Instrument report" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource ValueStyle}" Text="{Binding MessageText}" />
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button
+                            Command="{Binding CalibrateCommand}"
+                            Content="Calibrate"
+                            ToolTipService.ToolTip="The straight-through calibration with the source waveplate: mount the units straight-through, with the rotator installed and no sample (air; no waveplate knob). The instrument measures 8 plate orientations × its 8 polarizer positions and fits the plate. Its own calibration isn't changed; the result replaces the plate's calibration, even if it doesn't pass." />
+                        <NumberBox
+                            x:Name="WaveplateSecondsBox"
+                            Width="120"
+                            Margin="8,0,0,0"
+                            Minimum="0.001"
+                            Maximum="60"
+                            PlaceholderText="standard"
+                            SmallChange="0.1"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="The time at each position (s); empty = the instrument's standard straight-through time"
+                            Value="{Binding SecondsPerPosition, Mode=TwoWay}" />
+                        <TextBlock VerticalAlignment="Center" Style="{StaticResource LabelStyle}" Text="s per position" />
+                        <Button Command="{Binding CancelCommand}" Content="Cancel" ToolTipService.ToolTip="Stop the calibration (the plate goes back to its start)" />
+                    </StackPanel>
+                    <StackPanel Spacing="4" Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibilityConverter}}">
+                        <ProgressBar Maximum="{Binding ProgressMaximum}" Value="{Binding ProgressValue}" />
+                        <TextBlock FontSize="12" Text="{Binding ProgressText}" TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <TextBlock Style="{StaticResource LabelStyle}" Text="Last calibration" />
+                    <TextBlock
+                        FontFamily="{StaticResource FsMonoFontFamily}"
+                        IsTextSelectionEnabled="True"
+                        Style="{StaticResource ValueStyle}"
+                        Text="{Binding ResultText}"
+                        TextWrapping="NoWrap" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button
+                            Command="{Binding ReturnToStartCommand}"
+                            Content="Return to start"
+                            ToolTipService.ToolTip="Move the plate back to where its calibration started, then release the motor" />
+                        <Button Command="{Binding ReleaseCommand}" Content="Release" ToolTipService.ToolTip="De-energize the plate's motor" />
+                        <Button Command="{Binding HoldCommand}" Content="Hold" ToolTipService.ToolTip="Energize the plate's motor (it holds its position)" />
+                        <NumberBox
+                            x:Name="WaveplateMoveBox"
+                            Width="120"
+                            Margin="16,0,0,0"
+                            Maximum="50"
+                            Minimum="-50"
+                            SmallChange="1"
+                            SpinButtonPlacementMode="Compact"
+                            ToolTipService.ToolTip="Units of 7.2° (−50 to 50)"
+                            Value="{Binding MoveUnits, Mode=TwoWay}" />
+                        <Button
+                            Command="{Binding MoveByCommand}"
+                            Content="Move by"
+                            ToolTipService.ToolTip="A test move: the instrument keeps count, and a measurement or calibration moves the plate where it needs it" />
+                    </StackPanel>
+                    <TextBlock
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="The rotator is detected when the instrument software starts: plug it in, then restart the instrument. Its angles are counted in motor units from where its calibration started; every run brings the plate back there. Moves are refused while the instrument is measuring or calibrating."
+                        TextWrapping="Wrap" />
+                    <TextBlock FontSize="13" Text="{Binding StatusText}" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
 

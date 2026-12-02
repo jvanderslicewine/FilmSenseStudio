@@ -278,7 +278,7 @@ public static class ReportDataBuilder
                 doc.Summary.Add(("Wavelengths", $"{specData.Wavelengths.Length} ({F(specData.Wavelengths.Min())}–{F(specData.Wavelengths.Max())} nm)"));
         }
 
-        if (o.Kind != ReportKind.Map && double.IsFinite(s.VisibleRangeMin) && double.IsFinite(s.VisibleRangeMax) && s.VisibleRangeMax > s.VisibleRangeMin)
+        if (double.IsFinite(s.VisibleRangeMin) && double.IsFinite(s.VisibleRangeMax) && s.VisibleRangeMax > s.VisibleRangeMin)
             doc.Summary.Add(("Fit range", $"{F(s.VisibleRangeMin)}–{F(s.VisibleRangeMax)} nm"));
 
         // Fixed parameters that hold an earlier multi-sample analysis's values.

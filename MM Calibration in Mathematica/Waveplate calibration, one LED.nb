@@ -1,0 +1,1591 @@
+(* Content-type: application/vnd.wolfram.mathematica *)
+
+(*** Wolfram Notebook File ***)
+(* http://www.wolfram.com/nb *)
+
+(* CreatedBy='Wolfram 15.0' *)
+
+(*CacheID: 234*)
+(* Internal cache information:
+NotebookFileLineBreakTest
+NotebookFileLineBreakTest
+NotebookDataPosition[       154,          7]
+NotebookDataLength[     63278,       1582]
+NotebookOptionsPosition[     54142,       1475]
+NotebookOutlinePosition[     54541,       1491]
+CellTagsIndexPosition[     54498,       1488]
+WindowTitle->Source waveplate calibration, one LED
+WindowFrame->Normal*)
+
+(* Beginning of Notebook Content *)
+Notebook[{
+Cell["Source waveplate calibration of one LED, by hand", "Title",ExpressionUUID->"3a21cb8f-b68a-6043-9440-c42c9a10c9d5"],
+
+Cell["\<\
+The calibration behind 16-element Mueller matrix runs: fs50, 25 Nov 2026\
+\>", "Subtitle",ExpressionUUID->"453dba82-a722-b24b-9f42-7d517acbdee3"],
+
+Cell["\<\
+This notebook repeats fs50's source waveplate calibration for one LED, from \
+the instrument's own data, with the firmware's model and the same fit \
+(FS-1.cpp FitWPCal, WPCal.h). 16-element Mueller runs use this calibration: \
+its system matrix Sys turns the 4 detector readings into a Stokes vector, and \
+its model of the polarizer and the waveplate gives the incident states. The \
+standard (knob) calibration isn't used at all; the firmware takes only its \
+starting values from it, and step 5 shows they aren't needed.\
+\>", "Text",ExpressionUUID->"975d7ea8-b1cb-5b42-b414-2f8c68797033"],
+
+Cell["\<\
+Evaluate the cells in order with Shift+Enter (or Evaluation > Evaluate \
+Notebook); the whole notebook takes about a minute. The data file, \"fs50 \
+waveplate calibration data 2026-11-25.txt\", must be in the same folder as \
+this notebook. To do another LED, change led in step 2 and evaluate from \
+there on. The notebook keeps its variables to itself (its default context is \
+unique to this notebook), so it doesn't disturb other open notebooks and they \
+don't disturb it. The first cell makes sure the model's unknowns are plain \
+symbols.\
+\>", "Text",ExpressionUUID->"3f6044b9-ee1d-8240-923f-de23ac775b7f"],
+
+Cell[BoxData[
+ RowBox[{"ClearAll", "[", 
+  RowBox[{
+  "Px", ",", "Wx", ",", "d", ",", "dia", ",", "Woff", ",", "f30", ",", "f31", 
+   ",", "f32", ",", "f11", ",", "f12", ",", "P1", ",", "P2", ",", "P3", ",", 
+   "P4", ",", "P5", ",", "P6", ",", "P7", ",", "W1", ",", "W2", ",", "W3", ",",
+    "W4", ",", "W5", ",", "W6", ",", "W7", ",", "W8", ",", "D12", ",", "D13", 
+   ",", "D14", ",", "D21", ",", "D22", ",", "D23", ",", "D24", ",", "D31", ",",
+    "D32", ",", "D33", ",", "D34", ",", "D41", ",", "D42", ",", "D43", ",", 
+   "D44"}], "]"}]], "Input",ExpressionUUID->"28fe3389-d09f-2f46-b428-\
+bfdf15ffe579"],
+
+Cell["1. Read the data", "Section",ExpressionUUID->"adb2b35b-5bb4-694d-b589-379deecff025"],
+
+Cell["\<\
+Each data row is one acquisition: plate orientation (1 to 8), polarizer \
+position (1 to 8), LED (1 to 8) and the 4 raw detector intensities. Lines \
+starting with # are notes; at the end of the file they hold the instrument's \
+own result, which step 2 reads to compare with.\
+\>", "Text",ExpressionUUID->"94ce040d-1a47-8740-8d19-91672ba46227"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"file", "=", 
+   RowBox[{"FileNameJoin", "[", 
+    RowBox[{"{", 
+     RowBox[{
+      RowBox[{"NotebookDirectory", "[", "]"}], 
+      ",", "\"\<fs50 waveplate calibration data 2026-11-25.txt\>\""}], "}"}], 
+    "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"rows", "=", 
+   RowBox[{"Import", "[", 
+    RowBox[{"file", ",", "\"\<Table\>\""}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"data", "=", 
+   RowBox[{"Cases", "[", 
+    RowBox[{"rows", ",", 
+     RowBox[{"{", 
+      RowBox[{"_Integer", ",", "__"}], "}"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{"Length", "[", "data", "]"}]}], "Input",ExpressionUUID->"123e28c0-\
+08a0-f943-aaef-6c4ba460121c"],
+
+Cell["2. Choose an LED", "Section",ExpressionUUID->"b950efa8-d54a-d742-84cc-2c5ae7a05b7b"],
+
+Cell["\<\
+The file lists the acquisitions plate orientation by plate orientation, each \
+with the polarizer's 8 positions, each with the 8 LEDs, so every 8th row \
+belongs to one LED: 64 acquisitions. Their columns: orient, plateUnits, \
+plateTurn, polPos, polAz, led, wavelength, I1, I2, I3, I4. The first 9 are \
+shown: plate orientation 1 with polarizer positions 1 to 8, then orientation \
+2.\
+\>", "Text",ExpressionUUID->"c3398a22-528b-2849-9a35-f1a4d0b37877"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"led", "=", "1"}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"ledRows", "=", 
+   RowBox[{"data", "[", 
+    RowBox[{"[", 
+     RowBox[{"led", ";;", ";;", "8"}], "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"ledRows", "[", 
+   RowBox[{"[", 
+    RowBox[{"1", ";;", "9"}], "]"}], "]"}], "//", "MatrixForm"}]}], "Input",Ex\
+pressionUUID->"a181ab8a-cab1-e548-ad20-dd2991865dab"],
+
+Cell["\<\
+Iraw holds the 4 raw detector intensities of the 64 acquisitions, in the \
+order (orientation 1, position 1), (1, 2), ... (1, 8), (2, 1), ... (8, 8).\
+\>", "Text",ExpressionUUID->"d4c96882-350f-584b-8b85-169fa9afd2d7"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"Iraw", "=", 
+   RowBox[{"ledRows", "[", 
+    RowBox[{"[", 
+     RowBox[{"All", ",", 
+      RowBox[{"8", ";;", "11"}]}], "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{"Dimensions", "[", "Iraw", "]"}]}], "Input",ExpressionUUID->\
+"d2f1f9be-717c-474e-8977-b593629bc7cf"],
+
+Cell["\<\
+The fit compares the shape of the 4 readings, not their brightness, so each \
+acquisition's 4 intensities are divided by their mean (like judging the \
+colours of a photo whatever its exposure). The first 8:\
+\>", "Text",ExpressionUUID->"abfcf716-33ac-a14c-afc3-db71c7d0a456"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"Ynorm", "=", 
+   RowBox[{"Table", "[", 
+    RowBox[{
+     RowBox[{
+      RowBox[{"Iraw", "[", 
+       RowBox[{"[", "q", "]"}], "]"}], "/", 
+      RowBox[{"Mean", "[", 
+       RowBox[{"Iraw", "[", 
+        RowBox[{"[", "q", "]"}], "]"}], "]"}]}], ",", 
+     RowBox[{"{", 
+      RowBox[{"q", ",", "64"}], "}"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Ynorm", "[", 
+   RowBox[{"[", 
+    RowBox[{"1", ";;", "8"}], "]"}], "]"}], "//", "MatrixForm"}]}], "Input",Ex\
+pressionUUID->"2e365783-e392-3241-b252-8fcfac17344d"],
+
+Cell["\<\
+The instrument's own result for this LED, from the end of the file, to \
+compare with later: its system matrix, the polarizer azimuths (position 8, \
++45\[Degree], is the reference and is held), the plate azimuths at the 8 \
+orientations, and this LED's retardance, axis offset, diattenuation, source \
+terms, Fit Diff and brightness. Its system matrix:\
+\>", "Text",ExpressionUUID->"1b054754-f49b-6149-b80f-97ab6936b9d4"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"SysInst", "=", 
+   RowBox[{"Drop", "[", 
+    RowBox[{
+     RowBox[{"Cases", "[", 
+      RowBox[{"rows", ",", 
+       RowBox[{"{", 
+        RowBox[{"\"\<#\>\"", ",", "\"\<Dmatrix\>\"", ",", "led", ",", "__"}], 
+        "}"}]}], "]"}], ",", "None", ",", "4"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"PolAzInst", "=", 
+   RowBox[{"Drop", "[", 
+    RowBox[{
+     RowBox[{"First", "[", 
+      RowBox[{"Cases", "[", 
+       RowBox[{"rows", ",", 
+        RowBox[{"{", 
+         RowBox[{"\"\<#\>\"", ",", "\"\<PolarizerAz\>\"", ",", 
+          RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}], 
+     ",", "2"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"PlateAzInst", "=", 
+   RowBox[{"Drop", "[", 
+    RowBox[{
+     RowBox[{"First", "[", 
+      RowBox[{"Cases", "[", 
+       RowBox[{"rows", ",", 
+        RowBox[{"{", 
+         RowBox[{"\"\<#\>\"", ",", "\"\<PlateAz\>\"", ",", 
+          RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}], 
+     ",", "2"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"dInst", "=", 
+   RowBox[{
+    RowBox[{"Drop", "[", 
+     RowBox[{
+      RowBox[{"First", "[", 
+       RowBox[{"Cases", "[", 
+        RowBox[{"rows", ",", 
+         RowBox[{"{", 
+          RowBox[{"\"\<#\>\"", ",", "\"\<Retardance\>\"", ",", 
+           RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}],
+       ",", "2"}], "]"}], "[", 
+    RowBox[{"[", "led", "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"WoffInst", "=", 
+   RowBox[{
+    RowBox[{"Drop", "[", 
+     RowBox[{
+      RowBox[{"First", "[", 
+       RowBox[{"Cases", "[", 
+        RowBox[{"rows", ",", 
+         RowBox[{"{", 
+          RowBox[{"\"\<#\>\"", ",", "\"\<AxisOffset\>\"", ",", 
+           RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}],
+       ",", "2"}], "]"}], "[", 
+    RowBox[{"[", "led", "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"diaInst", "=", 
+   RowBox[{
+    RowBox[{"Drop", "[", 
+     RowBox[{
+      RowBox[{"First", "[", 
+       RowBox[{"Cases", "[", 
+        RowBox[{"rows", ",", 
+         RowBox[{"{", 
+          RowBox[{"\"\<#\>\"", ",", "\"\<Diattenuation\>\"", ",", 
+           RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}],
+       ",", "2"}], "]"}], "[", 
+    RowBox[{"[", "led", "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"f30Inst", "=", 
+   RowBox[{
+    RowBox[{"Drop", "[", 
+     RowBox[{
+      RowBox[{"First", "[", 
+       RowBox[{"Cases", "[", 
+        RowBox[{"rows", ",", 
+         RowBox[{"{", 
+          RowBox[{"\"\<#\>\"", ",", "\"\<SrcS3DC\>\"", ",", 
+           RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}],
+       ",", "2"}], "]"}], "[", 
+    RowBox[{"[", "led", "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"f31Inst", "=", 
+   RowBox[{
+    RowBox[{"Drop", "[", 
+     RowBox[{
+      RowBox[{"First", "[", 
+       RowBox[{"Cases", "[", 
+        RowBox[{"rows", ",", 
+         RowBox[{"{", 
+          RowBox[{"\"\<#\>\"", ",", "\"\<SrcS3Cos\>\"", ",", 
+           RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}],
+       ",", "2"}], "]"}], "[", 
+    RowBox[{"[", "led", "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"f32Inst", "=", 
+   RowBox[{
+    RowBox[{"Drop", "[", 
+     RowBox[{
+      RowBox[{"First", "[", 
+       RowBox[{"Cases", "[", 
+        RowBox[{"rows", ",", 
+         RowBox[{"{", 
+          RowBox[{"\"\<#\>\"", ",", "\"\<SrcS3Sin\>\"", ",", 
+           RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}],
+       ",", "2"}], "]"}], "[", 
+    RowBox[{"[", "led", "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"f11Inst", "=", 
+   RowBox[{
+    RowBox[{"Drop", "[", 
+     RowBox[{
+      RowBox[{"First", "[", 
+       RowBox[{"Cases", "[", 
+        RowBox[{"rows", ",", 
+         RowBox[{"{", 
+          RowBox[{"\"\<#\>\"", ",", "\"\<Src4PCos\>\"", ",", 
+           RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}],
+       ",", "2"}], "]"}], "[", 
+    RowBox[{"[", "led", "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"f12Inst", "=", 
+   RowBox[{
+    RowBox[{"Drop", "[", 
+     RowBox[{
+      RowBox[{"First", "[", 
+       RowBox[{"Cases", "[", 
+        RowBox[{"rows", ",", 
+         RowBox[{"{", 
+          RowBox[{"\"\<#\>\"", ",", "\"\<Src4PSin\>\"", ",", 
+           RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}],
+       ",", "2"}], "]"}], "[", 
+    RowBox[{"[", "led", "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"FitDiffInst", "=", 
+   RowBox[{
+    RowBox[{"Drop", "[", 
+     RowBox[{
+      RowBox[{"First", "[", 
+       RowBox[{"Cases", "[", 
+        RowBox[{"rows", ",", 
+         RowBox[{"{", 
+          RowBox[{"\"\<#\>\"", ",", "\"\<FitDiffPerLED\>\"", ",", 
+           RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], "]"}],
+       ",", "2"}], "]"}], "[", 
+    RowBox[{"[", "led", "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"cInst", "=", 
+   RowBox[{"Drop", "[", 
+    RowBox[{
+     RowBox[{"Cases", "[", 
+      RowBox[{"rows", ",", 
+       RowBox[{"{", 
+        RowBox[{"\"\<#\>\"", ",", "\"\<Brightness\>\"", ",", "led", ",", 
+         "__"}], "}"}]}], "]"}], ",", "None", ",", "4"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"BestPair", "=", 
+   RowBox[{"Round", "[", 
+    RowBox[{
+     RowBox[{"Drop", "[", 
+      RowBox[{
+       RowBox[{"First", "[", 
+        RowBox[{"Cases", "[", 
+         RowBox[{"rows", ",", 
+          RowBox[{"{", 
+           RowBox[{"\"\<#\>\"", ",", "\"\<BestPair\>\"", ",", 
+            RowBox[{"_", "?", "NumberQ"}], ",", "___"}], "}"}]}], "]"}], 
+        "]"}], ",", "2"}], "]"}], "[", 
+     RowBox[{"[", 
+      RowBox[{"1", ";;", "2"}], "]"}], "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{"SysInst", "//", "MatrixForm"}]}], "Input",ExpressionUUID->"7075dae8-\
+46ae-a24a-83be-1bb54c40a78d"],
+
+Cell["3. The optical elements", "Section",ExpressionUUID->"ef3744ec-c322-2d4f-9784-02fd1e5b1f76"],
+
+Cell["\<\
+The light goes from the source through the polarizer, then through the \
+waveplate (on the rotator), then straight through the empty sample position \
+into the detector unit. Each element is written in its own frame and wrapped \
+in its rotation matrices, R(\[Minus]\[Theta]) . element . R(\[Theta]). Angles \
+are in degrees.\
+\>", "Text",ExpressionUUID->"a9a429e5-8d5b-a046-a106-25926dc89dd9"],
+
+Cell["Unpolarized light from the source:", "Text",ExpressionUUID->"e7d0aeb8-98e6-144a-a296-db4a1c8cd846"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"Source", "=", 
+   RowBox[{"(", "\[NoBreak]", GridBox[{
+      {"1"},
+      {"0"},
+      {"0"},
+      {"0"}
+     }], "\[NoBreak]", ")"}]}], ";"}], "\n", 
+ RowBox[{"Source", "//", "MatrixForm"}]}], "Input",ExpressionUUID->"47c60d5d-\
+fa02-1642-82a3-a91138d71194"],
+
+Cell["\<\
+The polarizer at azimuth Px. (The usual factor 1/2 is left out: every \
+acquisition is divided by its mean, so an overall factor cancels.)\
+\>", "Text",ExpressionUUID->"7611814a-6777-8140-b55e-c2a0787d9796"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"C2AP", "=", 
+   RowBox[{"Cos", "[", 
+    RowBox[{"2", "*", "Px", "*", "Degree"}], "]"}]}], ";", 
+  RowBox[{"S2AP", "=", 
+   RowBox[{"Sin", "[", 
+    RowBox[{"2", "*", "Px", "*", "Degree"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Polarizer", "=", 
+   RowBox[{
+    RowBox[{"(", "\[NoBreak]", GridBox[{
+       {"1", "0", "0", "0"},
+       {"0", "C2AP", 
+        RowBox[{"-", "S2AP"}], "0"},
+       {"0", "S2AP", "C2AP", "0"},
+       {"0", "0", "0", "1"}
+      }], "\[NoBreak]", ")"}], ".", 
+    RowBox[{"(", "\[NoBreak]", GridBox[{
+       {"1", "1", "0", "0"},
+       {"1", "1", "0", "0"},
+       {"0", "0", "0", "0"},
+       {"0", "0", "0", "0"}
+      }], "\[NoBreak]", ")"}], ".", 
+    RowBox[{"(", "\[NoBreak]", GridBox[{
+       {"1", "0", "0", "0"},
+       {"0", "C2AP", "S2AP", "0"},
+       {"0", 
+        RowBox[{"-", "S2AP"}], "C2AP", "0"},
+       {"0", "0", "0", "1"}
+      }], "\[NoBreak]", ")"}]}]}], ";"}], "\n", 
+ RowBox[{"Polarizer", "//", "MatrixForm"}]}], "Input",ExpressionUUID->\
+"1da1f892-da85-364d-94a6-b39219095179"],
+
+Cell["\<\
+The firmware adds small source terms to the light leaving the polarizer: a \
+little circular light, S3 = f30 + f31 cos 2Px + f32 sin 2Px, and 4Px terms \
+f11, f12 in S1 and S2. They are empirical corrections, not a rotated element, \
+so they are added to the polarizer's output. (The firmware's model also has a \
+factor (1 \[Minus] f10) on cos 2Px and sin 2Px and a per-LED polarizer \
+offset; both are 0 in this calibration, so they are left out.)\
+\>", "Text",ExpressionUUID->"33f370e6-6beb-7a41-a13d-6ef1f940bd1a"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"C4AP", "=", 
+   RowBox[{"Cos", "[", 
+    RowBox[{"4", "*", "Px", "*", "Degree"}], "]"}]}], ";", 
+  RowBox[{"S4AP", "=", 
+   RowBox[{"Sin", "[", 
+    RowBox[{"4", "*", "Px", "*", "Degree"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"SourceTerms", "=", 
+   RowBox[{"(", "\[NoBreak]", GridBox[{
+      {"0"},
+      {
+       RowBox[{
+        RowBox[{
+         RowBox[{"-", "f11"}], "*", "C4AP"}], "-", 
+        RowBox[{"f12", "*", "S4AP"}]}]},
+      {
+       RowBox[{
+        RowBox[{"f11", "*", "S4AP"}], "-", 
+        RowBox[{"f12", "*", "C4AP"}]}]},
+      {
+       RowBox[{"f30", "+", 
+        RowBox[{"f31", "*", "C2AP"}], "+", 
+        RowBox[{"f32", "*", "S2AP"}]}]}
+     }], "\[NoBreak]", ")"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"PolOut", "=", 
+   RowBox[{
+    RowBox[{"Polarizer", ".", "Source"}], "+", "SourceTerms"}]}], ";"}], "\n", 
+ RowBox[{"PolOut", "//", "MatrixForm"}]}], "Input",ExpressionUUID->"b78157b8-\
+bb16-a44e-a68d-9754c26b490a"],
+
+Cell["\<\
+The waveplate at azimuth Wx, with retardance d and a diattenuation dia along \
+its axis. A weak triple pass is part of the firmware's model: a fraction w = \
+0.045\.b2 of the light crosses the plate three times and sees 3d; it is held, \
+not fitted, so cosd and sind are averages over the two paths. With dia = 0 \
+and w = 0 this is the usual compensator matrix. (The firmware also has a \
+rotation after the plate, its rotary power; it is held at 0, because without \
+a plate-out set it can't be told apart from a rotation of Sys, so Sys carries \
+it.)\
+\>", "Text",ExpressionUUID->"f23cdd0f-5671-024a-ad55-bca19bfa7158"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"w", "=", 
+   RowBox[{"0.045", "^", "2"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"cosd", "=", 
+   RowBox[{
+    RowBox[{"(", 
+     RowBox[{
+      RowBox[{"Cos", "[", 
+       RowBox[{"d", "*", "Degree"}], "]"}], "+", 
+      RowBox[{"w", "*", 
+       RowBox[{"Cos", "[", 
+        RowBox[{"3", "*", "d", "*", "Degree"}], "]"}]}]}], ")"}], "/", 
+    RowBox[{"(", 
+     RowBox[{"1", "+", "w"}], ")"}]}]}], ";", 
+  RowBox[{"sind", "=", 
+   RowBox[{
+    RowBox[{"(", 
+     RowBox[{
+      RowBox[{"Sin", "[", 
+       RowBox[{"d", "*", "Degree"}], "]"}], "+", 
+      RowBox[{"w", "*", 
+       RowBox[{"Sin", "[", 
+        RowBox[{"3", "*", "d", "*", "Degree"}], "]"}]}]}], ")"}], "/", 
+    RowBox[{"(", 
+     RowBox[{"1", "+", "w"}], ")"}]}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"C2AW", "=", 
+   RowBox[{"Cos", "[", 
+    RowBox[{"2", "*", "Wx", "*", "Degree"}], "]"}]}], ";", 
+  RowBox[{"S2AW", "=", 
+   RowBox[{"Sin", "[", 
+    RowBox[{"2", "*", "Wx", "*", "Degree"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Waveplate", "=", 
+   RowBox[{
+    RowBox[{"(", "\[NoBreak]", GridBox[{
+       {"1", "0", "0", "0"},
+       {"0", "C2AW", 
+        RowBox[{"-", "S2AW"}], "0"},
+       {"0", "S2AW", "C2AW", "0"},
+       {"0", "0", "0", "1"}
+      }], "\[NoBreak]", ")"}], ".", 
+    RowBox[{"(", "\[NoBreak]", GridBox[{
+       {"1", "dia", "0", "0"},
+       {"dia", "1", "0", "0"},
+       {"0", "0", 
+        RowBox[{
+         RowBox[{"Sqrt", "[", 
+          RowBox[{"1", "-", 
+           RowBox[{"dia", "^", "2"}]}], "]"}], "*", "cosd"}], 
+        RowBox[{
+         RowBox[{"Sqrt", "[", 
+          RowBox[{"1", "-", 
+           RowBox[{"dia", "^", "2"}]}], "]"}], "*", "sind"}]},
+       {"0", "0", 
+        RowBox[{
+         RowBox[{"-", 
+          RowBox[{"Sqrt", "[", 
+           RowBox[{"1", "-", 
+            RowBox[{"dia", "^", "2"}]}], "]"}]}], "*", "sind"}], 
+        RowBox[{
+         RowBox[{"Sqrt", "[", 
+          RowBox[{"1", "-", 
+           RowBox[{"dia", "^", "2"}]}], "]"}], "*", "cosd"}]}
+      }], "\[NoBreak]", ")"}], ".", 
+    RowBox[{"(", "\[NoBreak]", GridBox[{
+       {"1", "0", "0", "0"},
+       {"0", "C2AW", "S2AW", "0"},
+       {"0", 
+        RowBox[{"-", "S2AW"}], "C2AW", "0"},
+       {"0", "0", "0", "1"}
+      }], "\[NoBreak]", ")"}]}]}], ";"}], "\n", 
+ RowBox[{"Waveplate", "//", "MatrixForm"}]}], "Input",ExpressionUUID->\
+"f40bd34c-e26a-8f4b-aef4-8fc883e61a3b"],
+
+Cell["\<\
+The system matrix Sys: rows = detectors 1 to 4, columns = S0 to S3. Its first \
+element is 1 by definition (the readings' overall scale is unknown); the \
+other 15 are fitted.\
+\>", "Text",ExpressionUUID->"b1b4c110-2b49-cc4f-9ec0-989861a6ebd4"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"Sys", "=", 
+   RowBox[{"(", "\[NoBreak]", GridBox[{
+      {"1", "D12", "D13", "D14"},
+      {"D21", "D22", "D23", "D24"},
+      {"D31", "D32", "D33", "D34"},
+      {"D41", "D42", "D43", "D44"}
+     }], "\[NoBreak]", ")"}]}], ";"}], "\n", 
+ RowBox[{"Sys", "//", "MatrixForm"}]}], "Input",ExpressionUUID->"0cf331a4-\
+3557-7b4a-8aa8-b4e7e37107f4"],
+
+Cell["\<\
+The 4 detector readings of one acquisition, Sys . Waveplate . PolOut (a \
+column), and the same divided by their mean, like the data:\
+\>", "Text",ExpressionUUID->"c751f1ba-5d98-b747-90a8-a8b25a687402"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"Intensities", "=", 
+   RowBox[{"Sys", ".", "Waveplate", ".", "PolOut"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Inorm", "=", 
+   RowBox[{
+    RowBox[{"Flatten", "[", "Intensities", "]"}], "/", 
+    RowBox[{"Mean", "[", 
+     RowBox[{"Flatten", "[", "Intensities", "]"}], "]"}]}]}], ";"}], "\n", 
+ RowBox[{"Dimensions", "[", "Intensities", "]"}]}], "Input",ExpressionUUID->\
+"c8a0c4bc-99cf-784b-a7b2-fec7cb8ba16f"],
+
+Cell["\<\
+4. All 64 acquisitions, and a check with the instrument's numbers\
+\>", "Section",ExpressionUUID->"3c56acb3-9001-364e-b063-6f3f8c8a5d3b"],
+
+Cell["\<\
+The polarizer azimuths P1 to P7 are fitted; position 8 (+45\[Degree]) is the \
+reference and is held. The plate has its own azimuth at each of the 8 \
+orientations, W1 to W8 (as seen at LED 1), and this LED's axis offset Woff (0 \
+at LED 1) turns all of them together. Putting them in for Px and Wx gives the \
+model of all 64 acquisitions. The residuals carry the firmware's weight 0.9, \
+and FitDiff is the firmware's Fit Diff for one LED: the rms of the 256 \
+weighted residuals.\
+\>", "Text",ExpressionUUID->"cdd44f24-202b-a34a-8ca5-c1d42d74e090"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"PolAz", "=", 
+   RowBox[{"{", 
+    RowBox[{
+    "P1", ",", "P2", ",", "P3", ",", "P4", ",", "P5", ",", "P6", ",", "P7", ",",
+      "45"}], "}"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"PlateAz", "=", 
+   RowBox[{"{", 
+    RowBox[{
+    "W1", ",", "W2", ",", "W3", ",", "W4", ",", "W5", ",", "W6", ",", "W7", ",",
+      "W8"}], "}"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"ModelAll", "=", 
+   RowBox[{"Flatten", "[", 
+    RowBox[{
+     RowBox[{"Table", "[", 
+      RowBox[{
+       RowBox[{"Inorm", "/.", 
+        RowBox[{"{", 
+         RowBox[{
+          RowBox[{"Px", "->", 
+           RowBox[{"PolAz", "[", 
+            RowBox[{"[", "j", "]"}], "]"}]}], ",", 
+          RowBox[{"Wx", "->", 
+           RowBox[{
+            RowBox[{"PlateAz", "[", 
+             RowBox[{"[", "k", "]"}], "]"}], "+", "Woff"}]}]}], "}"}]}], ",", 
+       
+       RowBox[{"{", 
+        RowBox[{"k", ",", "8"}], "}"}], ",", 
+       RowBox[{"{", 
+        RowBox[{"j", ",", "8"}], "}"}]}], "]"}], ",", "1"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Residuals", "=", 
+   RowBox[{"Flatten", "[", 
+    RowBox[{"0.9", "*", 
+     RowBox[{"(", 
+      RowBox[{"Ynorm", "-", "ModelAll"}], ")"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"FitDiff", "=", 
+   RowBox[{"Sqrt", "[", 
+    RowBox[{
+     RowBox[{"Total", "[", 
+      RowBox[{"Residuals", "^", "2"}], "]"}], "/", 
+     RowBox[{"Length", "[", "Residuals", "]"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{"Length", "[", "Residuals", "]"}]}], "Input",ExpressionUUID->\
+"b4d15178-cc81-6246-a19f-7da8d28657de"],
+
+Cell["\<\
+Before fitting anything, put the instrument's values into the model. The Fit \
+Diff must come out as the instrument's own for this LED (second number); then \
+the model here is the firmware's.\
+\>", "Text",ExpressionUUID->"2a30ce57-adf5-b845-a31b-b8de9650eaa3"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"Dvars", "=", 
+   RowBox[{"{", 
+    RowBox[{
+    "D12", ",", "D13", ",", "D14", ",", "D21", ",", "D22", ",", "D23", ",", 
+     "D24", ",", "D31", ",", "D32", ",", "D33", ",", "D34", ",", "D41", ",", 
+     "D42", ",", "D43", ",", "D44"}], "}"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"InstValues", "=", 
+   RowBox[{"Join", "[", 
+    RowBox[{
+     RowBox[{"Thread", "[", 
+      RowBox[{"Dvars", "->", 
+       RowBox[{"Rest", "[", 
+        RowBox[{"Flatten", "[", "SysInst", "]"}], "]"}]}], "]"}], ",", 
+     RowBox[{"Thread", "[", 
+      RowBox[{
+       RowBox[{"{", 
+        RowBox[{
+        "P1", ",", "P2", ",", "P3", ",", "P4", ",", "P5", ",", "P6", ",", 
+         "P7"}], "}"}], "->", 
+       RowBox[{"PolAzInst", "[", 
+        RowBox[{"[", 
+         RowBox[{"1", ";;", "7"}], "]"}], "]"}]}], "]"}], ",", 
+     RowBox[{"Thread", "[", 
+      RowBox[{"PlateAz", "->", "PlateAzInst"}], "]"}], ",", 
+     RowBox[{"{", 
+      RowBox[{
+       RowBox[{"d", "->", "dInst"}], ",", 
+       RowBox[{"dia", "->", "diaInst"}], ",", 
+       RowBox[{"Woff", "->", "WoffInst"}], ",", 
+       RowBox[{"f30", "->", "f30Inst"}], ",", 
+       RowBox[{"f31", "->", "f31Inst"}], ",", 
+       RowBox[{"f32", "->", "f32Inst"}], ",", 
+       RowBox[{"f11", "->", "f11Inst"}], ",", 
+       RowBox[{"f12", "->", "f12Inst"}]}], "}"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{"{", 
+  RowBox[{
+   RowBox[{"FitDiff", "/.", "InstValues"}], ",", "FitDiffInst"}], 
+  "}"}]}], "Input",ExpressionUUID->"365dda4a-18ce-304e-aa8f-631ff358eeb7"],
+
+Cell["5. Starting values, without the standard calibration", "Section",ExpressionUUID->"697be1e6-3119-c741-b5a6-dda03b85fcb3"],
+
+Cell["\<\
+A nonlinear fit needs a starting point. The firmware takes Sys, the polarizer \
+azimuths and the source terms from the instrument's current (standard) \
+calibration, and searches a grid for the plate. Here nothing comes from the \
+standard calibration. The polarizer starts at its commanded angles, the small \
+terms at 0, and the plate from a grid: its first orientation's azimuth a0 (5\
+\[Degree] steps), its sense of rotation (the orientations are nominally 21.6\
+\[Degree] apart, one way or the other) and its retardance (the firmware's \
+nominal value for this LED, times 0.6, 0.9 or 1.2).\
+\>", "Text",ExpressionUUID->"632d535f-a9c1-b045-932d-fb650ab8844f"],
+
+Cell["\<\
+At each grid point Sys comes from a pseudoinverse. With the angles fixed, \
+each acquisition's incident state is a known column S, and the normalized \
+model is linear in Sys's 15 unknowns once the mean is multiplied out: (Sys . \
+S)_i \[Minus] Ynorm_i \[Times] mean(Sys . S) = 0 for detectors i = 1 to 4. \
+CoefficientArrays writes the 256 equations as A . x + b = 0, and x = \
+\[Minus]PseudoInverse[A] . b solves them by least squares. So the grid needs \
+no starting Sys at all.\
+\>", "Text",ExpressionUUID->"b7fed081-d7f5-ca4d-a09e-3fddc2f041e6"],
+
+Cell["\<\
+One choice the data can't make: two mirror images fit exactly equally well. \
+Turning every plate azimuth by 90\[Degree] while flipping the signs of Sys's \
+S3 column, of the source's S3 terms and of the diattenuation gives the same \
+readings (the second solution sees all circular light with the opposite \
+handedness). The instrument's convention picks one: Sys's S3 coefficient on \
+detector 4 is negative (D44 < 0), as in every FS-1 calibration. So the grid \
+keeps only points whose Sys does that; without it, every S3 measured with the \
+result would come out with the wrong sign.\
+\>", "Text",ExpressionUUID->"d5c80292-353a-e74b-a827-67c1f66cd744"],
+
+Cell["\<\
+First the 64 incident states, Waveplate . PolOut at each acquisition \
+(columns, still with the angles as symbols):\
+\>", "Text",ExpressionUUID->"4ce61984-9c9a-f142-bcfa-171db1a77b22"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"StatesSym", "=", 
+   RowBox[{"Flatten", "[", 
+    RowBox[{
+     RowBox[{"Table", "[", 
+      RowBox[{
+       RowBox[{
+        RowBox[{"(", 
+         RowBox[{"Waveplate", ".", "PolOut"}], ")"}], "/.", 
+        RowBox[{"{", 
+         RowBox[{
+          RowBox[{"Px", "->", 
+           RowBox[{"PolAz", "[", 
+            RowBox[{"[", "j", "]"}], "]"}]}], ",", 
+          RowBox[{"Wx", "->", 
+           RowBox[{
+            RowBox[{"PlateAz", "[", 
+             RowBox[{"[", "k", "]"}], "]"}], "+", "Woff"}]}]}], "}"}]}], ",", 
+       
+       RowBox[{"{", 
+        RowBox[{"k", ",", "8"}], "}"}], ",", 
+       RowBox[{"{", 
+        RowBox[{"j", ",", "8"}], "}"}]}], "]"}], ",", "1"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"ZeroTerms", "=", 
+   RowBox[{"{", 
+    RowBox[{
+     RowBox[{"f30", "->", "0"}], ",", 
+     RowBox[{"f31", "->", "0"}], ",", 
+     RowBox[{"f32", "->", "0"}], ",", 
+     RowBox[{"f11", "->", "0"}], ",", 
+     RowBox[{"f12", "->", "0"}], ",", 
+     RowBox[{"dia", "->", "0"}], ",", 
+     RowBox[{"Woff", "->", "0"}]}], "}"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"dNominal", "=", 
+   RowBox[{"-", 
+    RowBox[{"(", 
+     RowBox[{"110", "-", 
+      RowBox[{"10", "*", 
+       RowBox[{"(", 
+        RowBox[{"led", "-", "1"}], ")"}]}]}], ")"}]}]}], ";"}], "\n", 
+ RowBox[{"Dimensions", "[", "StatesSym", "]"}]}], "Input",ExpressionUUID->\
+"fdb4af8e-2dc9-6841-bace-978ea9501b28"],
+
+Cell["\<\
+The grid, 216 points: at each one the states with numbers in, Sys by the \
+pseudoinverse, the D44 < 0 check and the Fit Diff (a point that fails the \
+check gets Infinity). The best point (Fit Diff, a0, sense, retardance scale):\
+\
+\>", "Text",ExpressionUUID->"fac90e4d-c816-774e-a6ec-6953c79d11e3"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"GridFit", "=", 
+   RowBox[{"Flatten", "[", 
+    RowBox[{
+     RowBox[{"Table", "[", 
+      RowBox[{
+       RowBox[{
+        RowBox[{"Angles", "=", 
+         RowBox[{"Join", "[", 
+          RowBox[{
+           RowBox[{"Thread", "[", 
+            RowBox[{
+             RowBox[{"{", 
+              RowBox[{
+              "P1", ",", "P2", ",", "P3", ",", "P4", ",", "P5", ",", "P6", ",",
+                "P7"}], "}"}], "->", 
+             RowBox[{"{", 
+              RowBox[{
+               RowBox[{"-", "112.5"}], ",", 
+               RowBox[{"-", "90"}], ",", 
+               RowBox[{"-", "67.5"}], ",", 
+               RowBox[{"-", "45"}], ",", 
+               RowBox[{"-", "22.5"}], ",", "0", ",", "22.5"}], "}"}]}], "]"}],
+            ",", 
+           RowBox[{"Thread", "[", 
+            RowBox[{"PlateAz", "->", 
+             RowBox[{"a0", "+", 
+              RowBox[{"sense", "*", "21.6", "*", 
+               RowBox[{"{", 
+                RowBox[{
+                "0", ",", "1", ",", "2", ",", "3", ",", "4", ",", "5", ",", 
+                 "6", ",", "7"}], "}"}]}]}]}], "]"}], ",", 
+           RowBox[{"{", 
+            RowBox[{"d", "->", 
+             RowBox[{"scale", "*", "dNominal"}]}], "}"}]}], "]"}]}], ";", 
+        RowBox[{"StatesNum", "=", 
+         RowBox[{"StatesSym", "/.", 
+          RowBox[{"Join", "[", 
+           RowBox[{"Angles", ",", "ZeroTerms"}], "]"}]}]}], ";", 
+        RowBox[{"SysStates", "=", 
+         RowBox[{"Table", "[", 
+          RowBox[{
+           RowBox[{"Flatten", "[", 
+            RowBox[{"Sys", ".", 
+             RowBox[{"StatesNum", "[", 
+              RowBox[{"[", "q", "]"}], "]"}]}], "]"}], ",", 
+           RowBox[{"{", 
+            RowBox[{"q", ",", "64"}], "}"}]}], "]"}]}], ";", 
+        RowBox[{"Eqs", "=", 
+         RowBox[{"Flatten", "[", 
+          RowBox[{"Table", "[", 
+           RowBox[{
+            RowBox[{
+             RowBox[{"SysStates", "[", 
+              RowBox[{"[", "q", "]"}], "]"}], "-", 
+             RowBox[{
+              RowBox[{"Ynorm", "[", 
+               RowBox[{"[", "q", "]"}], "]"}], "*", 
+              RowBox[{"Mean", "[", 
+               RowBox[{"SysStates", "[", 
+                RowBox[{"[", "q", "]"}], "]"}], "]"}]}]}], ",", 
+            RowBox[{"{", 
+             RowBox[{"q", ",", "64"}], "}"}]}], "]"}], "]"}]}], ";", 
+        RowBox[{
+         RowBox[{"{", 
+          RowBox[{"b", ",", "A"}], "}"}], "=", 
+         RowBox[{"Normal", "[", 
+          RowBox[{"CoefficientArrays", "[", 
+           RowBox[{"Eqs", ",", "Dvars"}], "]"}], "]"}]}], ";", 
+        RowBox[{"Dlin", "=", 
+         RowBox[{"-", 
+          RowBox[{
+           RowBox[{"PseudoInverse", "[", "A", "]"}], ".", "b"}]}]}], ";", 
+        RowBox[{"SysG", "=", 
+         RowBox[{"Sys", "/.", 
+          RowBox[{"Thread", "[", 
+           RowBox[{"Dvars", "->", "Dlin"}], "]"}]}]}], ";", 
+        RowBox[{"ModelG", "=", 
+         RowBox[{"Table", "[", 
+          RowBox[{
+           RowBox[{
+            RowBox[{"Flatten", "[", 
+             RowBox[{"SysG", ".", 
+              RowBox[{"StatesNum", "[", 
+               RowBox[{"[", "q", "]"}], "]"}]}], "]"}], "/", 
+            RowBox[{"Mean", "[", 
+             RowBox[{"Flatten", "[", 
+              RowBox[{"SysG", ".", 
+               RowBox[{"StatesNum", "[", 
+                RowBox[{"[", "q", "]"}], "]"}]}], "]"}], "]"}]}], ",", 
+           RowBox[{"{", 
+            RowBox[{"q", ",", "64"}], "}"}]}], "]"}]}], ";", 
+        RowBox[{"FD", "=", 
+         RowBox[{"Sqrt", "[", 
+          RowBox[{"Mean", "[", 
+           RowBox[{"Flatten", "[", 
+            RowBox[{
+             RowBox[{"(", 
+              RowBox[{"0.9", "*", 
+               RowBox[{"(", 
+                RowBox[{"Ynorm", "-", "ModelG"}], ")"}]}], ")"}], "^", "2"}], 
+            "]"}], "]"}], "]"}]}], ";", 
+        RowBox[{"{", 
+         RowBox[{
+          RowBox[{"If", "[", 
+           RowBox[{
+            RowBox[{
+             RowBox[{"SysG", "[", 
+              RowBox[{"[", 
+               RowBox[{"4", ",", "4"}], "]"}], "]"}], "<", "0"}], ",", "FD", ",",
+             "Infinity"}], "]"}], ",", "a0", ",", "sense", ",", "scale", ",", 
+          "Dlin"}], "}"}]}], ",", 
+       RowBox[{"{", 
+        RowBox[{"a0", ",", 
+         RowBox[{"-", "90"}], ",", "85", ",", "5"}], "}"}], ",", 
+       RowBox[{"{", 
+        RowBox[{"sense", ",", 
+         RowBox[{"{", 
+          RowBox[{
+           RowBox[{"-", "1"}], ",", "1"}], "}"}]}], "}"}], ",", 
+       RowBox[{"{", 
+        RowBox[{"scale", ",", 
+         RowBox[{"{", 
+          RowBox[{"0.6", ",", "0.9", ",", "1.2"}], "}"}]}], "}"}]}], "]"}], ",",
+      "2"}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{
+   RowBox[{"{", 
+    RowBox[{
+    "FDbest", ",", "a0best", ",", "senseBest", ",", "scaleBest", ",", 
+     "DlinBest"}], "}"}], "=", 
+   RowBox[{"First", "[", 
+    RowBox[{"SortBy", "[", 
+     RowBox[{"GridFit", ",", "First"}], "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{"{", 
+  RowBox[{"FDbest", ",", "a0best", ",", "senseBest", ",", "scaleBest"}], 
+  "}"}]}], "Input",ExpressionUUID->"e09d1f31-4fcf-954a-b4df-4927c0614dd6"],
+
+Cell["\<\
+The starting values: the commanded polarizer angles, the plate from the best \
+grid point, Sys from its pseudoinverse, and the small terms at 0. Its Fit \
+Diff:\
+\>", "Text",ExpressionUUID->"0d0ba389-6c35-4a49-ac1c-85182dd85421"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"Start", "=", 
+   RowBox[{"Join", "[", 
+    RowBox[{
+     RowBox[{"Thread", "[", 
+      RowBox[{
+       RowBox[{"{", 
+        RowBox[{
+        "P1", ",", "P2", ",", "P3", ",", "P4", ",", "P5", ",", "P6", ",", 
+         "P7"}], "}"}], "->", 
+       RowBox[{"{", 
+        RowBox[{
+         RowBox[{"-", "112.5"}], ",", 
+         RowBox[{"-", "90"}], ",", 
+         RowBox[{"-", "67.5"}], ",", 
+         RowBox[{"-", "45"}], ",", 
+         RowBox[{"-", "22.5"}], ",", "0", ",", "22.5"}], "}"}]}], "]"}], ",", 
+     
+     RowBox[{"Thread", "[", 
+      RowBox[{"PlateAz", "->", 
+       RowBox[{"a0best", "+", 
+        RowBox[{"senseBest", "*", "21.6", "*", 
+         RowBox[{"{", 
+          RowBox[{
+          "0", ",", "1", ",", "2", ",", "3", ",", "4", ",", "5", ",", "6", ",",
+            "7"}], "}"}]}]}]}], "]"}], ",", 
+     RowBox[{"{", 
+      RowBox[{"d", "->", 
+       RowBox[{"scaleBest", "*", "dNominal"}]}], "}"}], ",", 
+     RowBox[{"Thread", "[", 
+      RowBox[{"Dvars", "->", "DlinBest"}], "]"}], ",", "ZeroTerms"}], "]"}]}],
+   ";"}], "\n", 
+ RowBox[{"FitDiff", "/.", "Start"}]}], "Input",ExpressionUUID->"195b6fbc-94fc-\
+c349-98de-6fb3521e7f53"],
+
+Cell["The starting system matrix, from the pseudoinverse:", "Text",ExpressionUUID->"a139c80e-099e-1446-a050-f87c7b0a22d8"],
+
+Cell[BoxData[
+ RowBox[{
+  RowBox[{"Sys", "/.", "Start"}], "//", "MatrixForm"}]], "Input",ExpressionUUI\
+D->"52c71450-9985-9b46-afc4-6dda7576f9fe"],
+
+Cell["\<\
+6. Fit, stage 1: the system matrix, the polarizer and the plate\
+\>", "Section",ExpressionUUID->"296ad5c6-b16d-0b49-9ce8-aa3efdb8e69e"],
+
+Cell["\<\
+Levenberg-Marquardt, as in the firmware. The angles enter through sines and \
+cosines, so they can't come out of a pseudoinverse; Sys is fitted together \
+with them. Stage 1 fits Sys (15 values), the polarizer azimuths P1 to P7, the \
+plate's 8 orientations W1 to W8 and its retardance d, with the small terms \
+still at 0. (The firmware's stage 1 fits only the plate, because its Sys and \
+polarizer start from the standard calibration; here they start from the grid, \
+so they are fitted from the start.)\
+\>", "Text",ExpressionUUID->"c60f6a22-02d1-7545-b51a-ab6063b827c6"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"Vars1", "=", 
+   RowBox[{"Join", "[", 
+    RowBox[{"Dvars", ",", 
+     RowBox[{"{", 
+      RowBox[{
+      "P1", ",", "P2", ",", "P3", ",", "P4", ",", "P5", ",", "P6", ",", 
+       "P7"}], "}"}], ",", "PlateAz", ",", 
+     RowBox[{"{", "d", "}"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"R1", "=", 
+   RowBox[{"Residuals", "/.", "ZeroTerms"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{
+   RowBox[{"{", 
+    RowBox[{"chi1", ",", "Sol1"}], "}"}], "=", 
+   RowBox[{"FindMinimum", "[", 
+    RowBox[{
+     RowBox[{"Total", "[", 
+      RowBox[{"R1", "^", "2"}], "]"}], ",", 
+     RowBox[{"Transpose", "[", 
+      RowBox[{"{", 
+       RowBox[{"Vars1", ",", 
+        RowBox[{"Vars1", "/.", "Start"}]}], "}"}], "]"}], ",", 
+     RowBox[{"Method", "->", "\"\<LevenbergMarquardt\>\""}], ",", 
+     RowBox[{"MaxIterations", "->", "500"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{"FitDiff", "/.", 
+  RowBox[{"Join", "[", 
+   RowBox[{"Sol1", ",", "ZeroTerms"}], "]"}]}]}], "Input",ExpressionUUID->\
+"821768d5-eb22-b84f-8a7c-b8eae8d8b2bc"],
+
+Cell["7. Fit, stage 2: everything", "Section",ExpressionUUID->"47fc5452-b7eb-4f40-a3f1-c0967994f40f"],
+
+Cell["\<\
+Now also the source terms (f30, f31, f32, f11, f12) and the plate's \
+diattenuation dia: 37 values from the 256 readings. At one LED the axis \
+offset Woff stays 0: it would only turn all 8 orientations together, which W1 \
+to W8 already do.\
+\>", "Text",ExpressionUUID->"60a44f4d-f261-9b45-9c7e-7208f32ded07"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"Vars2", "=", 
+   RowBox[{"Join", "[", 
+    RowBox[{"Vars1", ",", 
+     RowBox[{"{", 
+      RowBox[{
+      "f30", ",", "f31", ",", "f32", ",", "f11", ",", "f12", ",", "dia"}], 
+      "}"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"R2", "=", 
+   RowBox[{"Residuals", "/.", 
+    RowBox[{"Woff", "->", "0"}]}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{
+   RowBox[{"{", 
+    RowBox[{"chi2", ",", "Sol2"}], "}"}], "=", 
+   RowBox[{"FindMinimum", "[", 
+    RowBox[{
+     RowBox[{"Total", "[", 
+      RowBox[{"R2", "^", "2"}], "]"}], ",", 
+     RowBox[{"Transpose", "[", 
+      RowBox[{"{", 
+       RowBox[{"Vars2", ",", 
+        RowBox[{"Vars2", "/.", 
+         RowBox[{"Join", "[", 
+          RowBox[{"Sol1", ",", "ZeroTerms"}], "]"}]}]}], "}"}], "]"}], ",", 
+     RowBox[{"Method", "->", "\"\<LevenbergMarquardt\>\""}], ",", 
+     RowBox[{"MaxIterations", "->", "500"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Result", "=", 
+   RowBox[{"Append", "[", 
+    RowBox[{"Sol2", ",", 
+     RowBox[{"Woff", "->", "0"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{"FitDiff", "/.", "Result"}]}], "Input",ExpressionUUID->"9a2baae2-\
+ae78-be42-a509-6a42bdfe16b1"],
+
+Cell["8. The result, beside the instrument's", "Section",ExpressionUUID->"12d8723c-f853-5b45-84f8-b38eb40cf28c"],
+
+Cell["This LED's system matrix:", "Text",ExpressionUUID->"e80f2fea-f40e-c04a-a8aa-04c13fa936bf"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"SysFit", "=", 
+   RowBox[{"Sys", "/.", "Result"}]}], ";"}], "\n", 
+ RowBox[{"SysFit", "//", "MatrixForm"}]}], "Input",ExpressionUUID->"2c312170-\
+ca89-864a-bad4-c3c56bf13d7d"],
+
+Cell["\<\
+Its inverse, which turns 4 detector readings into a Stokes vector:\
+\>", "Text",ExpressionUUID->"aeb04a18-0224-014d-8fe7-98c81a351f93"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"SysFitInv", "=", 
+   RowBox[{"Inverse", "[", "SysFit", "]"}]}], ";"}], "\n", 
+ RowBox[{"SysFitInv", "//", "MatrixForm"}]}], "Input",ExpressionUUID->\
+"7bc4f582-3d37-d34f-b3aa-f7369498be11"],
+
+Cell["The system matrix minus the instrument's:", "Text",ExpressionUUID->"8cd277a6-dfff-fb4b-8eb6-8d51e89837ae"],
+
+Cell[BoxData[
+ RowBox[{
+  RowBox[{"SysFit", "-", "SysInst"}], "//", "MatrixForm"}]], "Input",Expressio\
+nUUID->"0166d525-5aff-fe4d-92a4-40a720c9408d"],
+
+Cell["\<\
+The polarizer azimuths P1 to P7: this notebook (first row) and the instrument \
+(second row). They differ a little, because here they come from this one LED \
+and in the instrument from all 8 together; the same holds for the plate \
+azimuths.\
+\>", "Text",ExpressionUUID->"032f1339-0dd1-6140-8167-c7388a67975d"],
+
+Cell[BoxData[
+ RowBox[{
+  RowBox[{"{", 
+   RowBox[{
+    RowBox[{
+     RowBox[{"{", 
+      RowBox[{
+      "P1", ",", "P2", ",", "P3", ",", "P4", ",", "P5", ",", "P6", ",", 
+       "P7"}], "}"}], "/.", "Result"}], ",", 
+    RowBox[{"PolAzInst", "[", 
+     RowBox[{"[", 
+      RowBox[{"1", ";;", "7"}], "]"}], "]"}]}], "}"}], "//", 
+  "MatrixForm"}]], "Input",ExpressionUUID->"35c74ee0-8ffa-674b-a053-\
+c5023518163a"],
+
+Cell["\<\
+The plate azimuths W1 to W8 (the instrument's with its axis offset for this \
+LED added):\
+\>", "Text",ExpressionUUID->"bfd77fbb-103a-f34a-ae17-23042c4ddc88"],
+
+Cell[BoxData[
+ RowBox[{
+  RowBox[{"{", 
+   RowBox[{
+    RowBox[{"PlateAz", "/.", "Result"}], ",", 
+    RowBox[{"PlateAzInst", "+", "WoffInst"}]}], "}"}], "//", 
+  "MatrixForm"}]], "Input",ExpressionUUID->"bf565f7a-b911-784a-924b-\
+7ccd9724142a"],
+
+Cell["\<\
+The retardance d, the diattenuation dia and the source terms f30, f31, f32, \
+f11, f12:\
+\>", "Text",ExpressionUUID->"f2a8f806-dd7e-5942-a707-816fbc163d1f"],
+
+Cell[BoxData[
+ RowBox[{
+  RowBox[{"{", 
+   RowBox[{
+    RowBox[{
+     RowBox[{"{", 
+      RowBox[{
+      "d", ",", "dia", ",", "f30", ",", "f31", ",", "f32", ",", "f11", ",", 
+       "f12"}], "}"}], "/.", "Result"}], ",", 
+    RowBox[{"{", 
+     RowBox[{
+     "dInst", ",", "diaInst", ",", "f30Inst", ",", "f31Inst", ",", "f32Inst", 
+      ",", "f11Inst", ",", "f12Inst"}], "}"}]}], "}"}], "//", 
+  "MatrixForm"}]], "Input",ExpressionUUID->"bc580ff7-5aeb-064c-a9a1-\
+e0c4dff1f905"],
+
+Cell["9. The exact check: the shared angles from the instrument", "Section",ExpressionUUID->"0584b7c4-b8d4-784a-9085-dbb5913b60aa"],
+
+Cell["\<\
+The firmware fits all 8 LEDs together, so the polarizer azimuths and the \
+plate orientations are shared: every LED's data pull on them. Fix them at the \
+instrument's values and fit only this LED's own values (Sys, retardance, \
+diattenuation, source terms, and at LEDs 2 to 8 the axis offset). That is the \
+instrument's fit restricted to this LED, so its numbers must come out as the \
+instrument's, to the digits it saved. The Fit Diff, this notebook's and the \
+instrument's:\
+\>", "Text",ExpressionUUID->"5151be70-cc9f-e64e-8a5d-5ae99cf5ed3c"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"SharedInst", "=", 
+   RowBox[{"Join", "[", 
+    RowBox[{
+     RowBox[{"Thread", "[", 
+      RowBox[{
+       RowBox[{"{", 
+        RowBox[{
+        "P1", ",", "P2", ",", "P3", ",", "P4", ",", "P5", ",", "P6", ",", 
+         "P7"}], "}"}], "->", 
+       RowBox[{"PolAzInst", "[", 
+        RowBox[{"[", 
+         RowBox[{"1", ";;", "7"}], "]"}], "]"}]}], "]"}], ",", 
+     RowBox[{"Thread", "[", 
+      RowBox[{"PlateAz", "->", "PlateAzInst"}], "]"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Vars3", "=", 
+   RowBox[{"Join", "[", 
+    RowBox[{"Dvars", ",", 
+     RowBox[{"{", 
+      RowBox[{
+      "d", ",", "f30", ",", "f31", ",", "f32", ",", "f11", ",", "f12", ",", 
+       "dia"}], "}"}], ",", 
+     RowBox[{"If", "[", 
+      RowBox[{
+       RowBox[{"led", ">", "1"}], ",", 
+       RowBox[{"{", "Woff", "}"}], ",", 
+       RowBox[{"{", "}"}]}], "]"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"R3", "=", 
+   RowBox[{"Residuals", "/.", 
+    RowBox[{"Join", "[", 
+     RowBox[{"SharedInst", ",", 
+      RowBox[{"If", "[", 
+       RowBox[{
+        RowBox[{"led", "==", "1"}], ",", 
+        RowBox[{"{", 
+         RowBox[{"Woff", "->", "0"}], "}"}], ",", 
+        RowBox[{"{", "}"}]}], "]"}]}], "]"}]}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{
+   RowBox[{"{", 
+    RowBox[{"chi3", ",", "Sol3"}], "}"}], "=", 
+   RowBox[{"FindMinimum", "[", 
+    RowBox[{
+     RowBox[{"Total", "[", 
+      RowBox[{"R3", "^", "2"}], "]"}], ",", 
+     RowBox[{"Transpose", "[", 
+      RowBox[{"{", 
+       RowBox[{"Vars3", ",", 
+        RowBox[{"Vars3", "/.", "Result"}]}], "}"}], "]"}], ",", 
+     RowBox[{"Method", "->", "\"\<LevenbergMarquardt\>\""}], ",", 
+     RowBox[{"MaxIterations", "->", "500"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Cal", "=", 
+   RowBox[{"Join", "[", 
+    RowBox[{"SharedInst", ",", "Sol3", ",", 
+     RowBox[{"If", "[", 
+      RowBox[{
+       RowBox[{"led", "==", "1"}], ",", 
+       RowBox[{"{", 
+        RowBox[{"Woff", "->", "0"}], "}"}], ",", 
+       RowBox[{"{", "}"}]}], "]"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{"{", 
+  RowBox[{
+   RowBox[{"FitDiff", "/.", "Cal"}], ",", "FitDiffInst"}], "}"}]}], "Input",Ex\
+pressionUUID->"c06867a8-09db-e342-88a9-4d4b79faecd9"],
+
+Cell["\<\
+The largest difference between this system matrix and the instrument's:\
+\>", "Text",ExpressionUUID->"7edf4fc9-6655-a048-ae8a-42ad98c90132"],
+
+Cell[BoxData[
+ RowBox[{"Max", "[", 
+  RowBox[{"Abs", "[", 
+   RowBox[{
+    RowBox[{"(", 
+     RowBox[{"Sys", "/.", "Cal"}], ")"}], "-", "SysInst"}], "]"}], 
+  "]"}]], "Input",ExpressionUUID->"6a45cab4-0b14-9a47-95e7-49e91602e9ae"],
+
+Cell["\<\
+The retardance d, the diattenuation dia, the source terms and the axis offset \
+Woff: this notebook (first row) and the instrument (second row):\
+\>", "Text",ExpressionUUID->"77a3e372-ffd3-ed47-84da-af964c570859"],
+
+Cell[BoxData[
+ RowBox[{
+  RowBox[{"{", 
+   RowBox[{
+    RowBox[{
+     RowBox[{"{", 
+      RowBox[{
+      "d", ",", "dia", ",", "f30", ",", "f31", ",", "f32", ",", "f11", ",", 
+       "f12", ",", "Woff"}], "}"}], "/.", "Cal"}], ",", 
+    RowBox[{"{", 
+     RowBox[{
+     "dInst", ",", "diaInst", ",", "f30Inst", ",", "f31Inst", ",", "f32Inst", 
+      ",", "f11Inst", ",", "f12Inst", ",", "WoffInst"}], "}"}]}], "}"}], "//",
+   "MatrixForm"}]], "Input",ExpressionUUID->"5ab58168-8f13-4341-9cdc-\
+7c735cf40cd4"],
+
+Cell["10. The brightness of each acquisition", "Section",ExpressionUUID->"5870c461-4922-6b42-9e69-57bcb3024509"],
+
+Cell["\<\
+The fit divided the brightness out, but a Mueller run compares acquisitions \
+with each other, so it needs it back. For each acquisition the model gives \
+the 4 readings for unit brightness, v = SysCal . (Waveplate . PolOut), a \
+column; the brightness is the number that best scales v onto the 4 raw \
+readings, c = PseudoInverse[v] . I, which is (v . I)/(v . v). The 64 values \
+are then scaled to mean 1. Rows: plate orientations 1 to 8; columns: \
+polarizer positions 1 to 8. Most of the variation is with the polarizer \
+position: the light reaching the polarizer is partly polarized, so the \
+polarizer passes more of it at some angles than at others.\
+\>", "Text",ExpressionUUID->"cbf24ca2-0d38-8c47-abd4-479ba9c80199"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"SysCal", "=", 
+   RowBox[{"Sys", "/.", "Cal"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"StatesCal", "=", 
+   RowBox[{"StatesSym", "/.", "Cal"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"cRaw", "=", 
+   RowBox[{"Table", "[", 
+    RowBox[{
+     RowBox[{
+      RowBox[{"(", 
+       RowBox[{
+        RowBox[{"PseudoInverse", "[", 
+         RowBox[{"SysCal", ".", 
+          RowBox[{"StatesCal", "[", 
+           RowBox[{"[", "q", "]"}], "]"}]}], "]"}], ".", 
+        RowBox[{"Iraw", "[", 
+         RowBox[{"[", "q", "]"}], "]"}]}], ")"}], "[", 
+      RowBox[{"[", "1", "]"}], "]"}], ",", 
+     RowBox[{"{", 
+      RowBox[{"q", ",", "64"}], "}"}]}], "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"c", "=", 
+   RowBox[{"cRaw", "/", 
+    RowBox[{"Mean", "[", "cRaw", "]"}]}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Partition", "[", 
+   RowBox[{"c", ",", "8"}], "]"}], "//", "MatrixForm"}]}], "Input",ExpressionU\
+UID->"886cdd1a-d3a0-4d4f-938c-76308fb37ef9"],
+
+Cell["The largest difference from the instrument's brightness:", "Text",ExpressionUUID->"4603adc3-1cd6-8442-ba7c-5a828b248997"],
+
+Cell[BoxData[
+ RowBox[{"Max", "[", 
+  RowBox[{"Abs", "[", 
+   RowBox[{
+    RowBox[{"Partition", "[", 
+     RowBox[{"c", ",", "8"}], "]"}], "-", "cInst"}], "]"}], "]"}]], "Input",Ex\
+pressionUUID->"dde0ba8a-f56d-9c4b-acac-2499a7ddeef5"],
+
+Cell["11. Use the calibration: the 16-element Mueller matrix", "Section",ExpressionUUID->"e9773995-daa0-974c-bbad-d1654834a112"],
+
+Cell["\<\
+A Mueller run does this for every acquisition. The light coming out of the \
+sample is measured: its Stokes vector is X = SysInv . I (I = the 4 raw \
+readings). The light going into the sample comes from the model: S = c \
+\[Times] the model's state. The 64 X's are the columns of StokesOutMeas and \
+the 64 S's are the columns of StokesInMod. The sample's Mueller matrix \
+connects them, StokesOutMeas = M . StokesInMod, so M = StokesOutMeas . \
+PseudoInverse[StokesInMod] (least squares over the acquisitions), divided by \
+M11.\
+\>", "Text",ExpressionUUID->"18541940-1454-c146-b480-0d6327cee8b1"],
+
+Cell["\<\
+Here the acquisitions are the calibration's own, with nothing in the beam, so \
+M must come out as the identity. That checks the arithmetic, not the \
+instrument: a real test is a separate Mueller run. The inverse system matrix:\
+\
+\>", "Text",ExpressionUUID->"741f2793-b418-9844-8a9d-87f1306e9b01"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"SysInv", "=", 
+   RowBox[{"Inverse", "[", "SysCal", "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"StokesOutMeas", "=", 
+   RowBox[{"SysInv", ".", 
+    RowBox[{"Transpose", "[", "Iraw", "]"}]}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"StokesInMod", "=", 
+   RowBox[{"Transpose", "[", 
+    RowBox[{"Table", "[", 
+     RowBox[{
+      RowBox[{
+       RowBox[{"c", "[", 
+        RowBox[{"[", "q", "]"}], "]"}], "*", 
+       RowBox[{"Flatten", "[", 
+        RowBox[{"StatesCal", "[", 
+         RowBox[{"[", "q", "]"}], "]"}], "]"}]}], ",", 
+      RowBox[{"{", 
+       RowBox[{"q", ",", "64"}], "}"}]}], "]"}], "]"}]}], ";"}], "\n", 
+ RowBox[{"SysInv", "//", "MatrixForm"}]}], "Input",ExpressionUUID->"7801b846-\
+8058-7447-879a-15a39935de51"],
+
+Cell["The Mueller matrix of air from all 64 acquisitions:", "Text",ExpressionUUID->"221a0295-1fb0-a047-b596-9fe18c47952b"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"MM", "=", 
+   RowBox[{"StokesOutMeas", ".", 
+    RowBox[{"PseudoInverse", "[", "StokesInMod", "]"}]}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"MM", "=", 
+   RowBox[{"MM", "/", 
+    RowBox[{"MM", "[", 
+     RowBox[{"[", 
+      RowBox[{"1", ",", "1"}], "]"}], "]"}]}]}], ";"}], "\n", 
+ RowBox[{"MM", "//", "MatrixForm"}]}], "Input",ExpressionUUID->"82e61609-5291-\
+6349-94ba-af972b65dbde"],
+
+Cell["Its largest difference from the identity:", "Text",ExpressionUUID->"f504a9b4-e732-0645-af75-7a35055d098f"],
+
+Cell[BoxData[
+ RowBox[{"Max", "[", 
+  RowBox[{"Abs", "[", 
+   RowBox[{"MM", "-", 
+    RowBox[{"IdentityMatrix", "[", "4", "]"}]}], "]"}], "]"}]], "Input",Expres\
+sionUUID->"c73862b7-758a-fc40-93e5-6621c05306ff"],
+
+Cell["\<\
+The default 16-element run uses 8 acquisitions: the polarizer at \[Minus]90\
+\[Degree], \[Minus]45\[Degree], 0\[Degree] and +45\[Degree] (positions 2, 4, \
+6, 8) at the calibration's best pair of plate orientations (BestPair, from \
+the file). Its Mueller matrix of air:\
+\>", "Text",ExpressionUUID->"1573e370-e76b-8f4d-99a4-ab3d5fe4c995"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"Use8", "=", 
+   RowBox[{"Flatten", "[", 
+    RowBox[{"Table", "[", 
+     RowBox[{
+      RowBox[{
+       RowBox[{"8", "*", 
+        RowBox[{"(", 
+         RowBox[{"k", "-", "1"}], ")"}]}], "+", "j"}], ",", 
+      RowBox[{"{", 
+       RowBox[{"k", ",", "BestPair"}], "}"}], ",", 
+      RowBox[{"{", 
+       RowBox[{"j", ",", 
+        RowBox[{"{", 
+         RowBox[{"2", ",", "4", ",", "6", ",", "8"}], "}"}]}], "}"}]}], "]"}],
+     "]"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"MM8", "=", 
+   RowBox[{
+    RowBox[{"StokesOutMeas", "[", 
+     RowBox[{"[", 
+      RowBox[{"All", ",", "Use8"}], "]"}], "]"}], ".", 
+    RowBox[{"PseudoInverse", "[", 
+     RowBox[{"StokesInMod", "[", 
+      RowBox[{"[", 
+       RowBox[{"All", ",", "Use8"}], "]"}], "]"}], "]"}]}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"MM8", "=", 
+   RowBox[{"MM8", "/", 
+    RowBox[{"MM8", "[", 
+     RowBox[{"[", 
+      RowBox[{"1", ",", "1"}], "]"}], "]"}]}]}], ";"}], "\n", 
+ RowBox[{"MM8", "//", "MatrixForm"}]}], "Input",ExpressionUUID->"8677eefb-\
+b3f6-4a4f-92b8-8d06134b54c2"],
+
+Cell["Its largest difference from the identity:", "Text",ExpressionUUID->"41d8a8f7-d6d0-2842-bdf0-dac00c99f195"],
+
+Cell[BoxData[
+ RowBox[{"Max", "[", 
+  RowBox[{"Abs", "[", 
+   RowBox[{"MM8", "-", 
+    RowBox[{"IdentityMatrix", "[", "4", "]"}]}], "]"}], "]"}]], "Input",Expres\
+sionUUID->"833ca7b0-8786-1248-8fa1-9e2068d5ea5b"],
+
+Cell["12. (Optional) Uncertainties, as the instrument prints them", "Section",ExpressionUUID->"8933ca71-d5ee-4947-80a4-d87c1eef12d3"],
+
+Cell["\<\
+The instrument prints 1.65 standard deviations (90 %) from the fit's \
+curvature: covariance = (J\:1d40 J)^-1 \[Times] \[CapitalSigma] r\.b2 / \
+(values \[Minus] parameters), with J the residuals' derivatives. Its residual \
+level is the average over all 8 LEDs; here it is this LED's own (at 369 nm \
+about twice the average), so these come out larger at the UV LED and smaller \
+at the others. Columns: the parameter, its value from step 7, its 90 % \
+uncertainty.\
+\>", "Text",ExpressionUUID->"8632f7d6-186a-aa45-b810-eed449edc38d"],
+
+Cell[BoxData[{
+ RowBox[{
+  RowBox[{"J", "=", 
+   RowBox[{
+    RowBox[{"D", "[", 
+     RowBox[{"R2", ",", 
+      RowBox[{"{", "Vars2", "}"}]}], "]"}], "/.", "Sol2"}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Cov", "=", 
+   RowBox[{
+    RowBox[{"Inverse", "[", 
+     RowBox[{
+      RowBox[{"Transpose", "[", "J", "]"}], ".", "J"}], "]"}], "*", 
+    RowBox[{
+     RowBox[{"Total", "[", 
+      RowBox[{
+       RowBox[{"(", 
+        RowBox[{"R2", "/.", "Sol2"}], ")"}], "^", "2"}], "]"}], "/", 
+     RowBox[{"(", 
+      RowBox[{
+       RowBox[{"Length", "[", "R2", "]"}], "-", 
+       RowBox[{"Length", "[", "Vars2", "]"}]}], ")"}]}]}]}], ";"}], "\n", 
+ RowBox[{
+  RowBox[{"Transpose", "[", 
+   RowBox[{"{", 
+    RowBox[{"Vars2", ",", 
+     RowBox[{"Vars2", "/.", "Sol2"}], ",", 
+     RowBox[{"1.65", "*", 
+      RowBox[{"Sqrt", "[", 
+       RowBox[{"Diagonal", "[", "Cov", "]"}], "]"}]}]}], "}"}], "]"}], "//", 
+  "MatrixForm"}]}], "Input",ExpressionUUID->"99424008-138b-e847-b253-\
+6febb5c193d1"]
+},
+WindowTitle->"Source waveplate calibration, one LED",
+CellContext->Notebook,
+FrontEndVersion->"15.0 for Microsoft Windows (64-bit) (July 2, 2026)",
+StyleDefinitions->"Default.nb",
+ExpressionUUID->"14e18272-5e31-554a-8e7d-9c56c755b76f"
+]
+(* End of Notebook Content *)
+
+(* Internal cache information *)
+(*CellTagsOutline
+CellTagsIndex->{}
+*)
+(*CellTagsIndex
+CellTagsIndex->{}
+*)
+(*NotebookFileOutline
+Notebook[{
+Cell[605, 21, 120, 0, 70, "Title",ExpressionUUID->"3a21cb8f-b68a-6043-9440-c42c9a10c9d5"],
+Cell[728, 23, 157, 2, 70, "Subtitle",ExpressionUUID->"453dba82-a722-b24b-9f42-7d517acbdee3"],
+Cell[886, 27, 611, 8, 70, "Text",ExpressionUUID->"975d7ea8-b1cb-5b42-b414-2f8c68797033"],
+Cell[1492, 37, 633, 9, 70, "Text",ExpressionUUID->"3f6044b9-ee1d-8240-923f-de23ac775b7f"],
+Cell[2119, 48, 620, 10, 70, "Input",ExpressionUUID->"28fe3389-d09f-2f46-b428-bfdf15ffe579"],
+Cell[2732, 60, 90, 0, 70, "Section",ExpressionUUID->"adb2b35b-5bb4-694d-b589-379deecff025"],
+Cell[2825, 62, 360, 5, 70, "Text",ExpressionUUID->"94ce040d-1a47-8740-8d19-91672ba46227"],
+Cell[3183, 69, 698, 20, 70, "Input",ExpressionUUID->"123e28c0-08a0-f943-aaef-6c4ba460121c"],
+Cell[3864, 91, 90, 0, 70, "Section",ExpressionUUID->"b950efa8-d54a-d742-84cc-2c5ae7a05b7b"],
+Cell[3957, 93, 472, 7, 70, "Text",ExpressionUUID->"c3398a22-528b-2849-9a35-f1a4d0b37877"],
+Cell[4425, 102, 416, 12, 70, "Input",ExpressionUUID->"a181ab8a-cab1-e548-ad20-dd2991865dab"],
+Cell[4832, 116, 231, 3, 70, "Text",ExpressionUUID->"d4c96882-350f-584b-8b85-169fa9afd2d7"],
+Cell[5063, 121, 304, 8, 70, "Input",ExpressionUUID->"d2f1f9be-717c-474e-8977-b593629bc7cf"],
+Cell[5362, 131, 290, 4, 70, "Text",ExpressionUUID->"abfcf716-33ac-a14c-afc3-db71c7d0a456"],
+Cell[5651, 137, 573, 17, 70, "Input",ExpressionUUID->"2e365783-e392-3241-b252-8fcfac17344d"],
+Cell[6210, 156, 438, 6, 70, "Text",ExpressionUUID->"1b054754-f49b-6149-b80f-97ab6936b9d4"],
+Cell[6645, 164, 6008, 174, 70, "Input",ExpressionUUID->"7075dae8-46ae-a24a-83be-1bb54c40a78d"],
+Cell[12482, 340, 97, 0, 70, "Section",ExpressionUUID->"ef3744ec-c322-2d4f-9784-02fd1e5b1f76"],
+Cell[12582, 342, 410, 6, 70, "Text",ExpressionUUID->"a9a429e5-8d5b-a046-a106-25926dc89dd9"],
+Cell[12989, 350, 105, 0, 70, "Text",ExpressionUUID->"e7d0aeb8-98e6-144a-a296-db4a1c8cd846"],
+Cell[13097, 352, 306, 10, 70, "Input",ExpressionUUID->"47c60d5d-fa02-1642-82a3-a91138d71194"],
+Cell[13396, 364, 220, 3, 70, "Text",ExpressionUUID->"7611814a-6777-8140-b55e-c2a0787d9796"],
+Cell[13616, 369, 1106, 32, 70, "Input",ExpressionUUID->"1da1f892-da85-364d-94a6-b39219095179"],
+Cell[14693, 403, 535, 7, 70, "Text",ExpressionUUID->"33f370e6-6beb-7a41-a13d-6ef1f940bd1a"],
+Cell[15224, 412, 1019, 31, 70, "Input",ExpressionUUID->"b78157b8-bb16-a44e-a68d-9754c26b490a"],
+Cell[16215, 445, 641, 9, 70, "Text",ExpressionUUID->"f23cdd0f-5671-024a-ad55-bca19bfa7158"],
+Cell[16850, 456, 2488, 75, 70, "Input",ExpressionUUID->"f40bd34c-e26a-8f4b-aef4-8fc883e61a3b"],
+Cell[19266, 533, 258, 4, 70, "Text",ExpressionUUID->"b1b4c110-2b49-cc4f-9ec0-989861a6ebd4"],
+Cell[19523, 539, 390, 10, 70, "Input",ExpressionUUID->"0cf331a4-3557-7b4a-8aa8-b4e7e37107f4"],
+Cell[19906, 551, 215, 3, 70, "Text",ExpressionUUID->"c751f1ba-5d98-b747-90a8-a8b25a687402"],
+Cell[20121, 556, 458, 11, 70, "Input",ExpressionUUID->"c8a0c4bc-99cf-784b-a7b2-fec7cb8ba16f"],
+Cell[20571, 569, 149, 2, 70, "Section",ExpressionUUID->"3c56acb3-9001-364e-b063-6f3f8c8a5d3b"],
+Cell[20721, 573, 569, 8, 70, "Text",ExpressionUUID->"cdd44f24-202b-a34a-8ca5-c1d42d74e090"],
+Cell[21285, 583, 1612, 48, 70, "Input",ExpressionUUID->"b4d15178-cc81-6246-a19f-7da8d28657de"],
+Cell[22852, 633, 275, 4, 70, "Text",ExpressionUUID->"2a30ce57-adf5-b845-a31b-b8de9650eaa3"],
+Cell[23126, 639, 1575, 40, 70, "Input",ExpressionUUID->"365dda4a-18ce-304e-aa8f-631ff358eeb7"],
+Cell[24664, 681, 126, 0, 70, "Section",ExpressionUUID->"697be1e6-3119-c741-b5a6-dda03b85fcb3"],
+Cell[24793, 683, 682, 9, 70, "Text",ExpressionUUID->"632d535f-a9c1-b045-932d-fb650ab8844f"],
+Cell[25469, 694, 568, 8, 70, "Text",ExpressionUUID->"b7fed081-d7f5-ca4d-a09e-3fddc2f041e6"],
+Cell[26032, 704, 675, 9, 70, "Text",ExpressionUUID->"d5c80292-353a-e74b-a827-67c1f66cd744"],
+Cell[26701, 715, 197, 3, 70, "Text",ExpressionUUID->"4ce61984-9c9a-f142-bcfa-171db1a77b22"],
+Cell[26898, 720, 1479, 44, 70, "Input",ExpressionUUID->"fdb4af8e-2dc9-6841-bace-978ea9501b28"],
+Cell[28336, 766, 314, 5, 70, "Text",ExpressionUUID->"fac90e4d-c816-774e-a6ec-6953c79d11e3"],
+Cell[28648, 773, 5243, 137, 70, "Input",ExpressionUUID->"e09d1f31-4fcf-954a-b4df-4927c0614dd6"],
+Cell[33757, 912, 243, 4, 70, "Text",ExpressionUUID->"0d0ba389-6c35-4a49-ac1c-85182dd85421"],
+Cell[33999, 918, 1225, 34, 70, "Input",ExpressionUUID->"195b6fbc-94fc-c349-98de-6fb3521e7f53"],
+Cell[35193, 954, 122, 0, 70, "Text",ExpressionUUID->"a139c80e-099e-1446-a050-f87c7b0a22d8"],
+Cell[35318, 956, 149, 3, 70, "Input",ExpressionUUID->"52c71450-9985-9b46-afc4-6dda7576f9fe"],
+Cell[35467, 961, 147, 2, 70, "Section",ExpressionUUID->"296ad5c6-b16d-0b49-9ce8-aa3efdb8e69e"],
+Cell[35615, 965, 593, 8, 70, "Text",ExpressionUUID->"c60f6a22-02d1-7545-b51a-ab6063b827c6"],
+Cell[36203, 975, 1084, 30, 70, "Input",ExpressionUUID->"821768d5-eb22-b84f-8a7c-b8eae8d8b2bc"],
+Cell[37260, 1007, 101, 0, 70, "Section",ExpressionUUID->"47fc5452-b7eb-4f40-a3f1-c0967994f40f"],
+Cell[37364, 1009, 325, 5, 70, "Text",ExpressionUUID->"60a44f4d-f261-9b45-9c7e-7208f32ded07"],
+Cell[37687, 1016, 1215, 35, 70, "Input",ExpressionUUID->"9a2baae2-ae78-be42-a509-6a42bdfe16b1"],
+Cell[38870, 1053, 112, 0, 70, "Section",ExpressionUUID->"12d8723c-f853-5b45-84f8-b38eb40cf28c"],
+Cell[38985, 1055, 96, 0, 70, "Text",ExpressionUUID->"e80f2fea-f40e-c04a-a8aa-04c13fa936bf"],
+Cell[39084, 1057, 216, 5, 70, "Input",ExpressionUUID->"2c312170-ca89-864a-bad4-c3c56bf13d7d"],
+Cell[39298, 1064, 147, 2, 70, "Text",ExpressionUUID->"aeb04a18-0224-014d-8fe7-98c81a351f93"],
+Cell[39446, 1068, 230, 5, 70, "Input",ExpressionUUID->"7bc4f582-3d37-d34f-b3aa-f7369498be11"],
+Cell[39674, 1075, 112, 0, 70, "Text",ExpressionUUID->"8cd277a6-dfff-fb4b-8eb6-8d51e89837ae"],
+Cell[39789, 1077, 153, 3, 70, "Input",ExpressionUUID->"0166d525-5aff-fe4d-92a4-40a720c9408d"],
+Cell[39942, 1082, 326, 5, 70, "Text",ExpressionUUID->"032f1339-0dd1-6140-8167-c7388a67975d"],
+Cell[40266, 1089, 427, 13, 70, "Input",ExpressionUUID->"35c74ee0-8ffa-674b-a053-c5023518163a"],
+Cell[40683, 1104, 171, 3, 70, "Text",ExpressionUUID->"bfd77fbb-103a-f34a-ae17-23042c4ddc88"],
+Cell[40854, 1109, 252, 7, 70, "Input",ExpressionUUID->"bf565f7a-b911-784a-924b-7ccd9724142a"],
+Cell[41102, 1118, 169, 3, 70, "Text",ExpressionUUID->"f2a8f806-dd7e-5942-a707-816fbc163d1f"],
+Cell[41271, 1123, 495, 14, 70, "Input",ExpressionUUID->"bc580ff7-5aeb-064c-a9a1-e0c4dff1f905"],
+Cell[41755, 1139, 131, 0, 70, "Section",ExpressionUUID->"0584b7c4-b8d4-784a-9085-dbb5913b60aa"],
+Cell[41889, 1141, 567, 8, 70, "Text",ExpressionUUID->"5151be70-cc9f-e64e-8a5d-5ae99cf5ed3c"],
+Cell[42451, 1151, 2292, 67, 70, "Input",ExpressionUUID->"c06867a8-09db-e342-88a9-4d4b79faecd9"],
+Cell[44679, 1220, 152, 2, 70, "Text",ExpressionUUID->"7edf4fc9-6655-a048-ae8a-42ad98c90132"],
+Cell[44832, 1224, 236, 6, 70, "Input",ExpressionUUID->"6a45cab4-0b14-9a47-95e7-49e91602e9ae"],
+Cell[45065, 1232, 226, 3, 70, "Text",ExpressionUUID->"77a3e372-ffd3-ed47-84da-af964c570859"],
+Cell[45291, 1237, 522, 14, 70, "Input",ExpressionUUID->"5ab58168-8f13-4341-9cdc-7c735cf40cd4"],
+Cell[45802, 1253, 112, 0, 70, "Section",ExpressionUUID->"5870c461-4922-6b42-9e69-57bcb3024509"],
+Cell[45917, 1255, 746, 10, 70, "Text",ExpressionUUID->"cbf24ca2-0d38-8c47-abd4-479ba9c80199"],
+Cell[46656, 1267, 1004, 30, 70, "Input",ExpressionUUID->"886cdd1a-d3a0-4d4f-938c-76308fb37ef9"],
+Cell[47633, 1299, 127, 0, 70, "Text",ExpressionUUID->"4603adc3-1cd6-8442-ba7c-5a828b248997"],
+Cell[47763, 1301, 241, 6, 70, "Input",ExpressionUUID->"dde0ba8a-f56d-9c4b-acac-2499a7ddeef5"],
+Cell[48001, 1309, 128, 0, 70, "Section",ExpressionUUID->"e9773995-daa0-974c-bbad-d1654834a112"],
+Cell[48132, 1311, 618, 9, 70, "Text",ExpressionUUID->"18541940-1454-c146-b480-0d6327cee8b1"],
+Cell[48744, 1322, 314, 5, 70, "Text",ExpressionUUID->"741f2793-b418-9844-8a9d-87f1306e9b01"],
+Cell[49056, 1329, 788, 22, 70, "Input",ExpressionUUID->"7801b846-8058-7447-879a-15a39935de51"],
+Cell[49825, 1353, 122, 0, 70, "Text",ExpressionUUID->"221a0295-1fb0-a047-b596-9fe18c47952b"],
+Cell[49950, 1355, 432, 12, 70, "Input",ExpressionUUID->"82e61609-5291-6349-94ba-af972b65dbde"],
+Cell[50373, 1369, 112, 0, 70, "Text",ExpressionUUID->"f504a9b4-e732-0645-af75-7a35055d098f"],
+Cell[50488, 1371, 216, 5, 70, "Input",ExpressionUUID->"c73862b7-758a-fc40-93e5-6621c05306ff"],
+Cell[50702, 1378, 354, 5, 70, "Text",ExpressionUUID->"1573e370-e76b-8f4d-99a4-ab3d5fe4c995"],
+Cell[51054, 1385, 1112, 34, 70, "Input",ExpressionUUID->"8677eefb-b3f6-4a4f-92b8-8d06134b54c2"],
+Cell[52135, 1421, 112, 0, 70, "Text",ExpressionUUID->"41d8a8f7-d6d0-2842-bdf0-dac00c99f195"],
+Cell[52250, 1423, 217, 5, 70, "Input",ExpressionUUID->"833ca7b0-8786-1248-8fa1-9e2068d5ea5b"],
+Cell[52465, 1430, 133, 0, 70, "Section",ExpressionUUID->"8933ca71-d5ee-4947-80a4-d87c1eef12d3"],
+Cell[52601, 1432, 553, 8, 70, "Text",ExpressionUUID->"8632f7d6-186a-aa45-b810-eed449edc38d"],
+Cell[53149, 1442, 1020, 31, 70, "Input",ExpressionUUID->"99424008-138b-e847-b253-6febb5c193d1"]
+}
+]
+*)
+
+(* End of internal cache information *)
