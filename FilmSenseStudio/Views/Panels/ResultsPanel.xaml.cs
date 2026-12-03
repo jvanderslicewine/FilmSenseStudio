@@ -736,10 +736,12 @@ public sealed partial class ResultsPanel : UserControl
         // ---- plots: the n,k range the error bars allow, and thickness uniqueness (none for the overall MSA grade) ----
         if (plots)
         {
+        // No negative top margin: this column starts at the top edge of the dialog's ScrollViewer, which clips whatever
+        // is drawn above it (at -10 the upper part of the heading was cut off).
         right.Children.Add(new TextBlock
         {
             Text = "Model Sensitivity", FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -10, 0, -4),
+            HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, -4),
         });
         foreach (var b in report.NkBands ?? Array.Empty<FilmSenseStudio.Analysis.NkBand>())
             right.Children.Add(NkBandPlot(b));

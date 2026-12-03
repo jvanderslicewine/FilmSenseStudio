@@ -5090,8 +5090,9 @@ public sealed partial class AnalysisSession
         {
             Criterion = "Unsupported terms", PassText = "none",
             Requirement = "else B",
-            Info = "An optional term (roughness, grading, non-uniformity, backside, an oscillator, Cauchy C…) whose value is " +
-                   $"under {ModelReportMath.DeterminedRatio:0}× its error bar and whose removal costs little RMSE: it only absorbs noise.",
+            Info = "An optional term (roughness, grading, non-uniformity, backside, an oscillator, Cauchy C…) the data does not " +
+                   $"support: its value is under {ModelReportMath.DeterminedRatio:0}× its error bar and its removal costs little RMSE, " +
+                   "or the fit is as good or better without it.",
         });
         var limit = Row("limit", () => new CheckRow
         {
@@ -6423,10 +6424,16 @@ public sealed partial class AnalysisSession
             rig.Restore(baseline);
             if (ModelReportMath.RemovalIsFree(baseMse, removed))
             {
+                // "Free" has no lower limit: past the gate downward the fit is BETTER without the term (one fixed at a
+                // value the data contradicts: non-uniformity held at 3 % gave RMSE 23.76 → 2.23), and the text says so.
+                bool better = removed < baseMse * (1.0 - ModelReportMath.OccamRemoveGate);
                 findings.Add(new ModelFinding(ReportCategory.Completeness, 1,
                     $"Unjustified complexity: {what}",
-                    $"Removing it barely changes the fit (RMSE {baseMse:F2} → {removed:F2}) — the data does not " +
-                    "support it, and unsupported complexity absorbs noise into meaningless parameters.", action)
+                    better
+                        ? $"Removing it improves the fit (RMSE {baseMse:F2} → {removed:F2}) — the data does not " +
+                          "support it at its present value."
+                        : $"Removing it barely changes the fit (RMSE {baseMse:F2} → {removed:F2}) — the data does not " +
+                          "support it, and unsupported complexity absorbs noise into meaningless parameters.", action)
                 {
                     Measured = $"{what} (removal {(baseMse > 0 ? removed / baseMse - 1 : 0):+0%;-0%})",
                 });
@@ -10799,11 +10806,12 @@ public sealed partial class AnalysisSession
 
     /// <summary>Append-only review log so EVERY step (manual or automated) - each fit, extraction,
     /// oscillator-editor apply, layer/material change or manual parameter edit - is persisted to disk
-    /// with its full model and MSE, for offline review. Path:
-    /// %LOCALAPPDATA%\FilmSenseStudio\session_steps.jsonl. Delete the file to start a fresh log.</summary>
-    private static readonly string StepLogPath = System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "FilmSenseStudio", "session_steps.jsonl");
+    /// with its full model and MSE, for offline review. Path: session_steps.jsonl in the host's local data folder
+    /// (<see cref="AppPaths.LocalDataFolder"/>, read at each write: a host sets it after the engine has loaded).
+    /// The packaged Windows app keeps it in the LocalState folder of its package under %LOCALAPPDATA%\Packages,
+    /// beside FilmSenseStudio.log; an unpackaged run keeps it in %LOCALAPPDATA%\FilmSenseStudio.
+    /// Delete the file to start a fresh log.</summary>
+    private static string StepLogPath => System.IO.Path.Combine(AppPaths.LocalDataFolder, "session_steps.jsonl");
 
     private string _lastLoggedJson = string.Empty;
 
@@ -10829,11 +10837,12 @@ public sealed partial class AnalysisSession
                 Formatting.None);
             lock (StepLogLock)
             {
-                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(StepLogPath)!);
-                var info = new System.IO.FileInfo(StepLogPath);
+                string path = StepLogPath;   // once per write: the folder is the host's to change
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                var info = new System.IO.FileInfo(path);
                 if (info.Exists && info.Length > StepLogMaxBytes)
-                    System.IO.File.Move(StepLogPath, System.IO.Path.ChangeExtension(StepLogPath, ".1.jsonl"), overwrite: true);
-                System.IO.File.AppendAllText(StepLogPath, rec + Environment.NewLine);
+                    System.IO.File.Move(path, System.IO.Path.ChangeExtension(path, ".1.jsonl"), overwrite: true);
+                System.IO.File.AppendAllText(path, rec + Environment.NewLine);
             }
         }
         catch
