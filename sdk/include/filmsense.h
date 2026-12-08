@@ -210,6 +210,19 @@ FS_API int FS_CALL fs_fit_json(fs_handle fit, char* buf, int len);
    measured points sit on it when the fit is good). Returns the number of points (about 400). */
 FS_API int FS_CALL fs_smooth_curve(fs_handle model, fs_handle measurement, int angle_index, double* wavelengths,
                                    double* n, double* c, double* s, int len);
+/* FS Studio's Raw NK Fit: fits the n and k of layer `layer` (the substrate 0, the films 1, 2, ... upward; not the
+   roughness layer) at each measured wavelength, with its thickness and everything else in the model held. The layer's
+   material becomes the fitted table. With LED data the n and k at the measured wavelengths are fitted against the data
+   averaged over each LED's band, started from the layer's own values there; between the measured wavelengths the
+   fitted layer is a smooth curve through them. A finely tabulated layer (reference n and k) keeps its own shape
+   between them, so a table that already describes the film stays as it is. The model's options (depolarization in the
+   fit among them) are used as they are set. Start from a model whose layer is close, such as a fitted dispersion
+   model. verbose receives short progress lines, or NULL. Returns an n,k fit result handle. */
+FS_API fs_handle FS_CALL fs_fit_nk(fs_handle model, fs_handle measurement, int layer, fs_verbose_fn verbose);
+/* The n,k fit's RMSE (after the fit). */
+FS_API double FS_CALL fs_nk_fit_rmse(fs_handle nk_fit);
+/* The fitted n and k at each measured wavelength (nm). Returns the number of wavelengths. */
+FS_API int FS_CALL fs_nk_fit_values(fs_handle nk_fit, double* wavelengths, double* n, double* k, int len);
 
 /* ---- the AI fit -------------------------------------------------------------------------------------------------- */
 

@@ -684,6 +684,7 @@ public sealed partial class GraphsPanel : UserControl
         MainPlot.Visibility = spectral ? Visibility.Visible : Visibility.Collapsed;
         NkPlot.Visibility = nk ? Visibility.Visible : Visibility.Collapsed;
         NkChannelCombo.Visibility = nk ? Visibility.Visible : Visibility.Collapsed;
+        NkWavelengthCombo.Visibility = nk ? Visibility.Visible : Visibility.Collapsed;
         DynamicPlot.Visibility = dynamic ? Visibility.Visible : Visibility.Collapsed;
         bool lineScan = map && _session.CurrentMap?.IsLineScan == true;
         WaferMapPlot.Visibility = map && !lineScan ? Visibility.Visible : Visibility.Collapsed;
@@ -1485,6 +1486,12 @@ public sealed partial class GraphsPanel : UserControl
     {
         if (_vm == null) return;
         _vm.NkChannelMode = NkChannelCombo.SelectedIndex;   // VM raises SeriesInvalidated -> RefreshPlots
+    }
+
+    private void NkWavelengthCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_vm == null) return;
+        _vm.NkWavelengthMode = NkWavelengthCombo.SelectedIndex;   // VM raises SeriesInvalidated -> RefreshPlots
     }
 
     /// <summary>Zoom extents for the plot on screen only: the main plot's X range is the fit window, so a hidden main plot

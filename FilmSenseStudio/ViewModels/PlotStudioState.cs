@@ -86,11 +86,12 @@ public static class PlotStudioState
     /// nothing rewrites them in place — so mementos are cheap.</summary>
     private sealed record RowSnap(
         StudioSeriesModel Row, string Name, Windows.UI.Color Color, PlotLineStyle LineStyle,
-        bool IsDashed, double Thickness, string YAxisId, bool Visible, List<PlotSeries> Trendlines);
+        bool IsDashed, bool IsScatter, double Thickness, double MarkerSize, string YAxisId, bool Visible,
+        List<PlotSeries> Trendlines);
 
     private static object CaptureUndoState() => Series
         .Select(m => new RowSnap(m, m.Series.Name, m.Series.Color, m.Series.LineStyle,
-            m.Series.IsDashed, m.Series.Thickness, m.Series.YAxisId, m.Visible,
+            m.Series.IsDashed, m.Series.IsScatter, m.Series.Thickness, m.Series.MarkerSize, m.Series.YAxisId, m.Visible,
             new List<PlotSeries>(m.Trendlines)))
         .ToList();
 
@@ -104,7 +105,9 @@ public static class PlotStudioState
             s.Row.Series.Color = s.Color;
             s.Row.Series.LineStyle = s.LineStyle;
             s.Row.Series.IsDashed = s.IsDashed;
+            s.Row.Series.IsScatter = s.IsScatter;
             s.Row.Series.Thickness = s.Thickness;
+            s.Row.Series.MarkerSize = s.MarkerSize;
             s.Row.Series.YAxisId = s.YAxisId;
             s.Row.Visible = s.Visible;
             s.Row.Trendlines.Clear();

@@ -141,6 +141,9 @@ _f = {
     "fs_fit_json": (C.c_int, _H, *_TEXT),
     "fs_fit_covariance": (C.c_int, _H, _PD, C.c_int),
     "fs_smooth_curve": (C.c_int, _H, _H, C.c_int, _PD, _PD, _PD, _PD, C.c_int),
+    "fs_fit_nk": (_H, _H, _H, C.c_int, _VERBOSE),
+    "fs_nk_fit_rmse": (_D, _H),
+    "fs_nk_fit_values": (C.c_int, _H, _PD, _PD, _PD, C.c_int),
     "fs_ai_fit": (_H, _H, _S, _VERBOSE),
     "fs_ai_model": (_H, _H),
     "fs_ai_json": (C.c_int, _H, *_TEXT),
@@ -445,6 +448,13 @@ class Model(_Handle):
         cb = _verbose(verbose)
         return FitResult(_lib.fs_fit(self._h, data._h, max_iterations, cb))
 
+    def fit_nk(self, data: Measurement, layer: int, verbose: Optional[Callable[[str], None]] = None) -> "NkFitResult":
+        """FS Studio's Raw NK Fit: the n and k of layer `layer` at each measured wavelength, the thickness and the rest of
+        the model held; the layer becomes the fitted table. Start from a layer that is close (a fitted dispersion
+        model, for example): its values there are the starting point."""
+        cb = _verbose(verbose)
+        return NkFitResult(_lib.fs_fit_nk(self._h, data._h, layer, cb))
+
     def smooth_curve(self, data: Measurement, angle_index: int = 0) -> dict[str, list[float]]:
         """FS Studio's smooth plot: the model on a 1 nm grid, {"wavelength", "N", "C", "S"}."""
         n = _ok(_lib.fs_smooth_curve(self._h, data._h, angle_index, None, None, None, None, 0))
@@ -503,6 +513,20 @@ class FitResult(_Handle):
                     if r is not None and abs(r) >= threshold:
                         out.append((self.parameters[i].key, self.parameters[k].key, r))
         return sorted(out, key=lambda t: -abs(t[2]))
+
+
+class NkFitResult(_Handle):
+    """An n,k fit's outcome: the RMSE, and the fitted n and k at each measured wavelength (nm)."""
+
+    def __init__(self, h: int):
+        super().__init__(h)
+        self.rmse: float = _num(_lib.fs_nk_fit_rmse(self._h))
+        count = _ok(_lib.fs_nk_fit_values(self._h, None, None, None, 0))
+        arrs = [(C.c_double * count)() for _ in range(3)]
+        _lib.fs_nk_fit_values(self._h, *arrs, count)
+        self.wavelength: list[float] = list(arrs[0])
+        self.n: list[float] = list(arrs[1])
+        self.k: list[float] = list(arrs[2])
 
 
 # ---- the AI fit ------------------------------------------------------------------------------------------------------

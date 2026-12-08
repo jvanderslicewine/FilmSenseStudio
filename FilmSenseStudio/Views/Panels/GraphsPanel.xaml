@@ -91,6 +91,17 @@
                     <ComboBoxItem Content="k only" />
                 </ComboBox>
                 <ComboBox
+                    x:Name="NkWavelengthCombo"
+                    MinWidth="92"
+                    SelectedIndex="0"
+                    SelectionChanged="NkWavelengthCombo_SelectionChanged"
+                    ToolTipService.ToolTip="Optical properties as a curve, or as dots at the data's wavelengths (the FS-8's eight when no data is loaded)"
+                    Visibility="Collapsed">
+                    <ComboBoxItem Content="Curve" />
+                    <ComboBoxItem Content="Curve + data λ" />
+                    <ComboBoxItem Content="Data λ only" />
+                </ComboBox>
+                <ComboBox
                     x:Name="SystemXAxisCombo"
                     MinWidth="120"
                     SelectedIndex="0"

@@ -183,6 +183,23 @@ private:
     }
 };
 
+/* The fitted n and k at each measured wavelength (nm). */
+struct NkValues {
+    std::vector<double> wavelength, n, k;
+};
+
+class NkFitResult : public Handle {
+public:
+    using Handle::Handle;
+    double rmse() const { return fs_nk_fit_rmse(h_); }
+    NkValues values() const {
+        int count = detail::check(fs_nk_fit_values(h_, nullptr, nullptr, nullptr, 0));
+        NkValues v{std::vector<double>(count), std::vector<double>(count), std::vector<double>(count)};
+        fs_nk_fit_values(h_, v.wavelength.data(), v.n.data(), v.k.data(), count);
+        return v;
+    }
+};
+
 class Model : public Handle {
 public:
     using Handle::Handle;
@@ -222,6 +239,11 @@ public:
     FitResult fit(const Measurement& data, int maxIterations = 100, const Verbose& verbose = {}) {
         detail::VerboseScope scope(verbose);
         return FitResult(fs_fit(h_, data.handle(), maxIterations, verbose ? detail::verboseTrampoline : nullptr));
+    }
+    /* FS Studio's Raw NK Fit of layer `layer`: n and k at each measured wavelength, the thickness held. */
+    NkFitResult fitNk(const Measurement& data, int layer, const Verbose& verbose = {}) {
+        detail::VerboseScope scope(verbose);
+        return NkFitResult(fs_fit_nk(h_, data.handle(), layer, verbose ? detail::verboseTrampoline : nullptr));
     }
     Spectrum smoothCurve(const Measurement& data, int angleIndex = 0) const {
         int n = detail::check(fs_smooth_curve(h_, data.handle(), angleIndex, nullptr, nullptr, nullptr, nullptr, 0));

@@ -173,6 +173,13 @@ public sealed partial class GraphsViewModel : ObservableObject
 
     partial void OnNkChannelModeChanged(int value) => SeriesInvalidated?.Invoke();
 
+    /// <summary>Optical-properties wavelengths: 0 = the curve, 1 = the curve plus dots at the data's wavelengths
+    /// (the FS-8's eight when no data is loaded), 2 = those dots only (comparison overlays as dots too).</summary>
+    [ObservableProperty]
+    private int _nkWavelengthMode;
+
+    partial void OnNkWavelengthModeChanged(int value) => SeriesInvalidated?.Invoke();
+
     /// <summary>
     /// Smooth Plot: the model draws as a SMOOTH dense-grid curve (2 nm for parameterized layers, capped
     /// at the coarsest tabulated layer's resolution) while the measured multi-wavelength data draws as
@@ -1428,12 +1435,26 @@ public sealed partial class GraphsViewModel : ObservableObject
         string pName = ri.IsUniaxial ? $"{pBase} (XY)" : pBase;
         string sName = ri.IsUniaxial ? $"{sBase} (XY)" : sBase;
 
-        if (showN)
-            series.Add(new PlotSeries { X = wl, Y = primary, Name = pName, Color = NkRedShades[0], Thickness = 2.2, YAxisId = "Primary", YAxisLabel = primaryLabel });
-        if (showK)
-            series.Add(new PlotSeries { X = wl, Y = secondary, Name = sName, Color = NkGreenShades[0], Thickness = 2.2, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+        // Wavelengths shown: the curve, the curve plus dots at the data's wavelengths, or the dots only.
+        bool dots = NkWavelengthMode != 0 && ri.HasDataPoints;
+        bool curves = NkWavelengthMode != 2 || !ri.HasDataPoints;
+        double[] dataWl = dots ? UnitConverter.WavelengthArrayToDisplay(ri.DataWavelengths) : null;
+        const double NkDotSize = 7;
 
-        if (ri.IsUniaxial)
+        if (curves && showN)
+            series.Add(new PlotSeries { X = wl, Y = primary, Name = pName, Color = NkRedShades[0], Thickness = 2.2, YAxisId = "Primary", YAxisLabel = primaryLabel });
+        if (curves && showK)
+            series.Add(new PlotSeries { X = wl, Y = secondary, Name = sName, Color = NkGreenShades[0], Thickness = 2.2, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+        if (dots)
+        {
+            var (dp, ds) = UnitConverter.OpticalToDisplay(ri.DataN, ri.DataK);
+            if (showN)
+                series.Add(new PlotSeries { X = dataWl, Y = dp, Name = $"{pName} (data λ)", Color = NkRedShades[0], IsScatter = true, MarkerSize = NkDotSize, YAxisId = "Primary", YAxisLabel = primaryLabel });
+            if (showK)
+                series.Add(new PlotSeries { X = dataWl, Y = ds, Name = $"{sName} (data λ)", Color = NkGreenShades[0], IsScatter = true, MarkerSize = NkDotSize, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+        }
+
+        if (ri.IsUniaxial && curves)
         {
             var (primaryZ, secondaryZ) = UnitConverter.OpticalToDisplay(ri.NZ, ri.KZ);
             if (showN)
@@ -1446,7 +1467,7 @@ public sealed partial class GraphsViewModel : ObservableObject
         // interface indices computed by the session (linear scale or EMA void mix). Conversion
         // happens on the interface n,k so dielectric-function display stays right.
         bool gradient = ri.HasGradient;
-        if (gradient)
+        if (gradient && curves)
         {
             var (pTop, sTop) = UnitConverter.OpticalToDisplay(ri.GradientTopN, ri.GradientTopK);
             var (pBot, sBot) = UnitConverter.OpticalToDisplay(ri.GradientBottomN, ri.GradientBottomK);
@@ -1466,23 +1487,34 @@ public sealed partial class GraphsViewModel : ObservableObject
 
         // Comparison overlays: each right-clicked layer's material, computed over the SAME wavelength
         // grid as the selected layer and drawn dashed — n in the next red shade, k in the next green
-        // shade (label carries sample + layer). Guarded so a misbehaving material can't take down the
-        // whole n/k plot.
+        // shade (label carries sample + layer). With the data wavelengths only, they are dots at those
+        // wavelengths too. Guarded so a misbehaving material can't take down the whole n/k plot.
         int ci = ri.IsUniaxial ? 2 : (gradient ? 3 : 1);   // shades already used by the active layer's curves
         foreach (var c in _session.NkComparisons)
         {
             if (c?.Material == null) continue;
             try
             {
-                var (cn, ck, _) = c.Material.CalculateOpticalConstants(ri.Wavelengths);
+                bool asDots = !curves;
+                var (cn, ck, _) = c.Material.CalculateOpticalConstants(asDots ? ri.DataWavelengths : ri.Wavelengths);
                 if (cn == null || ck == null) continue;
                 var (cp, cs) = UnitConverter.OpticalToDisplay(cn, ck);
                 var nColor = NkRedShades[ci % NkRedShades.Length];
                 var kColor = NkGreenShades[ci % NkGreenShades.Length];
-                if (showN)
-                    series.Add(new PlotSeries { X = wl, Y = cp, Name = $"{c.Label} · {primaryLabel}", Color = nColor, Thickness = 1.6, IsDashed = true, YAxisId = "Primary", YAxisLabel = primaryLabel });
-                if (showK)
-                    series.Add(new PlotSeries { X = wl, Y = cs, Name = $"{c.Label} · {secondaryLabel}", Color = kColor, Thickness = 1.6, IsDashed = true, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+                if (asDots)
+                {
+                    if (showN)
+                        series.Add(new PlotSeries { X = dataWl, Y = cp, Name = $"{c.Label} · {primaryLabel} (data λ)", Color = nColor, IsScatter = true, MarkerSize = NkDotSize, YAxisId = "Primary", YAxisLabel = primaryLabel });
+                    if (showK)
+                        series.Add(new PlotSeries { X = dataWl, Y = cs, Name = $"{c.Label} · {secondaryLabel} (data λ)", Color = kColor, IsScatter = true, MarkerSize = NkDotSize, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+                }
+                else
+                {
+                    if (showN)
+                        series.Add(new PlotSeries { X = wl, Y = cp, Name = $"{c.Label} · {primaryLabel}", Color = nColor, Thickness = 1.6, IsDashed = true, YAxisId = "Primary", YAxisLabel = primaryLabel });
+                    if (showK)
+                        series.Add(new PlotSeries { X = wl, Y = cs, Name = $"{c.Label} · {secondaryLabel}", Color = kColor, Thickness = 1.6, IsDashed = true, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+                }
                 ci++;
             }
             catch

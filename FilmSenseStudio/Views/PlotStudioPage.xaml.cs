@@ -379,13 +379,14 @@ public sealed partial class PlotStudioPage : Page
             {
                 Text = text,
                 GroupName = radioGroup + "_style",
-                IsChecked = EffectiveStyle(ss.Series) == style,
+                IsChecked = !ss.Series.IsScatter && EffectiveStyle(ss.Series) == style,
             };
             it.Click += (_, _) =>
             {
                 PlotStudioState.PushUndo("line style");
                 ss.Series.LineStyle = style;
                 ss.Series.IsDashed = false;
+                ss.Series.IsScatter = false;
                 RebuildPlot();
             };
             lineStyle.Items.Add(it);
@@ -394,8 +395,24 @@ public sealed partial class PlotStudioPage : Page
         StyleItem("Solid ———", PlotLineStyle.Solid);
         StyleItem("Dash – – –", PlotLineStyle.Dash);
         StyleItem("Short dash ‐ ‐ ‐", PlotLineStyle.ShortDash);
-        StyleItem("Dot ·····", PlotLineStyle.Dot);
+        StyleItem("Dotted ·····", PlotLineStyle.Dot);
         StyleItem("Dash-dot –·–", PlotLineStyle.DashDot);
+
+        // Dots: a marker at each point, not connected (as measured data are drawn).
+        lineStyle.Items.Add(new MenuFlyoutSeparator());
+        var dots = new RadioMenuFlyoutItem
+        {
+            Text = "Dots ●  ●  ●",
+            GroupName = radioGroup + "_style",
+            IsChecked = ss.Series.IsScatter,
+        };
+        dots.Click += (_, _) =>
+        {
+            PlotStudioState.PushUndo("line style");
+            ss.Series.IsScatter = true;
+            RebuildPlot();
+        };
+        lineStyle.Items.Add(dots);
         menu.Items.Add(lineStyle);
 
         // Which Y axis the curve reads against (its trendlines follow it).
@@ -414,20 +431,23 @@ public sealed partial class PlotStudioPage : Page
 
         menu.Items.Add(axisSub);
 
-        var thickness = new MenuFlyoutSubItem { Text = "Thickness" };
-        foreach (double t in new[] { 1.0, 1.5, 2.0, 3.0, 4.0 })
+        // A line's width, or a dots series' marker size.
+        bool asDots = ss.Series.IsScatter;
+        var thickness = new MenuFlyoutSubItem { Text = asDots ? "Dot size" : "Thickness" };
+        foreach (double t in asDots ? new[] { 3.0, 4.0, 6.0, 8.0, 10.0 } : new[] { 1.0, 1.5, 2.0, 3.0, 4.0 })
         {
             var it = new RadioMenuFlyoutItem
             {
                 Text = t.ToString("0.#"),
                 GroupName = radioGroup + "_thick",
-                IsChecked = Math.Abs(ss.Series.Thickness - t) < 0.01,
+                IsChecked = Math.Abs((asDots ? ss.Series.MarkerSize : ss.Series.Thickness) - t) < 0.01,
             };
             double captured = t;
             it.Click += (_, _) =>
             {
-                PlotStudioState.PushUndo("thickness");
-                ss.Series.Thickness = captured;
+                PlotStudioState.PushUndo(asDots ? "dot size" : "thickness");
+                if (asDots) ss.Series.MarkerSize = captured;
+                else ss.Series.Thickness = captured;
                 RebuildPlot();
             };
             thickness.Items.Add(it);
@@ -1702,7 +1722,7 @@ public sealed partial class PlotStudioPage : Page
         foreach (var (label, style) in new[]
         {
             ("Solid", PlotLineStyle.Solid), ("Dash", PlotLineStyle.Dash),
-            ("Short dash", PlotLineStyle.ShortDash), ("Dot", PlotLineStyle.Dot),
+            ("Short dash", PlotLineStyle.ShortDash), ("Dotted", PlotLineStyle.Dot),
             ("Dash-dot", PlotLineStyle.DashDot),
         })
         {
@@ -1715,6 +1735,7 @@ public sealed partial class PlotStudioPage : Page
                 {
                     r.Series.LineStyle = captured;
                     r.Series.IsDashed = false;
+                    r.Series.IsScatter = false;
                 }
 
                 RebuildPanel();
@@ -1722,6 +1743,17 @@ public sealed partial class PlotStudioPage : Page
             };
             styleSub.Items.Add(it);
         }
+
+        styleSub.Items.Add(new MenuFlyoutSeparator());
+        var dotsAll = new MenuFlyoutItem { Text = "Dots" };
+        dotsAll.Click += (_, _) =>
+        {
+            PlotStudioState.PushUndo("line style");
+            foreach (var r in selected) r.Series.IsScatter = true;
+            RebuildPanel();
+            RebuildPlot();
+        };
+        styleSub.Items.Add(dotsAll);
 
         menu.Items.Add(styleSub);
 

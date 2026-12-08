@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using FilmSense.Sdk.Licensing;
+using FilmSenseStudio.Analysis;
+using FilmSenseStudio.Data;
+using FilmSenseStudio.Model;
 using FilmSenseStudio.Optimization;
 
 namespace FilmSense.Sdk;
@@ -77,6 +80,10 @@ public sealed record FitResult(double Rmse, IReadOnlyList<FittedParameter> Param
 /// <summary>The model on a dense wavelength grid (<see cref="Fitting.CalculateSmooth"/>): wavelengths in nm.</summary>
 public sealed record SmoothCurve(double[] Wavelengths, double[] N, double[] C, double[] S);
 
+/// <summary>The result of an n,k fit (<see cref="Fitting.FitNk"/>): the RMSE before and after, and the fitted n and k at
+/// each measured wavelength (nm).</summary>
+public sealed record NkFitResult(double RmseBefore, double Rmse, double[] Wavelengths, double[] N, double[] K);
+
 /// <summary>Model calculation and fitting.</summary>
 public static class Fitting
 {
@@ -144,6 +151,51 @@ public static class Fitting
             DegreesOfFreedom = opt.LastFitDegreesOfFreedom,
             Duration = sw.Elapsed,
         };
+    }
+
+    /// <summary>
+    /// FS Studio's Raw NK Fit: fits the n and k of layer <paramref name="layer"/> at each measured wavelength, with its
+    /// thickness and everything else in the model held. The layer's material becomes the fitted table (named
+    /// "Tabulated"). With LED data the n and k at the measured wavelengths are fitted against the data averaged over
+    /// each LED's band, started from the layer's own values there; between the measured wavelengths the fitted layer
+    /// is a smooth curve through them (a natural cubic spline). A finely tabulated layer, such as reference n and k,
+    /// keeps its own shape between them, so a table that already describes the film stays as it is. The model's
+    /// options (non-uniformity, angle spread, backside light, and the depolarization when
+    /// <see cref="ModelOptions.FitDepolarization"/> is on) are used as they are set. Start from a model whose layer is
+    /// close, such as a fitted dispersion model: its values decide which solution is found, and the thickness is held.
+    /// </summary>
+    /// <param name="layer">The layer's number (the substrate 0, the films 1, 2, … upward); not the roughness layer.</param>
+    /// <param name="verbose">Receives what the fit is doing, a line at a time. Called on the fitting thread.</param>
+    public static NkFitResult FitNk(FilmModel model, Measurement measurement, int layer, Action<string>? verbose = null)
+    {
+        Guard.Enter();
+        var target = model.Layer(layer);
+        if (target.IsRoughness) throw new ArgumentException("The roughness layer mixes the layer below it with void; fit that layer's n and k.", nameof(layer));
+        var m = model.Model;
+        if (m.IsTransmissionEllipsometry) throw new NotSupportedException("The n,k fit needs reflection ellipsometry data.");
+        int index = m.Layers.IndexOf(target.Layer);
+        if (index < 0) throw new ArgumentException("The n,k fit works on the front layers, not on a backside film.", nameof(layer));
+        var data = measurement.Data;
+
+        double before = Rmse(model, measurement);
+        verbose?.Invoke($"Fitting n and k of layer {layer} ({target.Name}) at {data.Wavelengths.Length} wavelengths; RMSE {before:0.000}.");
+        var options = (m.ThicknessNonUniformityEnabled, m.AngleSpreadEnabled, m.IncludeBacksideReflection, m.IncludeDepolarization);
+        var working = ModelClone.DeepClone(m);
+        working.ThicknessNonUniformityEnabled = false;
+        working.AngleSpreadEnabled = false;
+        working.IncludeBacksideReflection = false;
+        working.IncludeDepolarization = false;
+        var table = OpticalConstantExtractor.RawNkFit(working, data, Array.Empty<IntensityData>(),
+                        Array.Empty<(EllipsometryData Data, ModelObject Model)>(), index, data.Wavelengths.Min(), data.Wavelengths.Max(), options, verbose)
+                    ?? throw new InvalidOperationException("The n,k fit found no n and k that fit the data.");
+
+        m.Layers[index].Material = table;
+        m.Layers[index].Name = LayerFactory.FormatName(m.Layers[index].IsSubstrate, "Tabulated");
+        model.NotifyChanged();
+        double after = Rmse(model, measurement);
+        var nk = table.CalculateOpticalConstants(data.Wavelengths);
+        verbose?.Invoke($"Done: RMSE {after:0.000}.");
+        return new NkFitResult(before, after, data.Wavelengths.ToArray(), nk.n, nk.k);
     }
 
     /// <summary>The RMSE of the model as it stands (no fitting).</summary>

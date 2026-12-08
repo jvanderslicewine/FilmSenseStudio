@@ -1724,7 +1724,8 @@ public sealed partial class AnalysisSession
     /// <summary>
     /// Builds a model-driven dynamic STREAM for the software simulator: one frame per time point, each a
     /// list of streamed <see cref="FsParameter"/> shaped exactly like a live FS stream — per-wavelength
-    /// "W{i} Psi"/"W{i} Delta" (degrees) plus AlignX/AlignY/AveInt scalars. The time evolution is driven by
+    /// "W{i} Psi"/"W{i} Delta" (degrees) and "W{i} P" (degree of polarization, 1 - the model depolarization)
+    /// plus AlignX/AlignY/AveInt scalars. The time evolution is driven by
     /// the model's own Min/Max/Increment (every parameter with a positive Increment is swept Min→Max), and
     /// each frame's Psi/Delta come from the model's forward calculation at that step. The simulator replays
     /// the frames live, so raw Psi/Delta/N/C/S plot in real time (and the live per-point fit recovers the
@@ -1776,9 +1777,9 @@ public sealed partial class AnalysisSession
                 swept[k].Ref.SetValueSilently(Math.Min(swept[k].Max, swept[k].Ref.Min + i * swept[k].Ref.Increment));
 
             var calc = optimize.ComputeModel();
-            var (_, _, nArr, cArr, sArr, _) = calc[aoiDeg];
+            var (_, _, nArr, cArr, sArr, dArr) = calc[aoiDeg];
 
-            var frame = new List<FsParameter>(wavelengths.Length * 2 + 3);
+            var frame = new List<FsParameter>(wavelengths.Length * 3 + 3);
             for (int w = 0; w < wavelengths.Length; w++)
             {
                 double n = w < nArr.Length ? nArr[w] : double.NaN;
@@ -1791,6 +1792,11 @@ public sealed partial class AnalysisSession
                 double deltaDeg = Math.Atan2(s, c) * 180.0 / Math.PI;
                 frame.Add(new FsParameter($"W{w} Psi", (float)psiDeg));
                 frame.Add(new FsParameter($"W{w} Delta", (float)deltaDeg));
+                // The degree of polarization P = 1 - model depolarization (non-uniformity, backside light, angle
+                // spread), streamed per LED like a real FS-8 stream, so a fit that includes depolarization sees
+                // the model's own depolarization in the simulated data (without P the rebuild reads zero).
+                double depol = w < dArr.Length && double.IsFinite(dArr[w]) ? dArr[w] : 0.0;
+                frame.Add(new FsParameter($"W{w} P", (float)(1.0 - depol)));
             }
             // Mild deterministic scalars so the AlignX/AlignY/AveInt live channels animate too.
             double phase = points > 1 ? (double)i / (points - 1) : 0.0;
@@ -8197,8 +8203,12 @@ public sealed partial class AnalysisSession
                 // Every other open ellipsometry sample joins the fit through its own model clone.
                 var working = ModelClone.DeepClone(Model);
                 var extraEll = ExtraEllForExtraction(ell, working);
+                // With LED data the n,k at the measured wavelengths are fitted as corrections to the existing layer's
+                // n,k (which keeps its shape between them), with the user's model options on, the depolarization
+                // included (see OpticalConstantExtractor.RawNkFit; the SDK's Fitting.FitNk runs the same).
+                var options = (savedTnu, savedSpread, savedBackside, savedDepol);
                 var tab = await Task.Run(() =>
-                    OpticalConstantExtractor.ExtractPointByPointCombined(working, ell, refls, layerIndex, selMin, selMax, progress, ct, null, extraEll));
+                    OpticalConstantExtractor.RawNkFit(working, ell, refls, extraEll, layerIndex, selMin, selMax, options, progress, ct));
                 if (tab != null)
                 {
                     Model.Layers[layerIndex].Material = tab;
@@ -11180,6 +11190,7 @@ public sealed partial class AnalysisSession
         var material = Model.Layers[idx].Material;
 
         double[] wl = OpticalGrid(MeasuredWavelengths);
+        double[] dataWl = DataPointWavelengths();
 
         string layerName = Model.Layers[idx].Name;
         try
@@ -11187,15 +11198,19 @@ public sealed partial class AnalysisSession
             // Uniaxial layers can be plotted as an XY+Z overlay, or a single direction on request.
             if (material is UniaxialModel uni)
             {
+                (double[] n, double[] k) Ordinary(double[] w) { var (a, b, _) = uni.CalculateOpticalConstants(w); return (a, b); }
+                (double[] n, double[] k) Extraordinary(double[] w) { var (a, b, _) = uni.CalculateExtraordinaryOpticalConstants(w); return (a, b); }
                 if (OpticalPropertiesAxis == OpticalAxis.XY)
                 {
                     var (nx, kx, _) = uni.CalculateOpticalConstants(wl);
                     RefractiveIndex = new RefractiveIndexData((double[])wl.Clone(), nx, kx) { LayerLabel = $"{layerName} (XY)" };
+                    AttachDataPoints(RefractiveIndex, dataWl, Ordinary);
                 }
                 else if (OpticalPropertiesAxis == OpticalAxis.Z)
                 {
                     var (nz1, kz1, _) = uni.CalculateExtraordinaryOpticalConstants(wl);
                     RefractiveIndex = new RefractiveIndexData((double[])wl.Clone(), nz1, kz1) { LayerLabel = $"{layerName} (Z)" };
+                    AttachDataPoints(RefractiveIndex, dataWl, Extraordinary);
                 }
                 else
                 {
@@ -11207,6 +11222,7 @@ public sealed partial class AnalysisSession
                         NZ = nz,
                         KZ = kz,
                     };
+                    AttachDataPoints(RefractiveIndex, dataWl, Ordinary);
                 }
 
                 return;
@@ -11248,11 +11264,40 @@ public sealed partial class AnalysisSession
                 riData.GradientTopN = tN; riData.GradientTopK = tK;
                 riData.GradientBottomN = bN; riData.GradientBottomK = bK;
             }
+            AttachDataPoints(riData, dataWl, w => ComputeLayerNkWithContext(Model, idx, w));
             RefractiveIndex = riData;
         }
         catch
         {
             RefractiveIndex = null;
+        }
+    }
+
+    /// <summary>Where the n/k plot's dots go: the loaded data's wavelengths (sorted), or the FS-8's eight LED
+    /// wavelengths when no data is loaded.</summary>
+    private double[] DataPointWavelengths()
+    {
+        var measured = MeasuredWavelengths;
+        return (measured is { Length: > 0 } ? measured : AnalysisDefaults.Fs8LedWavelengths)
+            .Where(double.IsFinite).Distinct().OrderBy(w => w).ToArray();
+    }
+
+    /// <summary>Sets the layer's n and k at the data's wavelengths on <paramref name="ri"/>. A material that can't be
+    /// computed there leaves them null; the curve still shows.</summary>
+    private static void AttachDataPoints(RefractiveIndexData ri, double[] wavelengths, Func<double[], (double[] n, double[] k)> nk)
+    {
+        if (ri == null || wavelengths is not { Length: > 0 }) return;
+        try
+        {
+            var (n, k) = nk(wavelengths);
+            if (n?.Length != wavelengths.Length || k?.Length != wavelengths.Length) return;
+            ri.DataWavelengths = wavelengths;
+            ri.DataN = n;
+            ri.DataK = k;
+        }
+        catch
+        {
+            // the dots are an extra; the curve is enough
         }
     }
 

@@ -477,6 +477,21 @@ public static unsafe class Exports
         return Copy(curve.Wavelengths, wavelengths, len);
     }, 0);
 
+    [UnmanagedCallersOnly(EntryPoint = "fs_fit_nk", CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    public static long FitNk(long model, long measurement, int layer, IntPtr verbose) => Licensed(() =>
+        Add(Fitting.FitNk(Get<FilmModel>(model), Get<Measurement>(measurement), layer, Verbose(verbose))), 0L);
+
+    [UnmanagedCallersOnly(EntryPoint = "fs_nk_fit_rmse", CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    public static double NkFitRmse(long result) => Licensed(() => Get<NkFitResult>(result).Rmse, double.NaN);
+
+    [UnmanagedCallersOnly(EntryPoint = "fs_nk_fit_values", CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+    public static int NkFitValues(long result, double* wavelengths, double* n, double* k, int len) => Licensed(() =>
+    {
+        var r = Get<NkFitResult>(result);
+        Copy(r.N, n, len); Copy(r.K, k, len);
+        return Copy(r.Wavelengths, wavelengths, len);
+    }, 0);
+
     // ---- the AI fit ---------------------------------------------------------------------------------------------------
 
     [UnmanagedCallersOnly(EntryPoint = "fs_ai_fit", CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]

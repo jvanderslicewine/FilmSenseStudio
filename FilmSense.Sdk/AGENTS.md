@@ -64,6 +64,15 @@ model.Save("fitted.mod");                              // the desktop app opens 
 columns follow `Parameters`: `Covariance` ((JᵀJ)⁻¹·χ²/(N−m); error bar = 1.65·√Cᵢᵢ) and `Correlation`.
 `StronglyCorrelated(0.9)` lists the parameter pairs the data cannot tell apart.
 
+`Fitting.FitNk(model, data, layer)` is FS Studio's Raw NK Fit: it fits the n and k of one layer at each measured
+wavelength, with the thickness and the rest of the model held, and the layer becomes the fitted table. The result has
+`RmseBefore`, `Rmse`, and the fitted `N` and `K` at each of `Wavelengths`. Start from a layer that is close (a fitted
+dispersion model, typically): its values at the measured wavelengths are the starting point and decide which solution
+is found. With LED data the fit is against the data averaged over each LED's band, and between the measured wavelengths
+the fitted layer is a smooth curve through the fitted values; a finely tabulated layer (reference n and k) keeps its
+own shape instead, so a table that already describes the film stays as it is. The model's options, the depolarization
+in the fit among them, are used as they are set.
+
 ## Instruments
 
 ```csharp

@@ -332,6 +332,382 @@ internal static class OpticalConstantExtractor
     }
 
     /// <summary>
+    /// FS Studio's Raw NK Fit of one layer (n and k fitted at the measured wavelengths, the thickness and everything else
+    /// held): the per-wavelength inversion over the ellipsometry and reflectance grids, then, with LED data, the joint
+    /// refinement at the LED bands (<see cref="RefineAtLedBands"/>). <paramref name="model"/> has its depolarizing options
+    /// switched off (the per-wavelength inversion is monochromatic); <paramref name="options"/> are the ones the user has
+    /// on, for the refinement. Returns the fitted table, or null when nothing could be fitted; the model is not changed.
+    /// The app (AnalysisSession.ExtractOpticalConstantsAsync) and the SDK (Fitting.FitNk) both run it.
+    /// </summary>
+    public static TabulatedModel RawNkFit(
+        ModelObject model, EllipsometryData ell, IReadOnlyList<IntensityData> reflectances,
+        IReadOnlyList<(EllipsometryData Data, ModelObject Model)> extraEll, int layerIndex, double selMin, double selMax,
+        (bool NonUniformity, bool AngleSpread, bool Backside, bool Depolarization) options,
+        Action<string> progress, System.Threading.CancellationToken ct = default)
+    {
+        reflectances ??= Array.Empty<IntensityData>();
+        var pointwise = ExtractPointByPointCombined(model, ell, reflectances, layerIndex, selMin, selMax, progress, ct, null, extraEll);
+        // With LED data the n,k at the measured wavelengths are then fitted together against the band-averaged data
+        // (reflectance data keep the per-wavelength result: its forward is monochromatic).
+        return pointwise != null && reflectances.Count == 0 && ell != null && !ct.IsCancellationRequested
+            ? RefineAtLedBands(model, ell, extraEll, layerIndex, pointwise, model.Layers[layerIndex].Material, options, progress, ct)
+            : pointwise;
+    }
+
+    /// <summary>
+    /// The Raw NK Fit with LED data: refines the n,k at the measured wavelengths jointly, with the forward model the
+    /// analysis itself scores the result with. With the LED bandwidth correction on, a measured value is an average over
+    /// the LED's band, so the per-wavelength inversion above (monochromatic at each LED's peak) lands off the solution.
+    /// Here the unknowns are only the n,k at the measured wavelengths, started from the layer's own values there
+    /// (<paramref name="layerSeed"/>). Between them the curve is the natural cubic spline through the fitted values,
+    /// the smoothest curve through them (run on at its end slope for a short way beyond the first and last). A finely
+    /// tabulated layer (reference n,k, or an earlier result of this fit) keeps its own shape instead: the fit then moves
+    /// its n and k at each measured wavelength and the spline carries those moves between them, so a table that already
+    /// describes the film stays as it is.
+    /// <para>Why: a band-averaged value is m = s(λ̄) + ½σ²·s″(λ̄) + …, with λ̄ the band's centroid and σ² its variance
+    /// (both known from the LED's lineshape), so the value fitted at an LED is off by ½σ² times the error of the
+    /// curvature assumed inside its band, and by ½·Δslope·⟨|λ − λ̄|⟩ for a kink of Δslope at its centre. A curve read
+    /// linearly between the LEDs has such a kink at every LED's centre; the spline has none, and its curvature at an
+    /// LED follows the neighbouring LEDs. A dispersion model's curvature there is the model's assumption, which is why
+    /// only its values are used. Curvature narrower than a band is not in the data, whatever the method. The measured
+    /// depolarization is the one further piece: D = ½σ²·|ds/dλ|² to leading order, the slope across the band, used when
+    /// the depolarization is fitted.</para>
+    /// The fit runs with the model options the user has on
+    /// (<paramref name="options"/>: non-uniformity, angle spread, backside light, and the depolarization as a fourth
+    /// channel with N, C and S), against every ellipsometry dataset through its own model, as the analysis scores it.
+    /// It starts from no correction (the layer's own n,k) and from the per-wavelength result; the lower residual is kept.
+    /// The result is the corrected layer on the 1 nm grid. Returns <paramref name="table"/> as it is when no dataset has
+    /// the LED correction applied (spectroscopic data: the per-wavelength inversion is then already the analysis' own
+    /// model), or when the layer's n,k cannot be read.
+    /// </summary>
+    public static TabulatedModel RefineAtLedBands(
+        ModelObject model, EllipsometryData ell, IReadOnlyList<(EllipsometryData Data, ModelObject Model)> extraEll,
+        int layerIndex, TabulatedModel table, IMaterialModel layerSeed,
+        (bool NonUniformity, bool AngleSpread, bool Backside, bool Depolarization) options,
+        Action<string> progress, System.Threading.CancellationToken ct = default)
+    {
+        const int MaxUnknowns = 128;   // 64 wavelengths: an LED set, never a dense spectrum
+        const double Margin = 100;     // nm of the layer's own n,k kept beyond the first and last measured wavelength
+        const double EdgeNm = 40;      // nm the correction runs on at its end slope beyond the first and last (held after)
+        if (table?.Params?.Wavelengths is not { Count: > 0 } nodeList || model == null || layerSeed == null) return table;
+        double[] nodes = nodeList.ToArray();
+        int W = nodes.Length, P = 2 * W;
+        if (P > MaxUnknowns) return table;
+        for (int i = 1; i < W; i++) if (!(nodes[i] > nodes[i - 1])) return table;
+
+        // The layer's own n,k on a 1 nm grid that covers every LED band, with the measured wavelengths among its points.
+        double lo = Math.Max(100, Math.Floor(nodes[0]) - Margin), hi = Math.Ceiling(nodes[W - 1]) + Margin;
+        double[] grid = Enumerable.Range(0, (int)(hi - lo) + 1).Select(i => lo + i).Concat(nodes).Distinct().OrderBy(w => w).ToArray();
+        double[] baseN, baseK;
+        try
+        {
+            var own = layerSeed.CalculateOpticalConstants(grid);
+            baseN = own.n;
+            baseK = own.k.Select(v => Math.Max(0, v)).ToArray();
+        }
+        catch
+        {
+            return table;
+        }
+        if (baseN.Any(v => !double.IsFinite(v)) || baseK.Any(v => !double.IsFinite(v))) return table;
+        int[] at = nodes.Select(w => Array.IndexOf(grid, w)).ToArray();
+
+        // A finely tabulated layer (reference n,k, or an earlier fit of this kind) keeps its shape between the measured
+        // wavelengths: the fit corrects it. Any other layer only gives the starting values there. The curvature a
+        // dispersion model has inside an LED's band is the model's assumption, and a table coarser than a band has
+        // kinks; the fitted value is off by ½σ² times the curvature's error, so the curve between the measured
+        // wavelengths is then the spline through the fitted values themselves.
+        bool keepShape = IsFineTable(layerSeed, nodes);
+        double[] startN = at.Select(g => baseN[g]).ToArray(), startK = at.Select(g => baseK[g]).ToArray();
+        if (!keepShape)
+        {
+            baseN = new double[grid.Length];
+            baseK = new double[grid.Length];
+        }
+
+        // How each grid point reads the correction: a weight per measured wavelength (the natural cubic spline through
+        // the corrections is linear in them).
+        int G = grid.Length;
+        double[][] weight = SplineWeights(nodes, grid, EdgeNm);
+
+        var refined = new TabulatedModel(new TabulatedParameters
+        {
+            Units = "nm",
+            Wavelengths = new List<double>(grid),
+            N = new List<double>(baseN),
+            K = new List<double>(baseK),
+        });
+        var p = refined.Params;
+        void Apply(double[] x)
+        {
+            for (int g = 0; g < G; g++)
+            {
+                double dn = 0, dk = 0;
+                var wg = weight[g];
+                for (int i = 0; i < W; i++) { dn += wg[i] * x[i]; dk += wg[i] * x[W + i]; }
+                p.N[g] = Math.Max(0.05, baseN[g] + dn);
+                p.K[g] = Math.Max(0.0, baseK[g] + dk);
+            }
+        }
+
+        // One forward per ellipsometry dataset, each through its own model clone, with the user's model options on.
+        var units = new List<(Optimize Opt, EllipsometryData Data, List<double> Angles)>();
+        foreach (var (d, m, unitAngles) in BuildEllUnits(model, ell, extraEll, layerIndex))
+        {
+            if (d.HasDelta == false) continue;
+            var clone = ModelClone.DeepClone(m);
+            clone.ThicknessNonUniformityEnabled = options.NonUniformity;
+            clone.AngleSpreadEnabled = options.AngleSpread;
+            clone.IncludeBacksideReflection = options.Backside;
+            clone.IncludeDepolarization = options.Depolarization;
+            clone.Layers[layerIndex].Material = refined;
+            var opt = new Optimize(d, clone, maxIter: 1, forwardOnly: true);
+            if (!opt.DoLedCorrection(clone)) continue;
+            units.Add((opt, d, unitAngles));
+        }
+        if (units.Count == 0) return table;
+
+        double[] Residuals(double[] x)
+        {
+            Apply(x);
+            var r = new List<double>();
+            foreach (var (opt, d, angles) in units)
+            {
+                var calc = opt.ComputeModel();
+                foreach (double angle in angles)
+                {
+                    if (!calc.TryGetValue(angle, out var c)) continue;
+                    int ai = d.AnglesOfIncidence.IndexOf(angle);
+                    if (ai < 0) continue;
+                    for (int w = 0; w < d.Wavelengths.Length; w++)
+                    {
+                        double mN = Get(d.N, ai, w), mC = Get(d.C, ai, w), mS = Get(d.S, ai, w);
+                        if (!double.IsFinite(mN) || !double.IsFinite(mC) || !double.IsFinite(mS)) continue;
+                        r.Add(mN - c.Nmod[w]); r.Add(mC - c.Cmod[w]); r.Add(mS - c.Smod[w]);
+                        if (options.Depolarization)
+                        {
+                            double mD = Get(d.Depolarization, ai, w);
+                            if (double.IsFinite(mD)) r.Add(mD - c.Dmod[w]);
+                        }
+                    }
+                }
+            }
+            return r.ToArray();
+        }
+        static double Cost(double[] r)
+        {
+            double s = 0;
+            foreach (double v in r) s += double.IsFinite(v) ? v * v : 1.0;
+            return s;
+        }
+        // n stays within 0.05 to 12 and k within 0 to 12 at every measured wavelength
+        double[] Clamp(double[] x)
+        {
+            var y = (double[])x.Clone();
+            for (int i = 0; i < W; i++)
+            {
+                y[i] = Math.Clamp(y[i], 0.05 - baseN[at[i]], 12.0 - baseN[at[i]]);
+                y[W + i] = Math.Clamp(y[W + i], -baseK[at[i]], 12.0 - baseK[at[i]]);
+            }
+            return y;
+        }
+
+        // Damped Gauss-Newton (Levenberg-Marquardt) on the 2W corrections, forward-difference Jacobian.
+        (double[] X, double Cost) Solve(double[] start)
+        {
+            var x = Clamp(start);
+            var r0 = Residuals(x);
+            double cost = Cost(r0), lambda = 1e-3;
+            for (int iter = 0; iter < 200 && !ct.IsCancellationRequested; iter++)
+            {
+                int m = r0.Length;
+                var J = new double[m, P];
+                for (int j = 0; j < P; j++)
+                {
+                    const double h = 1e-6;
+                    var xh = (double[])x.Clone();
+                    xh[j] += h;
+                    var rh = Residuals(xh);
+                    for (int i = 0; i < m && i < rh.Length; i++) J[i, j] = -(rh[i] - r0[i]) / h;   // d(model)/dx
+                }
+                var A = new double[P, P];
+                var g = new double[P];
+                for (int a = 0; a < P; a++)
+                {
+                    for (int i = 0; i < m; i++) g[a] += J[i, a] * r0[i];
+                    for (int b = a; b < P; b++)
+                    {
+                        double s = 0;
+                        for (int i = 0; i < m; i++) s += J[i, a] * J[i, b];
+                        A[a, b] = A[b, a] = s;
+                    }
+                }
+
+                bool improved = false, settled = false;
+                for (int tries = 0; tries < 10 && !improved; tries++)
+                {
+                    var D = (double[,])A.Clone();
+                    for (int a = 0; a < P; a++) D[a, a] = A[a, a] * (1 + lambda) + 1e-15;
+                    var dx = SolveDense(D, g);
+                    if (dx == null) { lambda *= 10; continue; }
+                    var trial = Clamp(x.Select((v, i) => v + dx[i]).ToArray());
+                    var rt = Residuals(trial);
+                    double trialCost = Cost(rt);
+                    if (trialCost < cost)
+                    {
+                        settled = cost - trialCost <= 1e-12 * cost;
+                        x = trial; r0 = rt; cost = trialCost; lambda = Math.Max(lambda / 3, 1e-12);
+                        improved = true;
+                    }
+                    else lambda = Math.Min(lambda * 5, 1e12);
+                }
+                if (!improved || settled || cost < 1e-20) break;
+                progress?.Invoke($"nk fit at the LED bands: {iter + 1}");
+            }
+            return (x, cost);
+        }
+
+        // Start 1: the layer's own n,k at the measured wavelengths. Start 2: the per-wavelength result there.
+        var fromLayer = new double[P];
+        var fromPoints = new double[P];
+        for (int i = 0; i < W; i++)
+        {
+            fromLayer[i] = startN[i] - baseN[at[i]];
+            fromLayer[W + i] = startK[i] - baseK[at[i]];
+            fromPoints[i] = table.Params.N[i] - baseN[at[i]];
+            fromPoints[W + i] = table.Params.K[i] - baseK[at[i]];
+        }
+
+        // The layer's own values decide which solution is found: a thin film has more than one (n, k) that fits one
+        // wavelength, and the per-wavelength result can sit on another one that fits as well or slightly better. It
+        // replaces the fit from the layer only when that fit is poor (an RMSE above PoorRmse) and the other one fits
+        // far better (under half its RMSE), which rescues a layer that started far off.
+        const double PoorRmse = 2.0;
+        var best = Solve(fromLayer);
+        int rows = Residuals(best.X).Length;
+        double bestRmse = rows > 0 ? 1000 * Math.Sqrt(best.Cost / rows) : 0;
+        if (!ct.IsCancellationRequested && bestRmse > PoorRmse)
+        {
+            var other = Solve(fromPoints);
+            if (other.Cost < 0.25 * best.Cost) best = other;
+        }
+        Apply(best.X);   // leaves the best corrected n,k in the table
+        return refined;
+    }
+
+    /// <summary>True for a tabulated material whose points are closer together than an LED's band across the measured
+    /// wavelengths (10 nm or less apart on average; for a table not in nm, eight points or more per measured
+    /// wavelength): a table with a shape of its own to keep.</summary>
+    private static bool IsFineTable(IMaterialModel material, double[] nodes)
+    {
+        if (material is not TabulatedModel { Params.Wavelengths: { Count: > 1 } points } table) return false;
+        if (!string.Equals(table.Params.Units, "nm", StringComparison.OrdinalIgnoreCase)) return points.Count >= 8 * nodes.Length;
+        double from = nodes[0], to = nodes[^1];
+        if (!(to > from)) return points.Count >= 8;
+        int inside = points.Count(w => w >= from && w <= to);
+        return inside >= 2 && (to - from) / (inside - 1) <= 10.0;
+    }
+
+    /// <summary>
+    /// The weights by which each grid wavelength reads values given at the nodes, for the natural cubic spline through
+    /// the nodes (zero second derivative at the two ends): value(grid[g]) = Σᵢ weight[g][i] · y[i]. The spline is linear
+    /// in the node values, so its weights are the splines of the unit vectors. Beyond the first and last node the curve
+    /// runs on at its end slope for <paramref name="edge"/> nm and is held after that, so the end LEDs' bands see no
+    /// kink at their centres. Two nodes give a straight line, one a constant.
+    /// </summary>
+    internal static double[][] SplineWeights(double[] nodes, double[] grid, double edge)
+    {
+        int W = nodes.Length, G = grid.Length;
+        var weight = new double[G][];
+        for (int g = 0; g < G; g++) weight[g] = new double[W];
+        if (W == 1)
+        {
+            for (int g = 0; g < G; g++) weight[g][0] = 1;
+            return weight;
+        }
+
+        var h = new double[W - 1];
+        for (int i = 0; i < W - 1; i++) h[i] = nodes[i + 1] - nodes[i];
+        var y = new double[W];
+        var m = new double[W];   // second derivatives at the nodes
+        for (int unit = 0; unit < W; unit++)
+        {
+            Array.Clear(y);
+            y[unit] = 1;
+            Array.Clear(m);
+            if (W > 2)
+            {
+                // tridiagonal system for the interior second derivatives (Thomas algorithm)
+                int n = W - 2;
+                var diag = new double[n];
+                var rhs = new double[n];
+                var upper = new double[n];
+                for (int i = 0; i < n; i++)
+                {
+                    diag[i] = 2 * (h[i] + h[i + 1]);
+                    upper[i] = h[i + 1];
+                    rhs[i] = 6 * ((y[i + 2] - y[i + 1]) / h[i + 1] - (y[i + 1] - y[i]) / h[i]);
+                }
+                for (int i = 1; i < n; i++)
+                {
+                    double f = h[i] / diag[i - 1];
+                    diag[i] -= f * upper[i - 1];
+                    rhs[i] -= f * rhs[i - 1];
+                }
+                for (int i = n - 1; i >= 0; i--)
+                    m[i + 1] = (rhs[i] - (i < n - 1 ? upper[i] * m[i + 2] : 0)) / diag[i];
+            }
+            double slopeFirst = (y[1] - y[0]) / h[0] - h[0] * m[1] / 6;
+            double slopeLast = (y[W - 1] - y[W - 2]) / h[W - 2] + h[W - 2] * m[W - 2] / 6;
+
+            for (int g = 0, j = 0; g < G; g++)
+            {
+                double w = grid[g];
+                if (w <= nodes[0]) { weight[g][unit] = y[0] + slopeFirst * Math.Max(w - nodes[0], -edge); continue; }
+                if (w >= nodes[W - 1]) { weight[g][unit] = y[W - 1] + slopeLast * Math.Min(w - nodes[W - 1], edge); continue; }
+                while (nodes[j + 1] < w) j++;
+                double a = (nodes[j + 1] - w) / h[j], b = (w - nodes[j]) / h[j];
+                weight[g][unit] = a * y[j] + b * y[j + 1] + ((a * a * a - a) * m[j] + (b * b * b - b) * m[j + 1]) * h[j] * h[j] / 6;
+            }
+        }
+        return weight;
+    }
+
+    /// <summary>Solves A·x = b (A square) by Gaussian elimination with partial pivoting; null when singular.</summary>
+    private static double[] SolveDense(double[,] a, double[] b)
+    {
+        int n = b.Length;
+        var m = (double[,])a.Clone();
+        var y = (double[])b.Clone();
+        for (int c = 0; c < n; c++)
+        {
+            int piv = c;
+            for (int r = c + 1; r < n; r++) if (Math.Abs(m[r, c]) > Math.Abs(m[piv, c])) piv = r;
+            if (Math.Abs(m[piv, c]) < 1e-300) return null;
+            if (piv != c)
+            {
+                for (int k = 0; k < n; k++) (m[c, k], m[piv, k]) = (m[piv, k], m[c, k]);
+                (y[c], y[piv]) = (y[piv], y[c]);
+            }
+            for (int r = c + 1; r < n; r++)
+            {
+                double f = m[r, c] / m[c, c];
+                if (f == 0) continue;
+                for (int k = c; k < n; k++) m[r, k] -= f * m[c, k];
+                y[r] -= f * y[c];
+            }
+        }
+        var x = new double[n];
+        for (int r = n - 1; r >= 0; r--)
+        {
+            double s = y[r];
+            for (int k = r + 1; k < n; k++) s -= m[r, k] * x[k];
+            x[r] = s / m[r, r];
+        }
+        return x.All(double.IsFinite) ? x : null;
+    }
+
+    /// <summary>
     /// Assembles the joint ellipsometry fit units: the primary (<paramref name="ell"/>, <paramref name="model"/>)
     /// plus any additional (data, model) pairs from other open samples. Each unit is evaluated through its
     /// OWN model (per-sample thickness etc.) while sharing the extracted layer's (n,k). A pair whose model

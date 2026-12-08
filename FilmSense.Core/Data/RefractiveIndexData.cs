@@ -29,6 +29,17 @@ public class RefractiveIndexData
     /// <summary>True when the top/bottom gradient curves are available for display.</summary>
     public bool HasGradient => GradientTopN != null && GradientBottomN != null;
 
+    /// <summary>The layer's n and k at the measurement's own wavelengths (the loaded data's, or the FS-8 LEDs' when
+    /// no data is loaded), drawn as dots on the n/k plot; null when they could not be computed. For a uniaxial
+    /// layer they are the arm the plot shows first (ordinary, or the one chosen).</summary>
+    public double[] DataWavelengths { get; set; }
+    public double[] DataN { get; set; }
+    public double[] DataK { get; set; }
+
+    /// <summary>True when the data-wavelength values are available.</summary>
+    public bool HasDataPoints => DataWavelengths is { Length: > 0 } && DataN?.Length == DataWavelengths.Length
+                                 && DataK?.Length == DataWavelengths.Length;
+
     public RefractiveIndexData(double[] wavelengths, double[] n, double[] k)
     {
         Wavelengths = wavelengths;
