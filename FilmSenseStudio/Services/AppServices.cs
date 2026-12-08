@@ -17,7 +17,15 @@ public static class AppServices
 
     public static IFsApiService FsApi => Instrument;
 
-    public static AnalysisSession Analysis { get; } = new AnalysisSession();
+    public static AnalysisSession Analysis { get; } = CreateAnalysis();
+
+    private static AnalysisSession CreateAnalysis()
+    {
+        var session = new AnalysisSession();
+        // The Additional Parameters belong to the model (they name its layers): a new model starts them over.
+        session.NewModelLoaded += (_, _) => AdditionalParameters.Reset();
+        return session;
+    }
 
     private static MapViewModel? _map;
 

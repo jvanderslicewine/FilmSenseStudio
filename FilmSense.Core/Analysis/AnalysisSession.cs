@@ -2065,7 +2065,13 @@ public sealed partial class AnalysisSession
         MsaFixedKeys = null;                   // a loaded model is a new model: the last multi-sample fit's keys aren't its own
         SetModel(model);
         SyncSharedParametersToAllSamples();
+        NewModelLoaded?.Invoke(this, EventArgs.Empty);
     }
+
+    /// <summary>A new model replaced the analysis model: a model file, a prebuilt, AI or element model, Clear model, or a
+    /// project. Undo, redo and the model history are the same model's states and don't raise it. What was set up for the
+    /// old model goes with it (the app starts the Results panel's Additional Parameters over).</summary>
+    public event EventHandler NewModelLoaded;
 
     public void SaveModel(string filePath) => WriteFileReplacing(filePath, JsonConvert.SerializeObject(Model, ModelJsonSettings));
 
@@ -2236,6 +2242,7 @@ public sealed partial class AnalysisSession
 
         ClearNkComparisonsSilently();
         ModelChanged?.Invoke(this, EventArgs.Empty);
+        NewModelLoaded?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>Raised by <see cref="ClearModel"/>: the graphs turn Smooth Plot off (it comes back with the next fit).</summary>
@@ -2277,6 +2284,7 @@ public sealed partial class AnalysisSession
         ClearGeneratedCurves();
         ModelCleared?.Invoke(this, EventArgs.Empty);
         ModelChanged?.Invoke(this, EventArgs.Empty);
+        NewModelLoaded?.Invoke(this, EventArgs.Empty);
         GeneratedChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -11663,6 +11671,7 @@ public sealed partial class AnalysisSession
             OpenSystemProject(project);
             SetResetCursor(-1);
             if (double.IsNaN(project.LastFitMse)) LastFitCleared?.Invoke(this, EventArgs.Empty);   // the last fit was other data's
+            NewModelLoaded?.Invoke(this, EventArgs.Empty);
             return;
         }
         if (project == null || project.Samples.Count == 0) return;
@@ -11756,6 +11765,7 @@ public sealed partial class AnalysisSession
 
         MeasuredChanged?.Invoke(this, EventArgs.Empty);
         ModelChanged?.Invoke(this, EventArgs.Empty);
+        NewModelLoaded?.Invoke(this, EventArgs.Empty);
         SamplesChanged?.Invoke(this, EventArgs.Empty);
         HistoryChanged?.Invoke(this, EventArgs.Empty);
         if (mueller != null)

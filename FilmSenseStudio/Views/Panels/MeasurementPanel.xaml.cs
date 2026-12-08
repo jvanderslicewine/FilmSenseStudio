@@ -542,7 +542,20 @@ public sealed partial class MeasurementPanel : UserControl
 
     private void LogDelete_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is MeasurementLogItem item) _vm?.Log.Delete(item);
+        if ((sender as FrameworkElement)?.Tag is MeasurementLogItem item) DeleteLogItem(item);
+    }
+
+    /// <summary>
+    /// Deletes a row of the history. The row is taken out of the selection first, while it is still in the list.
+    /// Removed while selected, its visual goes back to the list's pool still marked as selected but without its
+    /// selection bar, and the next row that reuses it crashes the framework when the pointer enters it (WinUI:
+    /// CListViewBaseItemChrome::SetSelectionIndicatorBackground uses the bar without a check; the crash of
+    /// 2026-12-03). OnActiveSelectionNeeded selects the active measurement's row again after the list has changed.
+    /// </summary>
+    private void DeleteLogItem(MeasurementLogItem item)
+    {
+        LogList.SelectedItems.Remove(item);
+        _vm?.Log.Delete(item);
     }
 
     private async void LogRename_Click(object sender, RoutedEventArgs e)
@@ -576,7 +589,7 @@ public sealed partial class MeasurementPanel : UserControl
 
     private void LogMenuDelete_Click(object sender, RoutedEventArgs e)
     {
-        if (_menuItem is { } item) _vm?.Log.Delete(item);
+        if (_menuItem is { } item) DeleteLogItem(item);
     }
 
     /// <summary>
