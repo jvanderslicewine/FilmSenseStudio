@@ -10,7 +10,7 @@
   <Identity
     Name="59286339-2EE0-4DB8-89A8-A21748E8CEE0"
     Publisher="CN=Jeremy VanDerslice"
-    Version="1.0.46.1" />
+    Version="1.0.47.1" />
 
   <mp:PhoneIdentity PhoneProductId="59286339-2EE0-4DB8-89A8-A21748E8CEE0" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

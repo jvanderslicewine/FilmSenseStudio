@@ -61,6 +61,35 @@ public static class LayerFactory
         return new EMAModel(p) { Method = EMAMethod.Bruggeman };
     }
 
+    /// <summary>The lowest thickness an interfacial layer may take by default: like the roughness layer's, it may go
+    /// below zero (owner, 2026-12-09).</summary>
+    public const double InterfacialMinThickness = -10.0;
+
+    /// <summary>
+    /// An interfacial layer, as the FS-1's INTERFACIAL layer type: a Bruggeman mix (depolarization 1/3) of the layers
+    /// directly below and above it, <paramref name="mixPercent"/> ("%Mix") being the share of the layer above. Its
+    /// constituents are bound to the neighbors once it is in a stack (<see cref="ModelObject.AnchorInterfacialToNeighbors"/>).
+    /// </summary>
+    public static EMAModel CreateInterfacial(double mixPercent = 50)
+    {
+        var p = new EMAParameters
+        {
+            Depolarization = 1.0 / 3.0,
+            Depol = new Parameter("Depol", 1.0 / 3.0, false, 0.0, 1.0, 0),
+        };
+        p.Constituents.Add(new EMAConstituent { IsVoid = true, Fraction = new Parameter("%Mat1", 100 - mixPercent, false, 0, 100, 0, "%") });
+        p.Constituents.Add(new EMAConstituent { IsVoid = true, Fraction = new Parameter("%Mix", mixPercent, false, 0, 100, 0, "%") });
+        return new EMAModel(p) { Method = EMAMethod.Bruggeman, IsInterfacialLayer = true };
+    }
+
+    /// <summary>An interfacial layer's thickness may go down to <see cref="InterfacialMinThickness"/>: applied when the
+    /// layer is created and when a layer takes the interfacial material. A lower limit already set is kept.</summary>
+    public static void ApplyInterfacialThicknessLimit(LayerModel layer)
+    {
+        if (layer is { IsSubstrate: false, Thickness: { } t } && ModelObject.Interfacial(layer.Material) != null && t.Min > InterfacialMinThickness)
+            t.Min = InterfacialMinThickness;
+    }
+
     /// <summary>
     /// The layer NAME is simply the material / file label ("Cauchy", "Ta2O5", "Si"); the stack
     /// position and kind ("Layer 1: Cauchy" / "Substrate: Si") render as the row's subtitle,
@@ -83,7 +112,9 @@ public static class LayerFactory
     {
         var thickness = new Parameter("Thickness", thicknessNm, true, 0, 100000, 0, "nm");
         string color = FilmColors[((colorIndex % FilmColors.Length) + FilmColors.Length) % FilmColors.Length];
-        return new LayerModel(FormatName(false, label), 1, material, thickness, color, isSubstrate: false);
+        var layer = new LayerModel(FormatName(false, label), 1, material, thickness, color, isSubstrate: false);
+        ApplyInterfacialThicknessLimit(layer);
+        return layer;
     }
 
     /// <summary>
@@ -227,6 +258,12 @@ public static class LayerFactory
                     rows.Add((bs.Params.Eps1Nodes[i], $"eps1 {ev:F2} eV"));
                 }
         }
+        else if (material is EMAModel { IsInterfacialLayer: true } mix)
+        {
+            // The FS-1's one parameter: the neighbors are the constituents, and the depolarization stays 1/3.
+            if (mix.Params.Constituents.Count >= 2 && mix.Params.Constituents[1].Fraction != null)
+                rows.Add((mix.Params.Constituents[1].Fraction, "%Mix"));
+        }
         else if (material is EMAModel ema && !ema.IsRoughness)
         {
             if (ema.Params.Constituents.Count >= 2 && ema.Params.Constituents[1].Fraction != null)
@@ -304,6 +341,10 @@ public static class LayerFactory
                 list.Add(g.ShapePower);
                 list.Add(g.ShapeSteepness);
                 list.Add(g.Slices);
+                break;
+            case EMAModel { IsInterfacialLayer: true } mix:
+                if (mix.Params.Constituents.Count >= 2 && mix.Params.Constituents[1].Fraction != null)
+                    list.Add(mix.Params.Constituents[1].Fraction);
                 break;
             case EMAModel ema when !ema.IsRoughness:
                 if (ema.Params.Constituents.Count >= 2 && ema.Params.Constituents[1].Fraction != null)

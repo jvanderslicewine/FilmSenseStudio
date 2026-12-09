@@ -204,7 +204,9 @@ public static class FsModelWriter
             string mixName = "(none)";
             var core = mat;
             int coupledTo = int.MinValue;
-            if (mat is EMAModel ema && !ema.IsRoughness)
+            // An interfacial layer is the FS-1's own type (its neighbors mixed), not a mix of a core material.
+            var interfacial = fsNo > 0 && mat is EMAModel { IsInterfacialLayer: true, Params.Constituents.Count: 2 } im ? im : null;
+            if (interfacial == null && mat is EMAModel ema && !ema.IsRoughness)
             {
                 var cs = ema.Params.Constituents;
                 bool bruggeman2 = ema.Method == EMAMethod.Bruggeman && cs.Count == 2 && Math.Abs(ema.Params.EffectiveDepolarization - 1.0 / 3.0) < 1e-6
@@ -225,8 +227,16 @@ public static class FsModelWriter
             FsLayerType type;
             var parms = new List<(Parameter P, string Line)>();
             var nkW = new List<double>();
-            if (coupledTo == int.MinValue && CoupledCopy(core) is { } copyOf) coupledTo = copyOf;
-            if (coupledTo != int.MinValue)
+            if (interfacial == null && coupledTo == int.MinValue && CoupledCopy(core) is { } copyOf) coupledTo = copyOf;
+            if (interfacial != null)
+            {
+                type = FsLayerType.Interfacial;
+                name = "Interfacial";
+                var frac = interfacial.Params.Constituents[1].Fraction;
+                parms.Add((frac, Line(frac)));
+                _fitNames[frac] = $"{FsModelImporter.ParmNames[type][0]}.{fsNo - _nBot}";
+            }
+            else if (coupledTo != int.MinValue)
             {
                 type = FsLayerType.Coupled;
                 name = "Coupled";

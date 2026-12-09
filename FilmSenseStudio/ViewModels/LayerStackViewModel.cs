@@ -1094,7 +1094,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>"Remove EMA": restores constituent 1 as the layer's material.</summary>
     public void UnwrapEma(LayerRowViewModel row)
     {
-        if (row?.Layer is not { } layer || layer.Material is not EMAModel { IsRoughness: false } || RefuseWhileBusy()) return;
+        if (row?.Layer is not { } layer || layer.Material is not EMAModel { IsRoughness: false, IsInterfacialLayer: false } || RefuseWhileBusy()) return;
         _session.EditLayerInEverySample(layer, l =>   // every sample's copy (multi-sample: one structure)
         {
             if (l.Material is not EMAModel ema || ema.IsRoughness) return;

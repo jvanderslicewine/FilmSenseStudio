@@ -304,6 +304,8 @@
                 </Button>
             </tkcontrols:SettingsCard>
 
+            <!-- TUTORIALS + their AI narration: hidden for now (owner, 2026-12-09); Visibility="Visible" brings them back -->
+            <StackPanel x:Name="TutorialSettingsPanel" Spacing="6" Visibility="Collapsed">
             <!-- TUTORIALS -->
             <TextBlock
                 Margin="2,16,0,4"
@@ -410,6 +412,8 @@
                         Visibility="Collapsed" />
                 </StackPanel>
             </tkcontrols:SettingsCard>
+
+            </StackPanel>
 
             <!-- FIRST-TIME SETUP -->
             <TextBlock

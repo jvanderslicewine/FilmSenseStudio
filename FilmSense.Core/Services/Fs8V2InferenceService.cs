@@ -31,6 +31,8 @@ internal sealed class Fs8V2Candidate
     public string BottomNote;
     public double MseAi, MseScan, MseFit = double.NaN;   // N,C,S-only MSE (app RMSE) at each stage
     public double Score;              // MseFit (or MseScan) x occam_step^class level: the pick
+    /// <summary>The native-oxide check (Si): built without the fixed 2 nm native oxide under the film.</summary>
+    public bool NoNativeOxide;
     public ModelObject Model;
 }
 
@@ -49,6 +51,8 @@ internal sealed class Fs8V2Path
 {
     public string Class;
     public Fs8V2Candidate Base;
+    /// <summary>The film sits on the bare substrate: the native-oxide check took the class's model without the oxide.</summary>
+    public bool NoNativeOxide => Base?.NoNativeOxide == true;
     public ModelObject Final;
     public double MseBase, MseFinal, Score;
     /// <summary>The class's Occam level (single classes: experts' class_levels; stacks: layers + 2).</summary>
@@ -151,6 +155,16 @@ internal static class Fs8V2InferenceService
 
     /// <summary>Off switch for the stack candidates (harness comparisons); on whenever a stack export exists.</summary>
     public static bool UseStacks = true;
+
+    /// <summary>The native-oxide check (Si): every single film is also tried WITHOUT the fixed 2 nm native oxide (thickness
+    /// scan, LM, its own ladder when its base fit is better), and that model is the class's when it fits 25 % better
+    /// (RMSE + 1). An epitaxial film (SiGe) has no oxide under it, and between two n ~ 4 materials 2 nm of oxide is far
+    /// from invisible (SiGe on Si: RMSE 2.7 without it, 8.4 with it). Off switch for harness comparisons.</summary>
+    public static bool NativeOxideCheck = true;
+
+    /// <summary>The native-oxide check's gate: the oxide-free path replaces its class's path when its RMSE + 1 is this much
+    /// lower; its base fit must already be <see cref="NoOxideBaseGate"/> lower for it to get a ladder at all.</summary>
+    private const double NoOxideGate = 0.25, NoOxideBaseGate = 0.10;
 
     /// <summary>How a trained LED with no measured LED near it (FS-1 data has no 368/594/732 nm) is fed to the network:
     /// Zero = N=C=S=D=0; Interpolate = linear in photon energy between the measured LEDs (extrapolated at the ends).</summary>
@@ -387,33 +401,38 @@ internal static class Fs8V2InferenceService
                 && !(recipe.Nuisance.TryGetValue("backsidePct", out var bsr) ? bsr.IsOff(bs) : bs <= 0))
                 complexities["backsidePct"] = BacksideOnPct;
 
+            // the native-oxide check: the same network answer built without the oxide too, with its own global thickness
+            // scan (SiGe on Si: the right 54 nm came from that scan); a class trained without one (siGe) has none to remove
+            var variants = new List<(TrainingRecipeSampler Sampler, bool Bare)> { (sampler, false) };
+            if (NativeOxideCheck && substrate == "si" && recipe.Classes[cls].NativeOxide)
+                variants.Add((new TrainingRecipeSampler(recipe, cls, substrate, data.Wavelengths,
+                    LayerFactory.CreateSubstrate(subMat, subLabel ?? substrate), null), true));
             float[] dk = outs[$"thick_topk_{cls}"], pk = outs[$"thick_topk_prob_{cls}"];
-            for (int r = 0; r < dk.Length; r++)
-            {
-                var model = sampler.BuildModel(labels, dk[r], complexities);
-                PrepareForApp(model, cls);
-                candidates.Add(new Fs8V2Candidate
-                {
-                    Class = cls, Rank = r + 1, Probability = pk[r], ThicknessAi = dk[r], Model = model,
-                    MseAi = NcsMse(data, model),
-                });
-            }
-
-            // Global thickness scan with the network's optical constants: the deepest minima over the whole range that
-            // are not already near a top-K thickness become candidates too (thick films can be off by more than 15 %).
-            var probe = sampler.BuildModel(labels, dk[0], complexities);
-            PrepareForApp(probe, cls);
             var th = recipe.Classes[cls].Thickness ?? recipe.Thickness;
             double dMax = Math.Max(th.UniHi, th.LogHi);
-            foreach (var d in GlobalMinima(data, probe, 1.0, dMax, 4))
+            foreach (var (vs, bare) in variants)
             {
-                if (dk.Any(x => Math.Abs(x - d) <= 0.10 * Math.Max(x, d))) continue;
-                var model = sampler.BuildModel(labels, d, complexities);
-                PrepareForApp(model, cls);
-                candidates.Add(new Fs8V2Candidate
+                ModelObject Build(double d)
                 {
-                    Class = cls, Rank = 0, Probability = 0, ThicknessAi = d, Model = model, MseAi = NcsMse(data, model),
-                });
+                    var model = vs.BuildModel(labels, d, complexities);
+                    PrepareForApp(model, cls);
+                    return model;
+                }
+                void Add(double d, int rank, double prob)
+                {
+                    var model = Build(d);
+                    candidates.Add(new Fs8V2Candidate
+                    {
+                        Class = cls, Rank = rank, Probability = prob, ThicknessAi = d, Model = model, NoNativeOxide = bare,
+                        MseAi = NcsMse(data, model),
+                    });
+                }
+                for (int r = 0; r < dk.Length; r++) Add(dk[r], r + 1, pk[r]);
+
+                // Global thickness scan with the network's optical constants: the deepest minima over the whole range that
+                // are not already near a top-K thickness become candidates too (thick films can be off by more than 15 %).
+                foreach (var d in GlobalMinima(data, Build(dk[0]), 1.0, dMax, 4))
+                    if (!dk.Any(x => Math.Abs(x - d) <= 0.10 * Math.Max(x, d))) Add(d, 0, 0);
             }
         }
 
@@ -526,10 +545,11 @@ internal static class Fs8V2InferenceService
         foreach (var c in candidates) c.Score = (c.MseScan + ScoreFloor) * Math.Pow(occam, Level(c.Class));
         // LM: the best few after the scan, the best of each class, and EVERY global-scan minimum (with the network's
         // optical constants a thick absorbing film's true thickness can scan poorly; refitting them at that thickness
-        // is what tells), on clones
-        var toFit = candidates.OrderBy(c => c.Score).Take(lmCandidates)
-            .Concat(candidates.GroupBy(c => c.Class).Select(g => g.OrderBy(c => c.Score).First()))
-            .Concat(candidates.Where(c => c.Rank == 0))
+        // is what tells), on clones; the native-oxide check's oxide-free candidates are chosen the same way among
+        // themselves (their own best few), so the models with the oxide get exactly the fits they got without the check
+        var toFit = candidates.GroupBy(c => c.NoNativeOxide).SelectMany(v => v.OrderBy(c => c.Score).Take(lmCandidates)
+                .Concat(v.GroupBy(c => c.Class).Select(g => g.OrderBy(c => c.Score).First()))
+                .Concat(v.Where(c => c.Rank == 0)))
             .Distinct().ToList();
         progress?.Invoke($"LM-fitting the best {toFit.Count} candidates...");
         Parallel.ForEach(toFit, new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2) },
@@ -550,7 +570,12 @@ internal static class Fs8V2InferenceService
         // plain Tauc-Lorentz); the pick is made after the ladders, same score
         progress?.Invoke("Checking complexities (Urbach tail, non-uniformity, roughness, grading, backside) per class...");
         var depol = hasDepol ? data.Depolarization[aIdx] : null;
-        var paths = result.Candidates.GroupBy(c => c.Class).Select(g => new Fs8V2Path { Class = g.Key, Base = g.First() }).ToList();
+        // the native-oxide check: a class's oxide-free model gets its own ladder only when its base fit is already
+        // clearly better than with the oxide (on a low-index film the two fit alike: the film takes up the oxide)
+        var paths = result.Candidates.GroupBy(c => (c.Class, c.NoNativeOxide)).Select(g => new Fs8V2Path { Class = g.Key.Class, Base = g.First() })
+            .ToList();
+        paths.RemoveAll(p => p.NoNativeOxide && paths.FirstOrDefault(q => q.Class == p.Class && !q.NoNativeOxide) is { } ox
+                             && !(p.Base.Score <= (1 - NoOxideBaseGate) * ox.Base.Score));
         Parallel.ForEach(paths, new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 2) },
             p =>
             {
@@ -570,6 +595,25 @@ internal static class Fs8V2InferenceService
                 p.NotClass = why;
                 p.Trail.Add($"Not a {p.Class} after the fit: {why} -- not eligible for the pick.");
             }
+        // the native-oxide check: one path per class from here on -- the oxide-free one when it is still the class and
+        // fits 25 % better (RMSE + 1), or when only it is still the class
+        foreach (var bare in paths.Where(p => p.NoNativeOxide).ToList())
+        {
+            var ox = paths.First(p => p.Class == bare.Class && !p.NoNativeOxide);
+            bool take = bare.NotClass == null
+                        && (ox.NotClass != null || bare.MseFinal + ScoreFloor <= (1 - NoOxideGate) * (ox.MseFinal + ScoreFloor));
+            var (keep, drop) = take ? (bare, ox) : (ox, bare);
+            keep.Ladder.Add(new Fs8V2LadderStep
+            {
+                Step = "Native oxide (2 nm)", Seed = "without it", Fitted = $"{ThicknessText(bare.Final)} on bare Si",
+                MseBefore = ox.MseFinal, MseAfter = bare.MseFinal,
+                Decision = take ? (ox.NotClass != null ? "REMOVED (with it the film is not the class)" : $"REMOVED (RMSE + 1 {NoOxideGate:0%} lower without it)")
+                    : bare.NotClass != null ? "rejected: without it the film is not the class" : $"rejected: under the {NoOxideGate:0%} gate",
+            });
+            keep.Trail.Add($"Native oxide? Without the 2 nm oxide: RMSE {bare.MseFinal:0.00} vs {ox.MseFinal:0.00} with it -- " +
+                           (take ? "removed (the film is on bare Si)." : "kept."));
+            paths.Remove(drop);
+        }
         // escalation like the manual ladder: the simplest class (with its complexities) stands unless a more complex
         // class's final RMSE is at least 35 % lower PER LEVEL climbed (Cauchy -> metal, two levels: 58 %), on
         // RMSE + 1 (the noise floor: 0.0 vs 0.1 is a tie, not a 100 % win) -- user rule; a TL edge can mimic
@@ -2809,7 +2853,7 @@ internal static class Fs8V2InferenceService
         m.LedCorrectionEnabled = true;
         m.IncludeDepolarization = false;   // fit N,C,S (the D channel only fed the network)
         var film = Film(m);
-        film.Name = cls switch
+        film.Name = TrainingRecipe.KindOf(cls) switch
         {
             "cauchy" => "Cauchy film (AI v2)",
             "taucLorentz" => "Tauc-Lorentz film (AI v2)",
@@ -3044,8 +3088,9 @@ internal static class Fs8V2InferenceService
     private static bool IsClassMaterial(LayerModel layer, string cls)
     {
         var mat = layer.Material is GradedModel g ? g.Inner : layer.Material;
-        if (cls == "cauchy") return mat is CauchyModel;
-        bool oscillatorClass = cls is "taucLorentz" or "metal" or "tco" || cls.StartsWith("multiOsc", StringComparison.Ordinal);
+        string kind = TrainingRecipe.KindOf(cls);
+        if (kind == "cauchy") return mat is CauchyModel;
+        bool oscillatorClass = kind is "taucLorentz" or "metal" or "tco" || kind.StartsWith("multiOsc", StringComparison.Ordinal);
         return oscillatorClass && mat is OscillatorModel;
     }
 
@@ -3088,7 +3133,7 @@ internal static class Fs8V2InferenceService
                 Bound(c.Params.A, Range("A"));
                 Bound(c.Params.B, Range("B"), floor: 0);
                 break;
-            case OscillatorModel o when cls == "taucLorentz":
+            case OscillatorModel o when (rc.Model ?? cls) == "taucLorentz":
                 Bound(o.Params.Background.Einf, Range("Einf"));
                 foreach (var tl in o.Params.Oscillators.OfType<Model.Oscillators.TaucLorentzOscillator>())
                 {
@@ -3211,7 +3256,7 @@ internal static class Fs8V2InferenceService
 
     public static string ClassName(string cls) => cls switch
     {
-        "cauchy" => "Cauchy", "taucLorentz" => "Tauc-Lorentz", "metal" => "Metal", "tco" => "TCO",
+        "cauchy" => "Cauchy", "taucLorentz" => "Tauc-Lorentz", "metal" => "Metal", "tco" => "TCO", "siGe" => "SiGe (Tauc-Lorentz)",
         "multiOsc1" => "Multi-osc (1 Gaussian)", "multiOsc2" => "Multi-osc (2 Gaussians)",
         "cauchyOnTL" => "Cauchy on Tauc-Lorentz", "tlOnCauchy" => "Tauc-Lorentz on Cauchy", "cauchyOnCauchy" => "Cauchy on Cauchy",
         "metalOnCauchy" => "Metal on Cauchy", "metalOnSiO2" => "Metal on thermal SiO2",

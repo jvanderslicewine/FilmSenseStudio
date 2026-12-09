@@ -226,7 +226,17 @@ public sealed class MapData
     /// point at that angle (AnalMod.cpp Re-Analyze Mapping Data; Trans.cpp on a point click).
     /// </summary>
     public int CorrAngleIndex =>
-        ParamNames.Count > 0 && ParamNames[^1] == "CorrAngle" ? ParamNames.Count - 1 : -1;
+        ParamNames.Count > 0 && ParamNames[^1] == CorrAngleName ? ParamNames.Count - 1 : -1;
+
+    /// <summary>The corrected-angle column's name, as FS-1 writes it.</summary>
+    public const string CorrAngleName = "CorrAngle";
+
+    /// <summary>
+    /// True for a stored column that is a hardware reading of the point, not a result of the instrument's own fit:
+    /// the Z height, the angle detector (FS-1 names it "FrontY") and the corrected angle. These stay map quantities
+    /// when the app's fit results replace the file's.
+    /// </summary>
+    public static bool IsHardwareParam(string name) => name is "Z Height" or "FrontY" or "Angle Detector" or CorrAngleName;
 
     /// <summary>The angle of incidence a point is analyzed at: its corrected angle when the file has one, else the nominal AOI.</summary>
     public double PointAngle(int pointIndex)

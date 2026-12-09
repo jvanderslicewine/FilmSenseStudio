@@ -64,6 +64,11 @@ internal static class LayerGroups
             case OscillatorModel osc:
                 AddOscillatorGroups(osc, groups, P);
                 break;
+            case EMAModel { IsInterfacialLayer: true, Params.Constituents.Count: 2 } interfacial:
+                // its one parameter: the layers directly below and above are what it mixes
+                groups.Add(new ParameterGroup("Interfacial", ParameterGroupKind.Mix, null, null, true,
+                    new[] { new List<LabeledParameter> { P(interfacial.Params.Constituents[1].Fraction, "%Mix") } }));
+                break;
             case EMAModel ema:
             {
                 var parts = ema.Params.Constituents;

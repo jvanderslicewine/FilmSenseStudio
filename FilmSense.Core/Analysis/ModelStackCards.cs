@@ -199,6 +199,7 @@ public static class ModelStackCards
         CoupledModel { TargetLayerIndex: >= 0 } c => c.TargetSampleIndex >= 0
             ? $"Coupled to sample {c.TargetSampleIndex + 1}, layer {c.TargetLayerIndex}"
             : $"Coupled to layer {c.TargetLayerIndex}",
+        EMAModel { IsInterfacialLayer: true } => "Interfacial",
         _ => material?.MaterialType switch
         {
             MaterialType.Cauchy => "Cauchy",
@@ -250,6 +251,10 @@ public static class ModelStackCards
 
             case OscillatorModel oscillators:
                 AddOscillators(oscillators, groups, of);
+                break;
+
+            case EMAModel { IsInterfacialLayer: true } interfacial:
+                groups.Add(Plain(interfacial, "", of));   // its one parameter, %Mix: the neighbors are the materials
                 break;
 
             case EMAModel ema:

@@ -2597,6 +2597,9 @@ public sealed partial class AnalysisSession
                 l.MissingMaterial = null;
                 l.LayerColor = LayerFactory.DefaultColor(l);
             }
+            // An interfacial material mixes this layer's neighbors (and a neighbor that was one no longer is).
+            LayerFactory.ApplyInterfacialThicknessLimit(l);
+            m.AnchorInterfacialToNeighbors();
             if (keep != null) ApplyMSAValues(m, keep);
         });
     }
@@ -2863,7 +2866,7 @@ public sealed partial class AnalysisSession
         null => "none",
         OscillatorModel o => $"Oscillator({string.Join(",", o.Params.Oscillators.Select(x => x.GetType().Name))})",
         GradedModel g => $"Graded({g.Type},{g.Profile},{MaterialSignature(g.Inner)})",
-        EMAModel e => $"EMA({e.Method},{(e.IsRoughness ? "roughness" : "film")}:" + string.Join(",",
+        EMAModel e => $"EMA({e.Method},{(e.IsRoughness ? "roughness" : e.IsInterfacialLayer ? "interfacial" : "film")}:" + string.Join(",",
             (e.Params?.Constituents ?? new List<EMAConstituent>()).Select(c => c == null ? "none" : c.IsVoid ? "void"
                 : c.Material == null && c.CoupledLayerIndex >= 0 ? $"layer {c.CoupledLayerIndex}" : MaterialSignature(c.Material))) + ")",
         UniaxialModel u => u.DifferenceMode

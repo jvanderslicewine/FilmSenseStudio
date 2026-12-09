@@ -107,6 +107,8 @@ public static class MaterialFileLoader
             return new VoidModel();
         if (type.Contains("COUPLED"))
             return new Model.CoupledModel();   // target layer is asked for at placement time
+        if (type.Contains("INTERFACIAL"))
+            return LayerFactory.CreateInterfacial();   // mixes its neighbors once it is in the stack
         if (type.Contains("EMA"))
             return LayerFactory.CreateEmaFilm();
 

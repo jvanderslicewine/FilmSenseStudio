@@ -182,5 +182,44 @@ public class ModelObject
                 if (c != null && !c.IsVoid && c.Material == null && c.CoupledLayerIndex >= 0)   // the "coupled to a layer" constituent
                     c.CoupledLayerIndex = i - 1;
         }
+        AnchorInterfacialToNeighbors();   // the other layer kind that is defined by its place in the stack
     }
+
+    /// <summary>
+    /// Re-bonds every interfacial layer (<see cref="EMAModel.IsInterfacialLayer"/>, also under a grade) to its
+    /// neighbors: constituent 1 is the layer directly below it, constituent 2 the layer directly above. As on the
+    /// FS-1, a missing neighbor (the layer is on top, or under the roughness layer, whose own mix reads this layer)
+    /// and a neighbor that is itself interfacial count as the ambient (void). Idempotent; runs with
+    /// <see cref="AnchorRoughnessToLayerBelow"/> after every structural change and model load.
+    /// </summary>
+    public void AnchorInterfacialToNeighbors()
+    {
+        if (Layers == null) return;
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            if (Interfacial(Layers[i]?.Material) is not { } ema) continue;
+            var cs = ema.Params.Constituents;
+            Bind(cs[0], Mixable(i - 1) ? i - 1 : -1);
+            Bind(cs[1], Mixable(i + 1) ? i + 1 : -1);
+        }
+
+        bool Mixable(int j) => j >= 0 && j < Layers.Count
+            && Layers[j]?.Material is not EMAModel { IsRoughness: true } && Interfacial(Layers[j]?.Material) == null;
+
+        static void Bind(EMAConstituent c, int layer)
+        {
+            c.Material = null;
+            c.DisplayLabel = null;
+            c.IsVoid = layer < 0;
+            c.CoupledLayerIndex = layer;
+        }
+    }
+
+    /// <summary>The interfacial mix of a material (itself, or the inner material of a grade), or null.</summary>
+    public static EMAModel Interfacial(IMaterialModel material) => material switch
+    {
+        EMAModel { IsInterfacialLayer: true, Params.Constituents.Count: 2 } e => e,
+        GradedModel g => Interfacial(g.Inner),
+        _ => null,
+    };
 }

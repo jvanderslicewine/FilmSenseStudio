@@ -81,6 +81,14 @@ internal sealed class RecipeClass
     /// <summary>Substrates this class is generated/trained on (null = all).</summary>
     public List<string> Substrates { get; set; }
 
+    /// <summary>The film model this class builds, as one of the built-in classes ("taucLorentz", ...): a class with its own
+    /// ranges and structure on the same dispersion model (siGe: a Tauc-Lorentz film). Null = the class's own name.</summary>
+    public string Model { get; set; }
+
+    /// <summary>False: the film sits directly on the substrate, with no native oxide under it (an epitaxial film: SiGe on
+    /// Si), whatever the recipe's native-oxide nuisance says.</summary>
+    public bool NativeOxide { get; set; } = true;
+
     public bool OnSubstrate(string sub) => Substrates == null || Substrates.Count == 0 || Substrates.Contains(sub);
 
     public double C(string key, double fallback) => Constraints != null && Constraints.TryGetValue(key, out var v) ? v : fallback;
@@ -191,6 +199,23 @@ internal sealed class TrainingRecipe
         => JsonConvert.DeserializeObject<TrainingRecipe>(FilmSenseStudio.Services.AssetFiles.ReadAllText(path ?? DefaultPath))
            ?? throw new InvalidDataException("The training recipe file is empty.");
 
+    private static volatile Dictionary<string, string> _kinds;
+
+    /// <summary>The built-in film model of recipe class <paramref name="className"/> (<see cref="RecipeClass.Model"/>; siGe
+    /// is "taucLorentz"); the name itself for a built-in class, a stack or anything the recipe doesn't know. The bundled
+    /// recipe's classes are read once (a failed read is not remembered: the AI files open only under a license).</summary>
+    public static string KindOf(string className)
+    {
+        if (className == null) return null;
+        var kinds = _kinds;
+        if (kinds == null)
+        {
+            try { _kinds = kinds = Load().Classes.ToDictionary(kv => kv.Key, kv => kv.Value.Model ?? kv.Key); }
+            catch { return className; }
+        }
+        return kinds.TryGetValue(className, out var k) ? k : className;
+    }
+
     /// <summary>A layers-library file (written with '\' in the recipe and the code) on any OS. The loader turns a missing
     /// file into a default Cauchy silently -- on Linux (FsPhysics) "Dielectrics\SiO2 ..." was one file name, and the training
     /// physics used that Cauchy instead of the thermal SiO2 the data was generated with; a wrong layers folder made every
@@ -230,20 +255,25 @@ internal sealed class TrainingRecipeSampler : IRecipeSampler
     private readonly TrainingRecipe _recipe;
     private readonly RecipeClass _cls;
     private readonly string _className;
+    /// <summary>The built-in film model the class builds (<see cref="RecipeClass.Model"/>, else its name).</summary>
+    private readonly string _kind;
     private readonly string _substrate;
     private readonly LayerModel _substrateLayer;
     private readonly IMaterialModel _oxide;
 
+    /// <param name="nativeOxide">The native oxide's material on Si; null builds every model without it (the AI's
+    /// no-native-oxide check). A class with <see cref="RecipeClass.NativeOxide"/> false never has one.</param>
     public TrainingRecipeSampler(TrainingRecipe recipe, string className, string substrate, double[] wavelengths,
         LayerModel substrateLayer, IMaterialModel nativeOxide)
     {
         _recipe = recipe;
         _className = className;
         _cls = recipe.Classes.TryGetValue(className, out var c) ? c : throw new ArgumentException($"No recipe class '{className}'.");
+        _kind = _cls.Model ?? className;
         _substrate = substrate;
         _wls = wavelengths;
         _substrateLayer = substrateLayer;
-        _oxide = nativeOxide;
+        _oxide = _cls.NativeOxide ? nativeOxide : null;
     }
 
     /// <summary>The label columns this class writes, in order.</summary>
@@ -253,9 +283,12 @@ internal sealed class TrainingRecipeSampler : IRecipeSampler
 
     /// <summary>The class's 0/1 switch label, if it has one: multiOsc TL_on (Tauc-Lorentz edge), metal L2_on (second
     /// Lorentz, when the recipe defines L2_*). Off = that term's labels have no effect (the trainer masks them).</summary>
-    public static string OnFlag(string className, RecipeClass cls) =>
-        className.StartsWith("multiOsc", StringComparison.Ordinal) ? "TL_on"
-        : className == "metal" && cls.Params.ContainsKey("L2_En") ? "L2_on" : null;
+    public static string OnFlag(string className, RecipeClass cls)
+    {
+        string kind = cls?.Model ?? className;
+        return kind.StartsWith("multiOsc", StringComparison.Ordinal) ? "TL_on"
+            : kind == "metal" && cls.Params.ContainsKey("L2_En") ? "L2_on" : null;
+    }
 
     private bool Applies(RecipeRange r) => r.Substrates == null || r.Substrates.Contains(_substrate);
 
@@ -268,9 +301,11 @@ internal sealed class TrainingRecipeSampler : IRecipeSampler
 
     public IReadOnlyDictionary<string, RecipeRange> LabelBounds => _cls.Params;
 
-    /// <summary>The FIXED nuisances on this substrate (always applied at their value).</summary>
+    /// <summary>The FIXED nuisances on this substrate (always applied at their value); no native oxide for a class without
+    /// one (<see cref="RecipeClass.NativeOxide"/>).</summary>
     public IReadOnlyDictionary<string, double> FixedNuisances => _recipe.Nuisance
-        .Where(kv => Applies(kv.Value) && kv.Value.IsFixed).ToDictionary(kv => kv.Key, kv => kv.Value.Value!.Value);
+        .Where(kv => Applies(kv.Value) && kv.Value.IsFixed && (kv.Key != "nativeOxideNm" || _cls.NativeOxide))
+        .ToDictionary(kv => kv.Key, kv => kv.Value.Value!.Value);
 
     private sealed class Cursor
     {
@@ -323,7 +358,7 @@ internal sealed class TrainingRecipeSampler : IRecipeSampler
     internal IMaterialModel SampleFilm(Func<double> next, Dictionary<string, double> p)
     {
         foreach (var (name, range) in _cls.Params) p[name] = range.Map(next());
-        return _className switch
+        return _kind switch
         {
             "cauchy" => Cauchy(p),
             "taucLorentz" => TaucLorentz(p),
@@ -419,7 +454,7 @@ internal sealed class TrainingRecipeSampler : IRecipeSampler
     /// </summary>
     public IMaterialModel FilmFromLabels(IReadOnlyDictionary<string, double> p)
     {
-        switch (_className)
+        switch (_kind)
         {
             case "cauchy":
             {
@@ -430,7 +465,12 @@ internal sealed class TrainingRecipeSampler : IRecipeSampler
                 return new CauchyModel(cp);
             }
             case "taucLorentz":
-                return OscillatorFilm(p["Einf"], 0, 11, new TaucLorentzOscillator(p["Amp"], p["Br"], p["Eg"] + p["dEn"], p["Eg"], enabled: true));
+            {
+                var tl = new TaucLorentzOscillator(p["Amp"], p["Br"], p["Eg"] + p["dEn"], p["Eg"], enabled: true);
+                // a class trained past the oscillator's amplitude limit (siGe, to 2500): the fit may go as far
+                if (_cls.Params.TryGetValue("Amp", out var ar) && Math.Max(ar.Lo, ar.Hi) > tl.Amp.Max) tl.Amp.Max = 1.5 * Math.Max(ar.Lo, ar.Hi);
+                return OscillatorFilm(p["Einf"], 0, 11, tl);
+            }
             case "metal":
             {
                 var oscs = new List<OscillatorBase>
@@ -457,7 +497,7 @@ internal sealed class TrainingRecipeSampler : IRecipeSampler
                 return OscillatorFilm(p["Einf"], p["UVAmp"], p["UVEn"], oscs.ToArray());
             }
             default:
-                throw new ArgumentException($"No film for class '{_className}'.");
+                throw new ArgumentException($"No film for class '{_className}' (model '{_kind}').");
         }
     }
 

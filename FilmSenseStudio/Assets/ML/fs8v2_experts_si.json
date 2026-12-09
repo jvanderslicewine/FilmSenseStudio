@@ -14,13 +14,15 @@
   "cauchy": 57,
   "taucLorentz": 58,
   "metal": 43,
-  "tco": 58
+  "tco": 58,
+  "siGe": 46
  },
  "architectures": {
   "cauchy": "msg_mixer",
   "taucLorentz": "msg_mixer",
   "metal": "msg_mixer",
-  "tco": "msg_mixer"
+  "tco": "msg_mixer",
+  "siGe": "msg_mixer"
  },
  "router_architecture": "msg_mixer",
  "checkpoint_root": "checkpoints_v2_msg_mixer",
@@ -48,14 +50,16 @@
   "cauchy",
   "taucLorentz",
   "metal",
-  "tco"
+  "tco",
+  "siGe"
  ],
  "topk": 5,
  "class_levels": {
   "cauchy": 0,
   "taucLorentz": 1,
   "metal": 2,
-  "tco": 2
+  "tco": 2,
+  "siGe": 1
  },
  "occam_step": 1.2,
  "targets": {
@@ -282,6 +286,56 @@
     "hi": 6.0,
     "dist": "uniform"
    }
+  ],
+  "siGe": [
+   {
+    "name": "Einf",
+    "lo": 0.3,
+    "hi": 5.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "Eg",
+    "lo": 0.8,
+    "hi": 3.3,
+    "dist": "uniform"
+   },
+   {
+    "name": "dEn",
+    "lo": 0.03,
+    "hi": 3.0,
+    "dist": "log"
+   },
+   {
+    "name": "Br",
+    "lo": 0.3,
+    "hi": 5.0,
+    "dist": "log"
+   },
+   {
+    "name": "Amp",
+    "lo": 100.0,
+    "hi": 2500.0,
+    "dist": "log"
+   },
+   {
+    "name": "roughnessNm",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "gradingPct",
+    "lo": -8.0,
+    "hi": 8.0,
+    "dist": "uniform"
+   },
+   {
+    "name": "nonUniformityPct",
+    "lo": 0.0,
+    "hi": 6.0,
+    "dist": "uniform"
+   }
   ]
  },
  "labels": {
@@ -316,6 +370,13 @@
    "TL_dEn",
    "TL_Br",
    "TL_Amp"
+  ],
+  "siGe": [
+   "Einf",
+   "Eg",
+   "dEn",
+   "Br",
+   "Amp"
   ]
  },
  "complexities": [

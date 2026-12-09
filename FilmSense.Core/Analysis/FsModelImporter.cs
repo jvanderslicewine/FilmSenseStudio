@@ -177,6 +177,8 @@ public static class FsModelImporter
                 Apply(layer.Thickness, f.Thickness);
                 Register($"Thick{Units}.{k}", layer.Thickness);
                 Fill(layer, f, k);
+                // An interfacial layer the file gives no thickness limits takes FS Studio's (it may go below zero).
+                if (!f.Thickness.Bounded) LayerFactory.ApplyInterfacialThicknessLimit(layer);
                 M.Layers.Add(layer);
             }
 
@@ -242,7 +244,11 @@ public static class FsModelImporter
 
             IMaterialModel material = core;
             EMAConstituent? coupledConstituent = null;
-            if (raw.MixLayer != 0)
+            if (raw.MixLayer != 0 && core is EMAModel { IsInterfacialLayer: true })
+            {
+                _result.Notes.Add($"Layer '{raw.Name}': the extra mix on this interfacial layer is not supported and was left out.");
+            }
+            else if (raw.MixLayer != 0)
             {
                 var ema = Mix(raw, core, fsIndex, out bool mixMissing);
                 if (mixMissing) MarkMissing(layer, raw.MixLayer == 2 ? $"{raw.MixName} / {raw.MixName2}" : raw.MixName);
@@ -357,6 +363,18 @@ public static class FsModelImporter
                     return TabUniaxial(L);
                 case FsLayerType.Lib:
                     return Library(L);
+                case FsLayerType.Interfacial when fsIndex > 0:
+                {
+                    // The layers directly below and above, mixed (AnalMod.cpp calcNK): bound to them once the stack is
+                    // built (RecalculateLayerIndices). %Mix is the share of the layer above.
+                    var mix = LayerFactory.CreateInterfacial();
+                    var cs = mix.Params.Constituents;
+                    Bind(0, cs[1].Fraction);
+                    cs[0].Fraction.Value = 100 - cs[1].Fraction.Value;
+                    if (fsIndex < _raw.Films.Count && _raw.Films[fsIndex].Thickness is { Value: 0, Fit: false })
+                        _result.Notes.Add($"Layer '{L.Name}': the layer above it has zero thickness, where the FS-1 mixes with the ambient instead; FS Studio mixes with the layer above.");
+                    return mix;
+                }
                 default:
                     if (_chosen != null && _chosen.ContainsKey(L.Name)) return LayerFile(L.Name, out _);   // the user's replacement
                     _result.Notes.Add($"Layer '{L.Name}': the FS-1 {TypeName(L.Kind)} layer type has no FS Studio equivalent; it is a red placeholder.");
@@ -741,6 +759,7 @@ public static class FsModelImporter
         [FsLayerType.DrudeLorentz] = new[] { "wp", "G", "e1_inf", "Amp1", "En1", "Br1", "Amp2", "En2", "Br2" },
         [FsLayerType.MultiOsc] = new[] { "wp", "G", "Einf", "A", "E0", "C", "Eg", "Amp2", "En2", "Br2" },
         [FsLayerType.Coupled] = new[] { "Layer #" },
+        [FsLayerType.Interfacial] = new[] { "%Mix" },
     };
 
     /// <summary>FS-1 value line → parameter: value, fit flag, limits and grid-search increment, scaled by

@@ -124,6 +124,10 @@ public static class ModelStackLines
                 }
 
                 break;
+            case EMAModel { IsInterfacialLayer: true } interfacial:
+                // its one parameter (%Mix): the layers below and above are what it mixes
+                lines.Add((Join(prefix, "Interfacial"), new List<Parameter> { interfacial.Params.Constituents[1].Fraction }, null));
+                break;
             case EMAModel ema when !ema.IsRoughness:
             {
                 var mix = new List<Parameter>();

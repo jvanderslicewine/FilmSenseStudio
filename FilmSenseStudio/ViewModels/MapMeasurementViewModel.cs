@@ -335,9 +335,9 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
         return name;
     }
 
-    /// <summary>A new recipe for "+ New Recipe": the defaults, with Single Point's acquisition time.</summary>
-    /// <summary>A new recipe: saves a camera image at each point, shown when that point is selected on the map.</summary>
-    public MapRecipe NewRecipe() => new() { Name = UniqueName("New recipe"), AcquisitionTime = SinglePoint.AcquisitionTime, SaveImages = true };
+    /// <summary>A new recipe for "+ New Recipe": the defaults (no camera image at each point: the recipe's editor turns
+    /// that on), with Single Point's acquisition time.</summary>
+    public MapRecipe NewRecipe() => new() { Name = UniqueName("New recipe"), AcquisitionTime = SinglePoint.AcquisitionTime };
 
     // ---------------- Single Point's model (a named recipe chooses its model in its editor) ----------------
 

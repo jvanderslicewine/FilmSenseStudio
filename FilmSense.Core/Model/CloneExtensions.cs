@@ -93,7 +93,7 @@ public static class CloneExtensions
             Material = c.Material?.DeepClone<IMaterialModel>(),
             DisplayLabel = c.DisplayLabel,
         }));
-        return new EMAModel(p) { Method = ema.Method, IsRoughnessLayer = ema.IsRoughnessLayer };
+        return new EMAModel(p) { Method = ema.Method, IsRoughnessLayer = ema.IsRoughnessLayer, IsInterfacialLayer = ema.IsInterfacialLayer };
     }
 
     private static CauchyParameters CopyCauchy(CauchyParameters p) => new()

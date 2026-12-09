@@ -184,6 +184,15 @@ public sealed class LayerRowViewModel : ObservableObject
                 ParameterGroups.Add(grp);
             }
         }
+        else if (Layer.Material is EMAModel { IsInterfacialLayer: true } interfacial)
+        {
+            // Interfacial layer (the FS-1's): the layers directly below and above are its materials, so its one
+            // parameter is "%Mix", the share of the layer above.
+            var group = new ParamGroupViewModel(null);
+            foreach (var (p, label) in LayerFactory.GetEditableParameterRows(interfacial))
+                group.Parameters.Add(MakeRow(p, label));
+            ParameterGroups.Add(group);
+        }
         else if (Layer.Material is EMAModel ema && !ema.IsRoughness)
         {
             // Effective-medium film: "% material 2" is the mixing knob; each constituent is an
@@ -320,7 +329,7 @@ public sealed class LayerRowViewModel : ObservableObject
 
     internal static string ProfileLabel(GradeProfile p) => GradeProfileNames.Label(p);
 
-    private static string MaterialKindLabel(IMaterialModel material) => material?.MaterialType switch
+    private static string MaterialKindLabel(IMaterialModel material) => material is EMAModel { IsInterfacialLayer: true } ? "Interfacial" : material?.MaterialType switch
     {
         MaterialType.Cauchy => "Cauchy",
         MaterialType.CauchyFS => "Cauchy FS",
@@ -375,7 +384,7 @@ public sealed class LayerRowViewModel : ObservableObject
     public bool IsUniaxial => Layer.Material is UniaxialModel;
 
     /// <summary>True for a user-built effective-medium film (not the auto roughness EMA).</summary>
-    public bool IsEmaFilm => Layer.Material is EMAModel { IsRoughness: false };
+    public bool IsEmaFilm => Layer.Material is EMAModel { IsRoughness: false, IsInterfacialLayer: false };
 
     /// <summary>True for the auto-generated roughness EMA row (shows the Thickness Approach picker).</summary>
     public bool IsRoughnessRow => Layer.Material is EMAModel { IsRoughness: true };

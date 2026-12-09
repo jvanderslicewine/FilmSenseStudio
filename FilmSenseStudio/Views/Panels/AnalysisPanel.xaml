@@ -73,6 +73,7 @@
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
                         <MenuFlyoutItem
+                            x:Name="OpenSystemModelItem"
                             Click="OpenSystemModelData_Click"
                             Text="Open System Model Data (STcal / RScal)"
                             ToolTipService.ToolTip="Gen4 instrument matrices (STcal_auto.txt, STcal_diag.txt, RScal_diag.txt): fit the detector-optics model, with the beam splitters modeled as samples.">
@@ -81,6 +82,7 @@
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
                         <MenuFlyoutItem
+                            x:Name="NewSystemSimulationItem"
                             Click="NewSystemSimulation_Click"
                             Text="New System Model Simulation"
                             ToolTipService.ToolTip="The Gen4 detector-optics model without calibration data, from FS-1's starting values: change a system parameter or a beam splitter's plate (Shift+scroll its values) and watch the system matrix and its inverse on the Graphs Matrix tab.">
@@ -95,7 +97,7 @@
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
                         <MenuFlyoutSeparator />
-                        <MenuFlyoutItem Click="SaveData_Click" Text="Save Data">
+                        <MenuFlyoutItem x:Name="SaveDataItem" Click="SaveData_Click" Text="Save Data">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE74E;" />
                             </MenuFlyoutItem.Icon>

@@ -304,6 +304,7 @@ public sealed class ModelLayer
         CauchyFsModel => "Cauchy FS",
         OscillatorModel => "Oscillator",
         EMAModel { IsRoughness: true } => "Roughness",
+        EMAModel { IsInterfacialLayer: true } => "Interfacial",
         EMAModel => "EMA",
         TabulatedModel => "Tabulated",
         BSplineModel => "B-Spline",

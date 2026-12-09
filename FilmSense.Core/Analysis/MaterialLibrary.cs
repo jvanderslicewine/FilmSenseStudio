@@ -43,11 +43,11 @@ public static class MaterialLibrary
 
     /// <summary>
     /// The only root-level templates shown under the "Functions" group. Other root files
-    /// (e.g. Cauchy_X, n&amp;k, Pseudo, Interfacial) are intentionally not listed in the library.
+    /// (e.g. Cauchy_X, n&amp;k, Pseudo) are intentionally not listed in the library.
     /// </summary>
     private static readonly HashSet<string> FunctionTemplateNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Cauchy", "Sellmeier", "Tauc-Lorentz", "Multi-Osc", "Void", "Coupled", "Drude-Lorentz",
+        "Cauchy", "Sellmeier", "Tauc-Lorentz", "Multi-Osc", "Void", "Coupled", "Interfacial", "Drude-Lorentz",
     };
 
     /// <summary>Absolute path of the bundled layers folder (in the app install directory).</summary>

@@ -85,6 +85,10 @@ public sealed class MapScanRunner
         bool angleDetector = _api.Api2Info?.HasAngleDetector == true;
         var names = new List<string> { MapBuilder.ZHeightName };
         if (angleDetector) names.Add(MapBuilder.AngleDetectorName);
+        // The angle each point is analyzed at, last as in the instrument's own maps (MapData.CorrAngleIndex): the
+        // instrument corrects every measurement's angle of incidence from its angle detector and writes it in the
+        // measurement file.
+        if (angleDetector) names.Add(MapData.CorrAngleName);
 
         if (saveImages && CameraService.Current.IsOpen) result.ImagesFolder = MeasurementLog.NewImagesStaging();
 
@@ -217,9 +221,14 @@ public sealed class MapScanRunner
                 if (sig is not null && float.IsFinite(sig.ZHeight)) z = sig.ZHeight;
 
                 var values = new List<double> { z };
-                if (angleDetector) values.Add(sig?.FrontY ?? double.NaN);
+                if (angleDetector)
+                {
+                    values.Add(sig?.FrontY ?? double.NaN);
+                    values.Add(double.NaN);   // the corrected angle: this point's own, from its file (below)
+                }
                 var point = MapBuilder.PointFromSingle(Encoding.UTF8.GetString(bytes), p.X, p.Y, values.ToArray(),
                     sig is null ? null : (sig.AlignX, sig.AlignY, sig.AveInt), out var data);
+                if (angleDetector && data.AnglesOfIncidence.Count > 0) point.ParamValues[^1] = data.AnglesOfIncidence[0];
 
                 if (map.Points.Count == 0) MapBuilder.SetSpectralGrid(map, data);
                 _session.AppendLiveMapPoint(map, point);

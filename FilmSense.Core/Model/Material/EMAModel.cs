@@ -41,7 +41,15 @@ public sealed class EMAModel : IMaterialModel
     [JsonIgnore]
     public bool IsRoughness => IsRoughnessLayer || LooksLikeOldRoughness(Params?.Constituents);
 
-    [JsonIgnore] public string DisplayName => $"EMA ({Method})";
+    /// <summary>
+    /// An interfacial layer (the FS-1's INTERFACIAL layer type): a Bruggeman mix of the layers directly below and
+    /// above it, "%Mix" being the share of the layer above. Its two constituents always follow those neighbors
+    /// (<see cref="ModelObject.AnchorInterfacialToNeighbors"/>). Saved only when set, so other models' files are unchanged.
+    /// </summary>
+    [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public bool IsInterfacialLayer { get; set; }
+
+    [JsonIgnore] public string DisplayName => IsInterfacialLayer ? "Interfacial" : $"EMA ({Method})";
     public bool HasEditableParameters => true;
 
     private static bool LooksLikeOldRoughness(System.Collections.Generic.List<EMAConstituent> parts) =>

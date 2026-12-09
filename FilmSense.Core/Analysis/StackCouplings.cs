@@ -78,7 +78,8 @@ public static class StackCouplings
     /// <summary>
     /// Coupled layers (<see cref="CoupledModel.TargetLayerIndex"/>, also under a grade) and EMA constituents coupled to a
     /// layer follow their target to its new combined index. When the target was deleted they keep its optical constants
-    /// as an independent copy of its material. The roughness layer re-anchors itself (RecalculateLayerIndices).
+    /// as an independent copy of its material. The roughness layer and interfacial layers go by their place in the
+    /// stack instead: they re-anchor themselves (RecalculateLayerIndices, and here at the end).
     /// </summary>
     private static void RemapLayerReferences(List<LayerModel> before, ModelObject m)
     {
@@ -97,7 +98,7 @@ public static class StackCouplings
                 case GradedModel g:
                     g.Inner = Follow(g.Inner);
                     return g;
-                case EMAModel { IsRoughness: false } ema when ema.Params?.Constituents != null:
+                case EMAModel { IsRoughness: false, IsInterfacialLayer: false } ema when ema.Params?.Constituents != null:
                     foreach (var c in ema.Params.Constituents)
                     {
                         if (c == null || c.IsVoid || c.Material != null || c.CoupledLayerIndex < 0) continue;
@@ -114,6 +115,7 @@ public static class StackCouplings
         }
 
         foreach (var l in after) l.Material = Follow(l.Material);
+        m.AnchorRoughnessToLayerBelow();   // with the interfacial layers: whatever now sits beside them
     }
 
     /// <summary>

@@ -74,7 +74,18 @@ public sealed partial class AnalysisPanel : UserControl
 
         ModelResetFlyout.Opening += (_, _) => PopulateHistory();
         HookMsaTable();
-        FileFlyout.Opening += (_, _) => Services.AppServices.Tutorials.NotifyFileFlyoutOpened();
+        FileFlyout.Opening += (_, _) =>
+        {
+            // the instrument system-model items and Save Data: shown only in factory mode (as the Factory Setup page)
+#if HAS_UNO
+            const bool factory = false;
+#else
+            bool factory = Services.FactorySetupSettings.Current.ModeEnabled;
+#endif
+            OpenSystemModelItem.Visibility = NewSystemSimulationItem.Visibility = SaveDataItem.Visibility =
+                factory ? Visibility.Visible : Visibility.Collapsed;
+            Services.AppServices.Tutorials.NotifyFileFlyoutOpened();
+        };
         AddAboveFlyout.Opening += (_, _) => Services.AppServices.Tutorials.NotifyAddLayerFlyoutOpened();
         AddLayerButton.Click += (_, _) => Services.AppServices.Tutorials.NotifyAddLayerFlyoutOpened();
 
@@ -1215,6 +1226,7 @@ public sealed partial class AnalysisPanel : UserControl
             if (await dlg.ShowAsync() == ContentDialogResult.Primary && dlg.TryGetSpacing(out double spacing))
                 await _vm.RunBSplineExtractionAsync(row, spacing);
         };
+        createDispersion.Visibility = Visibility.Collapsed;   // hidden for now (owner, 2026-12-09)
         menu.Items.Add(createDispersion);
 
         var rawNk = new MenuFlyoutItem { Text = "Raw NK Fit", IsEnabled = _vm.CanPointByPoint && !row.IsBackside };
@@ -3435,7 +3447,7 @@ public sealed partial class AnalysisPanel : UserControl
             if (s.Decision?.StartsWith("ADDED") == true) kept.Add(s.Step);
             else if (s.Decision?.StartsWith("REMOVED") == true) kept.Remove(s.Step);
         return string.Join(" + ", new[] { Services.Fs8V2InferenceService.ClassName(p.Class) }.Concat(kept)) +
-               $", {Services.Fs8V2InferenceService.ThicknessText(p.Final)}";
+               (p.NoNativeOxide ? " (no native oxide)" : "") + $", {Services.Fs8V2InferenceService.ThicknessText(p.Final)}";
     }
 
     /// <summary>
@@ -3550,7 +3562,7 @@ public sealed partial class AnalysisPanel : UserControl
         foreach (var c in r.Candidates)
             cand.AppendLine((c.IsStack
                 ? $"{S(c.Class),-24} #{c.Rank}x{c.RankBot} p={c.Probability:0.00}  d {c.ThicknessAi,7:0.0}/{c.ThicknessAiBot,-7:0.0} -> {c.ThicknessScan,7:0.0}/{c.ThicknessScanBot,-7:0.0} nm   "
-                : $"{S(c.Class),-24} #{c.Rank} p={c.Probability:0.00}  d {c.ThicknessAi,7:0.0} -> {c.ThicknessScan,7:0.0} nm   ") +
+                : $"{S(c.Class) + (c.NoNativeOxide ? " no oxide" : ""),-24} #{c.Rank} p={c.Probability:0.00}  d {c.ThicknessAi,7:0.0} -> {c.ThicknessScan,7:0.0} nm   ") +
                             $"RMSE {c.MseAi,7:0.00} -> {c.MseScan,6:0.00}{(double.IsNaN(c.MseFit) ? "" : $" -> {c.MseFit,6:0.00}")}");
         root.Children.Add(new Expander
         {

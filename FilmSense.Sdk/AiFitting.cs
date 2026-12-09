@@ -159,12 +159,13 @@ public static class AiFitting
         {
             // a single film whose layer is no longer its class's model (it collapsed onto the library native oxide) is
             // named after the layer it is
-            if (pick.Class is not ("cauchy" or "taucLorentz" or "metal" or "tco") && !pick.Class.StartsWith("multiOsc", StringComparison.Ordinal))
+            string kind = FilmSenseStudio.Analysis.TrainingRecipe.KindOf(pick.Class);   // siGe: a Tauc-Lorentz film
+            if (kind is not ("cauchy" or "taucLorentz" or "metal" or "tco") && !kind.StartsWith("multiOsc", StringComparison.Ordinal))
                 return name;
             var film = model.Layers.LastOrDefault(l => !l.IsSubstrate && l.Material is not FilmSenseStudio.Model.EMAModel { IsRoughness: true });
             if (film == null) return "Bare substrate";
             var fm = film.Material is FilmSenseStudio.Model.GradedModel gf ? gf.Inner : film.Material;
-            bool same = pick.Class == "cauchy" ? fm is FilmSenseStudio.Model.CauchyModel : fm is FilmSenseStudio.Model.OscillatorModel;
+            bool same = kind == "cauchy" ? fm is FilmSenseStudio.Model.CauchyModel : fm is FilmSenseStudio.Model.OscillatorModel;
             return same || string.IsNullOrWhiteSpace(film.Name) ? name : film.Name.Trim();
         }
         var (_, bottom) = Fs8V2InferenceService.StackLayers(model);

@@ -362,6 +362,49 @@
         "brMaxOverEn": 1.9,
         "gaussianMinSepEv": 0.3
       }
+    },
+    "siGe": {
+      "model": "taucLorentz",
+      "nativeOxide": false,
+      "substrates": ["si"],
+      "description": "Epitaxial SiGe (and other high-index crystalline semiconductor films) on Si: one Tauc-Lorentz with the large amplitude a crystalline E1 edge needs (calibrated on Jellison's SiGe: Amp ~ 150-2500 up to ~50 % Ge), grown on the Si with NO native oxide between. Si only.",
+      "params": {
+        "Einf": {
+          "lo": 0.3,
+          "hi": 5.0,
+          "dist": "uniform"
+        },
+        "Eg": {
+          "lo": 0.8,
+          "hi": 3.3,
+          "dist": "uniform"
+        },
+        "dEn": {
+          "lo": 0.03,
+          "hi": 3.0,
+          "dist": "log"
+        },
+        "Br": {
+          "lo": 0.3,
+          "hi": 5.0,
+          "dist": "log"
+        },
+        "Amp": {
+          "lo": 100,
+          "hi": 2500,
+          "dist": "log"
+        }
+      },
+      "filter": {
+        "nMin": 2.5,
+        "nMax": 7.0,
+        "kMax": 5.0
+      },
+      "constraints": {
+        "enMax": 10.0,
+        "brMaxOverEn": 1.9,
+        "eps2PeakMax": 60.0
+      }
     }
   },
   "_stacksComment": "Two-layer stacks: substrate / [2 nm native oxide, Si only] / bottom / top. substrates: where a stack is generated/trained (missing = Si only); on glass/sio2 the backside complexity applies as for single films. Each layer is a recipe CLASS (its params, constraints and filter, labels prefixed top_/bot_) or a fixed library FILE (thickness only). With 'total' the stack thickness is sampled and split by a top fraction in 'splitFrac' (each layer then kept within its dMin..dMax); otherwise each layer samples its own 'thickness'. contrastMinN: a dielectric/dielectric row needs |n_top - n_bot| >= this at one LED or more (else the two are optically one film). substrateContrastMinN: the bottom layer needs max(|n_bot - n_sub|, k_bot) >= this at one LED or more (a ~1.5 Cauchy on glass/fused silica is optically part of the substrate; always met on Si). gradeLayer: which layer the grading complexity applies to (null: none). nuisance: overrides of the recipe complexities for this stack (null drops one). Roughness is the top surface only; no interface roughness. Opacity flags: opaque_top (light never gets through the top layer) and opaque_bot (never reaches the substrate). bottom.asSubstrate: the bottom layer IS the substrate (film on bulk metal: cauchyOnMetal, tlOnMetal); the 'substrates' key then only says which file set it trains with (the Si itself is replaced), Thickness_bot = 0 and opaque_bot = 1 (never trained). bulk: a sampled substrate UNDER both layers (two films on bulk metal: cauchyOnTLOnMetal, tlOnCauchyOnMetal): a recipe class (or a fixed library file), semi-infinite, replacing the Si like asSubstrate (no native oxide, no backside); labels prefixed sub_, seen only where light reaches it (the trainer masks them when opaque_bot or opaque_top is 1).",
@@ -678,6 +721,13 @@
         { "source": "cauchyOnTLOnMetal", "substrate": "si" },
         { "source": "tlOnCauchyOnMetal", "substrate": "si" },
         { "source": "cauchyOnCauchyOnMetal", "substrate": "si" }
+      ]
+    },
+    "siGe": {
+      "description": "Epitaxial SiGe on Si (no native oxide): the siGe class.",
+      "count": 1000000,
+      "jobs": [
+        { "source": "siGe", "substrate": "si" }
       ]
     }
   }

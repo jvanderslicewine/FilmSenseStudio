@@ -18,7 +18,7 @@ namespace FilmSenseStudio.ViewModels;
 /// pre-existing data dropdown) and per-point results (fit results + hardware/measurement
 /// parameters, selected via the map's own results dropdown). After the app's sequential map fit
 /// runs, its results replace the file's stored results in the dropdown while the hardware
-/// parameters (X-Align, Y-Align, intensity) remain.
+/// parameters (the file's Z height, angle detector and corrected angle; X-Align, Y-Align, intensity) remain.
 ///
 /// A single shared instance keeps both plots in sync (see <see cref="AppServices.Map"/>).
 /// </summary>
@@ -177,6 +177,8 @@ public sealed class MapViewModel
                 list.AddRange(map.FitResultNames);
                 list.AddRange(DerivedQuantityList().Select(d => d.Name));
                 list.Add("RMSE");
+                // The file's hardware readings stay: they are not results the app's fit replaced.
+                list.AddRange(map.ParamNames.Where(n => MapData.IsHardwareParam(n) && !list.Contains(n)));
             }
             else
             {
@@ -368,7 +370,7 @@ public sealed class MapViewModel
 
         // Result lookups: app fit results take precedence over the file's stored results.
         int appIdx = map.HasAppFitResults ? map.FitResultNames.IndexOf(quantity) : -1;
-        int fileIdx = !map.HasAppFitResults ? map.ParamNames.IndexOf(quantity) : -1;
+        int fileIdx = !map.HasAppFitResults || MapData.IsHardwareParam(quantity) ? map.ParamNames.IndexOf(quantity) : -1;
         var derived = appIdx < 0 ? DerivedValues(map, quantity) : null;
 
         for (int i = 0; i < n; i++)
