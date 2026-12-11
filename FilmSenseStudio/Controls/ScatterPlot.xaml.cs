@@ -103,7 +103,10 @@ public sealed partial class ScatterPlot : UserControl
         }
     }
 
-    private const double HcEvNm = 1239.84193;
+    /// <summary>hc in eV·nm, the photon-energy axis's conversion (E = hc/λ). A host whose model converts with another
+    /// value (the oscillator model: 1240) sets that one, so an energy reads the same on the axis as in the model.</summary>
+    public double EnergyAxisHcEvNm { get; set; } = 1239.84193;
+
     private bool _energyX;
 
     /// <summary>Photon-energy X axis: the wavelength axis IS re-plotted in eV (E = hc/λ), not a
@@ -130,18 +133,18 @@ public sealed partial class ScatterPlot : UserControl
         => XAxisTitle = _energyX ? (_customEnergyXTitle ?? "Photon energy [eV]") : (_customXTitle ?? _autoXTitle);
 
     private static double L10(double v) => v > 0 ? Math.Log10(v) : double.NaN;
-    private double TX(double v) => _energyX ? (v > 0 ? HcEvNm / v : double.NaN) : _logX ? L10(v) : v;
+    private double TX(double v) => _energyX ? (v > 0 ? EnergyAxisHcEvNm / v : double.NaN) : _logX ? L10(v) : v;
     private double TY1(double v) => _logY1 ? L10(v) : v;
     private double TY2(double v) => _logY2 ? L10(v) : v;
     private double TYa(double v, bool secondary) => secondary ? TY2(v) : TY1(v);
 
     // The photon-energy transform is its own inverse (E = hc/λ ⇔ λ = hc/E).
-    private double InvX(double v) => _energyX ? (v > 0 ? HcEvNm / v : double.NaN) : _logX ? Math.Pow(10, v) : v;
+    private double InvX(double v) => _energyX ? (v > 0 ? EnergyAxisHcEvNm / v : double.NaN) : _logX ? Math.Pow(10, v) : v;
     private double InvY1(double v) => _logY1 ? Math.Pow(10, v) : v;
     private double InvY2(double v) => _logY2 ? Math.Pow(10, v) : v;
 
     /// <summary>X in DISPLAY units (eV when the photon-energy axis is on, else the real value).</summary>
-    private double DisplayX(double realX) => _energyX ? (realX > 0 ? HcEvNm / realX : double.NaN) : realX;
+    private double DisplayX(double realX) => _energyX ? (realX > 0 ? EnergyAxisHcEvNm / realX : double.NaN) : realX;
 
     // In energy mode the transformed values already ARE the displayed eV numbers. Tick labels show as many decimals
     // as their spacing needs (0.0002 apart: 4), at least the usual 2 (X) or 3 (Y, eV), trailing zeros dropped.
@@ -574,6 +577,32 @@ public sealed partial class ScatterPlot : UserControl
         double a = TX(min), b = TX(max);   // reversed on an eV axis
         if (!double.IsFinite(a) || !double.IsFinite(b) || a == b) return;
         _zoomX = new AxisSpan(Math.Min(a, b), Math.Max(a, b));
+        Redraw();
+        VisibleRangeChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// Zooms as another plot of the same X values is zoomed: to its zoomed range, or out to the data extents when it
+    /// is not zoomed (the two then choose the same axis and the same ticks). The zoom is taken as drawn, so an eV
+    /// axis that starts at 0 eV, which no wavelength reaches, is matched too.
+    /// </summary>
+    public void MatchXZoom(ScatterPlot other)
+    {
+        bool zoomed = other._zoomX.Hi > other._zoomX.Lo;
+        if (zoomed && (other._energyX != _energyX || other._logX != _logX || other.EnergyAxisHcEvNm != EnergyAxisHcEvNm))
+        {
+            // another X transform: through the real values
+            var (lo, hi) = other.VisibleXRange;
+            if (double.IsFinite(lo) && double.IsFinite(hi) && hi > lo)
+            {
+                SetVisibleXRange(lo, hi);
+                return;
+            }
+
+            zoomed = false;
+        }
+
+        _zoomX = zoomed ? other._zoomX : AxisSpan.None;
         Redraw();
         VisibleRangeChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -2438,6 +2467,7 @@ public sealed partial class ScatterPlot : UserControl
         t._logX = _logX;
         t._logY1 = _logY1;
         t._logY2 = _logY2;
+        t.EnergyAxisHcEvNm = EnergyAxisHcEvNm;
         t._energyX = _energyX;
         t._zoomX.Lo = _zoomX.Lo;
         t._zoomX.Hi = _zoomX.Hi;

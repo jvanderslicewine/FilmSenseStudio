@@ -259,16 +259,45 @@
                 DataTitle="eps-1"
                 ShowLegend="True"
                 XAxisTitle="Wavelength [nm]" />
-            <CheckBox
-                x:Name="ExpandAxisCheck"
+            <!-- What the plots show: eps-1 / eps-2 or n / k, against photon energy or wavelength (kept from run to
+                 run), and how far out the x-axis goes. -->
+            <StackPanel
                 Grid.Row="1"
-                MinHeight="0"
-                MinWidth="0"
                 HorizontalAlignment="Center"
-                Click="ExpandAxis_Click"
-                Content="Expand X-Axis"
-                FontSize="12"
-                ToolTipService.ToolTip="Draws both plots out to every oscillator's handles, also beyond the measured wavelengths (dashed lines mark the data limits). The fit and the RMSE still use only the measured wavelengths." />
+                Orientation="Horizontal"
+                Spacing="10">
+                <ComboBox
+                    x:Name="QuantityBox"
+                    MinWidth="0"
+                    VerticalAlignment="Center"
+                    AutomationProperties.Name="Plotted quantity"
+                    FontSize="12"
+                    SelectionChanged="QuantityBox_SelectionChanged"
+                    ToolTipService.ToolTip="Plot eps-1 and eps-2, or n and k. The knobs that drag an oscillator's peak and width show on eps-2 only.">
+                    <ComboBoxItem Content="eps-1, eps-2" />
+                    <ComboBoxItem Content="n, k" />
+                </ComboBox>
+                <ComboBox
+                    x:Name="AxisUnitBox"
+                    MinWidth="0"
+                    VerticalAlignment="Center"
+                    AutomationProperties.Name="X-axis unit"
+                    FontSize="12"
+                    SelectionChanged="AxisUnitBox_SelectionChanged"
+                    ToolTipService.ToolTip="X-axis in photon energy (eV) or wavelength (nm). A Gaussian is symmetric in eV.">
+                    <ComboBoxItem Content="eV" />
+                    <ComboBoxItem Content="nm" />
+                </ComboBox>
+                <CheckBox
+                    x:Name="ExpandAxisCheck"
+                    MinWidth="0"
+                    MinHeight="0"
+                    VerticalAlignment="Center"
+                    Click="ExpandAxis_Click"
+                    Content="Expand X-Axis"
+                    FontSize="12"
+                    ToolTipService.ToolTip="Draws both plots out to every oscillator's handles, also beyond the measured wavelengths (dashed lines mark the data limits). The fit and the RMSE still use only the measured wavelengths." />
+            </StackPanel>
             <Grid
                 x:Name="PlotEps2Host"
                 Grid.Row="2"

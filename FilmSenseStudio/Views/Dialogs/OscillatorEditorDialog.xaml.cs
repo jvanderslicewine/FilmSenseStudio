@@ -56,6 +56,13 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     // "Expand the x-axis": kept while the program runs, so the editor reopens the way it was left.
     private static bool _expandAxis;
 
+    // What the plots show, kept from run to run: eps-1 / eps-2 (the default) or n / k, against photon energy (the
+    // default: an oscillator's shape is symmetric in eV) or wavelength.
+    private const string EnergyAxisKey = "OscEditor.EnergyAxis", ShowNkKey = "OscEditor.ShowNk";
+    private static bool _energyAxis = StoredChoice(EnergyAxisKey, true);
+    private static bool _showNk = StoredChoice(ShowNkKey, false);
+    private bool _settingAxis;   // both plots are being switched from here: their range events are not acted on
+
     // Handles farther out than these are not brought into view (24.8 eV and 0.1 eV).
     private const double ExpandFloorNm = 50, ExpandCeilingNm = 12400;
 
@@ -78,6 +85,11 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         Services.OscillatorAiService.Preload();
         DataContext = _vm;
         ExpandAxisCheck.IsChecked = _expandAxis;
+        QuantityBox.SelectedIndex = _showNk ? 1 : 0;
+        AxisUnitBox.SelectedIndex = _energyAxis ? 0 : 1;
+        // The eV axis converts as the oscillator model does (E = 1240/λ), so a peak at 3 eV reads 3 eV on it.
+        PlotEps1.EnergyAxisHcEvNm = PlotEps2.EnergyAxisHcEvNm = 1240.0;
+        PlotEps1.ShowEnergyScale = PlotEps2.ShowEnergyScale = _energyAxis;
 
         // The fit honors the VISIBLE (zoomed) wavelengths: drag-zoom on eps-2 to restrict the fit window,
         // double-click to fit the full range. On open, zoom to the absorbing region (shortest wl up to the
@@ -97,8 +109,8 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         Closing += (_, _) => RememberLeftWidth();
 
         // Keep eps-1/eps-2 zoom linked, and make the fit window track the visible (zoomed) range.
-        PlotEps1.VisibleRangeChanged += (_, _) => { SyncPlotZoom(from: PlotEps1, to: PlotEps2); UpdateFitWindowFromZoom(); };
-        PlotEps2.VisibleRangeChanged += (_, _) => { SyncPlotZoom(from: PlotEps2, to: PlotEps1); UpdateFitWindowFromZoom(); };
+        PlotEps1.VisibleRangeChanged += (_, _) => OnPlotRangeChanged(from: PlotEps1, to: PlotEps2);
+        PlotEps2.VisibleRangeChanged += (_, _) => OnPlotRangeChanged(from: PlotEps2, to: PlotEps1);
         PlotEps2.PlotPointerPressed += PlotEps2_PlotPointerPressed; // Shift+click still drops an oscillator
 
         Loaded += (_, _) =>
@@ -186,10 +198,119 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
 
         double dataMin = _vm.Wavelengths.Count > 0 ? _vm.Wavelengths.Min() : double.NaN;
         double dataMax = _vm.Wavelengths.Count > 0 ? _vm.Wavelengths.Max() : double.NaN;
+        if (double.IsFinite(dataMin) && double.IsFinite(dataMax))
+        {
+            // An edge on the first or last wavelength is that wavelength: on the eV axis it comes back through 1240/x
+            // and can be off in the last digit, which would leave that point out of the fit.
+            double slack = 1e-9 * (dataMax - dataMin);
+            if (lo <= dataMin + slack) lo = dataMin;
+            if (hi >= dataMax - slack) hi = dataMax;
+        }
+
         if (double.IsFinite(dataMin) && double.IsFinite(dataMax) && lo <= dataMin && hi >= dataMax)
             _vm.ClearFitRange();   // at (or beyond) full extents => no window
         else
             _vm.SetFitRange(lo, hi);
+    }
+
+    // ---- what the plots show: eps or n / k, against eV or nm ----
+
+    private static bool StoredChoice(string key, bool fallback)
+    {
+        try
+        {
+            return Services.SettingsStore.Values.TryGetValue(key, out object? stored) && stored is bool on ? on : fallback;
+        }
+        catch
+        {
+            return fallback;   // no storage: the default
+        }
+    }
+
+    private static void StoreChoice(string key, bool on)
+    {
+        try
+        {
+            Services.SettingsStore.Values[key] = on;
+        }
+        catch
+        {
+            // no storage: the choice lasts while the program runs
+        }
+    }
+
+    private void QuantityBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (QuantityBox is null || QuantityBox.SelectedIndex < 0) return;
+        bool nk = QuantityBox.SelectedIndex == 1;
+        if (nk == _showNk) return;
+
+        _showNk = nk;
+        StoreChoice(ShowNkKey, nk);
+        // a y-scale typed in for the other quantity does not carry over
+        foreach (var plot in new[] { PlotEps1, PlotEps2 })
+            plot.PrimaryYAxisMinOverride = plot.PrimaryYAxisMaxOverride = double.NaN;
+        RefreshPlots();
+        PositionHandles();
+    }
+
+    private void AxisUnitBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (AxisUnitBox is null || AxisUnitBox.SelectedIndex < 0) return;
+        bool energy = AxisUnitBox.SelectedIndex == 0;
+        if (energy != _energyAxis) SetEnergyAxis(energy);
+    }
+
+    /// <summary>
+    /// Both plots against photon energy, or both against wavelength. The switch resets a plot's zoom, so a zoomed
+    /// range (and with it the fit window) is put back. <paramref name="keepRangeOf"/>: the plot that still shows
+    /// the range, when the other one was switched in its own right-click menu.
+    /// </summary>
+    private void SetEnergyAxis(bool energy, ScatterPlot? keepRangeOf = null)
+    {
+        var (lo, hi) = (keepRangeOf ?? PlotEps2).VisibleXRange;   // nm on either axis
+        double slack = 1e-6 * (_plotMaxNm - _plotMinNm);
+        bool zoomed = double.IsFinite(lo) && double.IsFinite(hi) && hi > lo && double.IsFinite(slack)
+            && (lo > _plotMinNm + slack || hi < _plotMaxNm - slack);
+
+        _energyAxis = energy;
+        StoreChoice(EnergyAxisKey, energy);
+        AxisUnitBox.SelectedIndex = energy ? 0 : 1;
+
+        _settingAxis = true;
+        try
+        {
+            PlotEps1.ShowEnergyScale = energy;
+            PlotEps2.ShowEnergyScale = energy;
+            if (zoomed)
+            {
+                PlotEps1.SetVisibleXRange(lo, hi);
+                PlotEps2.SetVisibleXRange(lo, hi);
+            }
+        }
+        finally
+        {
+            _settingAxis = false;
+        }
+
+        RefreshPlots();   // the expanded x-axis' margin is 5 % of the axis as it is shown
+        UpdateFitWindowFromZoom();
+        PositionHandles();
+    }
+
+    /// <summary>A plot's visible range changed: the other plot follows, and the fit window tracks it. The eV axis
+    /// switched in a plot's own right-click menu arrives here too, and is taken as the choice for both plots.</summary>
+    private void OnPlotRangeChanged(ScatterPlot from, ScatterPlot to)
+    {
+        if (_settingAxis) return;
+        if (from.ShowEnergyScale != _energyAxis)
+        {
+            SetEnergyAxis(from.ShowEnergyScale, keepRangeOf: to);
+            return;
+        }
+
+        SyncPlotZoom(from, to);
+        UpdateFitWindowFromZoom();
     }
 
     private void AddTaucLorentz_Click(object sender, RoutedEventArgs e)
@@ -388,7 +509,8 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         }
 
         if (lo <= 0 || hi <= 0) return null;
-        return 1240.0 / (0.5 * (lo + hi));
+        // the middle of the range as it is plotted: in photon energy on the eV axis
+        return _energyAxis ? 0.5 * (1240.0 / lo + 1240.0 / hi) : 1240.0 / (0.5 * (lo + hi));
     }
 
     private bool IsNearAnyKnob(Point pos)
@@ -428,30 +550,35 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         bool below = _plotMinNm < dataMin, above = _plotMaxNm > dataMax;
 
         // The model is drawn over the plotted limits; the reference exists only on the data wavelengths.
+        // e1 and e2 hold eps-1 and eps-2, or n and k in that view (the upper and the lower plot).
         double[] modelWl = wl;
         double[] e1, e2;
         if (below || above)
         {
             modelWl = ExpandedGrid(wl, dataMin, dataMax, _plotMinNm, _plotMaxNm);
             (e1, e2) = _vm.ComputeWorkingEpsOn(modelWl);
+            if (_showNk) ToNk(e1, e2);
             HideRunawayEps1(modelWl, e1, e2, dataMin, dataMax);
         }
         else
         {
             (e1, e2) = _vm.ComputeEps(_vm.Working);
+            if (_showNk) ToNk(e1, e2);
         }
 
+        string upper = _showNk ? "n" : "eps-1", lower = _showNk ? "k" : "eps-2";
         var eps1Series = new List<PlotSeries>
         {
-            new() { X = modelWl, Y = e1, Name = "eps-1 (model)", Color = Colors.DeepSkyBlue, Thickness = 2.2 },
+            new() { X = modelWl, Y = e1, Name = upper + " (model)", Color = Colors.DeepSkyBlue, Thickness = 2.2 },
         };
         var eps2Series = new List<PlotSeries>
         {
-            new() { X = modelWl, Y = e2, Name = "eps-2 (model)", Color = Colors.DeepSkyBlue, Thickness = 2.2 },
+            new() { X = modelWl, Y = e2, Name = lower + " (model)", Color = Colors.DeepSkyBlue, Thickness = 2.2 },
         };
 
-        // The selected oscillator's own shape: its eps-2 alone, under the knobs that move it.
-        if (_vm.SelectedOscillator?.Osc is { } selected)
+        // The selected oscillator's own shape: its eps-2 alone, under the knobs that move it (one oscillator has no
+        // k of its own, so the n / k view leaves both out).
+        if (!_showNk && _vm.SelectedOscillator?.Osc is { } selected)
         {
             var own = new double[modelWl.Length];
             for (int i = 0; i < own.Length; i++)
@@ -465,6 +592,7 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         if (_vm.HasReference)
         {
             var (r1, r2) = _vm.ReferenceEps();
+            if (_showNk) ToNk(r1, r2);
             eps1Series.Add(new PlotSeries { X = wl, Y = r1, Name = "reference", Color = Colors.Orange, Thickness = 2.0, IsDashed = true });
             eps2Series.Add(new PlotSeries { X = wl, Y = r2, Name = "reference", Color = Colors.Orange, Thickness = 2.0, IsDashed = true });
         }
@@ -476,10 +604,23 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
             if (above) plot.XReferenceLines.Add((dataMax, "data limit", null));
         }
 
-        PlotEps1.SetSeriesAndRedraw(eps1Series, "Wavelength [nm]", "eps-1");
-        PlotEps2.SetSeriesAndRedraw(eps2Series, "Wavelength [nm]", "eps-2");
+        // The plots take wavelengths (nm) either way: on the eV axis they convert them themselves.
+        PlotEps1.SetSeriesAndRedraw(eps1Series, "Wavelength [nm]", upper);
+        PlotEps2.SetSeriesAndRedraw(eps2Series, "Wavelength [nm]", lower);
         FollowPlottedLimits(oldMin, oldMax);
         SyncPlotZoom(from: PlotEps1, to: PlotEps2);
+    }
+
+    /// <summary>eps-1 and eps-2 to n and k, in place: N = √ε, with k taking the sign of eps-2.</summary>
+    private static void ToNk(double[] e1, double[] e2)
+    {
+        for (int i = 0; i < e1.Length; i++)
+        {
+            double size = Math.Sqrt(e1[i] * e1[i] + e2[i] * e2[i]);
+            double n = Math.Sqrt(Math.Max(0, 0.5 * (size + e1[i])));
+            double k = Math.Sqrt(Math.Max(0, 0.5 * (size - e1[i])));
+            (e1[i], e2[i]) = (n, e2[i] < 0 ? -k : k);
+        }
     }
 
     /// <summary>The x-limits (nm) the model curves are drawn over: the data's, widened to every oscillator's handles
@@ -491,6 +632,16 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
             return (dataMin, dataMax);
 
         double lo = Math.Min(dataMin, handleMin), hi = Math.Max(dataMax, handleMax);
+        if (_energyAxis && lo > 0)
+        {
+            // On the eV axis the 5 % is of the span in photon energy: 5 % of the wavelengths, added below a handle in
+            // the UV, would run that side out to several times the handle's energy.
+            double eLo = 1240.0 / hi, eHi = 1240.0 / lo;
+            double room = 0.05 * (eHi - eLo);
+            return (handleMin < dataMin ? Math.Max(ExpandFloorNm, 1240.0 / (eHi + room)) : lo,
+                    handleMax > dataMax ? (eLo > room ? Math.Min(ExpandCeilingNm, 1240.0 / (eLo - room)) : ExpandCeilingNm) : hi);
+        }
+
         double margin = 0.05 * (hi - lo);
         return (handleMin < dataMin ? Math.Max(ExpandFloorNm, lo - margin) : lo,
                 handleMax > dataMax ? Math.Min(ExpandCeilingNm, hi + margin) : hi);
@@ -518,6 +669,7 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     /// Beyond the data eps-1 runs off to infinity at a background pole (UVEn, or the far infrared). Those points are
     /// left out of the curve so they don't flatten everything else. Kept is what stays within the eps-1 range over
     /// the data, widened by 1 + twice the largest eps-2 (an oscillator swings eps-1 by less than its eps-2 peak).
+    /// In the n / k view the same rule is applied to n, with k in the place of eps-2.
     /// </summary>
     private static void HideRunawayEps1(double[] wl, double[] e1, double[] e2, double dataMin, double dataMax)
     {
@@ -567,11 +719,8 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         _syncingPlotZoom = true;
         try
         {
-            var (min, max) = from.VisibleXRange;
-            if (double.IsFinite(min) && double.IsFinite(max) && max > min)
-                to.SetVisibleXRange(min, max);
-            else
-                to.ZoomExtents();
+            // the zoom as it is drawn (not through wavelengths: an eV axis can start at 0 eV, which none reaches)
+            to.MatchXZoom(from);
 
             if (ReferenceEquals(to, PlotEps2) && _dragKind == DragKind.None)
                 PositionHandles();
@@ -629,6 +778,9 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
 
         // The bandgap line/knob first, then the FWHM/peak/shape knobs.
         PositionBandGap();
+
+        // The peak, width and Drude knobs sit on the oscillator's own eps-2 curve, which the n / k view does not draw.
+        if (_showNk) return;
 
         if (!ComputeHandlePoints(out Point peak, out Point left, out Point right, out bool hasWidth))
             return;

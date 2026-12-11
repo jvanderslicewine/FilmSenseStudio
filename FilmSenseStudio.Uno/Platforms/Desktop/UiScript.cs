@@ -64,10 +64,11 @@ internal static class UiScript
                                 int dot = arg.IndexOf('.'), eq = arg.IndexOf('=');
                                 if (dot <= 0 || eq <= dot) throw new InvalidOperationException("use prop NAME.Property=value");
                                 string name = arg[..dot], property = arg[(dot + 1)..eq], value = Uri.UnescapeDataString(arg[(eq + 1)..]);
-                                var element = Find(root, e => e is FrameworkElement f && f.Name == name) ?? throw new InvalidOperationException($"no element '{name}'");
+                                var element = FindAnywhere(root, e => e is FrameworkElement f && f.Name == name) ?? throw new InvalidOperationException($"no element '{name}'");
                                 var p = element.GetType().GetProperty(property) ?? throw new InvalidOperationException($"'{name}' has no {property}");
-                                p.SetValue(element, p.PropertyType.IsEnum ? Enum.Parse(p.PropertyType, value)
-                                                                          : Convert.ChangeType(value, p.PropertyType, System.Globalization.CultureInfo.InvariantCulture));
+                                var type = Nullable.GetUnderlyingType(p.PropertyType) ?? p.PropertyType;   // IsChecked is a bool?
+                                p.SetValue(element, type.IsEnum ? Enum.Parse(type, value)
+                                                                : Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture));
                                 return Task.CompletedTask;
                             });
                             break;
@@ -96,7 +97,7 @@ internal static class UiScript
                                 try
                                 {
                                     var (typeName, method) = (arg.Split('.')[0], arg.Split('.')[1]);
-                                    var target = Find(App.MainWindow!.Content, e => e.GetType().Name == typeName)
+                                    var target = FindAnywhere(App.MainWindow!.Content, e => e.GetType().Name == typeName)
                                                  ?? throw new InvalidOperationException($"no {typeName}");
                                     target.GetType().GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!
                                         .Invoke(target, new object?[] { null, null });
@@ -205,6 +206,16 @@ internal static class UiScript
         if (match(node)) return node;
         for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
             if (Find(VisualTreeHelper.GetChild(node, i), match) is { } found) return found;
+        return null;
+    }
+
+    /// <summary>In the window, else in an open dialog or flyout (they draw in popups, outside the window's tree): the
+    /// <c>prop</c> and <c>handler</c> steps reach an open dialog's elements and its own handlers this way.</summary>
+    private static DependencyObject? FindAnywhere(UIElement root, Func<DependencyObject, bool> match)
+    {
+        if (Find(root, match) is { } inWindow) return inWindow;
+        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot))
+            if (popup.Child is { } child && Find(child, match) is { } found) return found;
         return null;
     }
 

@@ -56,11 +56,17 @@ internal sealed class OscillatorAiResult
 ///     <see cref="TermWorth"/> times the RMSE with it. A UV or IR pole the network left out is tried; then every term
 ///     (each oscillator, each pole) is tried without, and the cheapest removal is kept for as long as the fit stays
 ///     as good (or good enough).
-///  3. The pick: among the fits within <see cref="PickTolerance"/> of the best RMSE, or good enough, the one with
+///  3. A family's own term the network left out (a metal's second Lorentz, which it leaves out when it is weak) is
+///     tried where the absorption is missed the most, on the same rule, while the set is off the reference by more
+///     than <see cref="BandNk"/> in n or k. So the pick is between sets that hold all their family can: a metal that
+///     only lacks its second Lorentz is not passed over for a larger family.
+///  4. The pick: among the fits within <see cref="PickTolerance"/> of the best RMSE, or good enough, the one with
 ///     the fewest parameters.
-///  4. A spectrum the pick still misses by more than <see cref="BandNk"/> in n or k (more bands than any family
+///  5. A spectrum the pick still misses by more than <see cref="BandNk"/> in n or k (more bands than any family
 ///     holds) gets up to <see cref="MaxExtraBands"/> more Gaussians, each where the absorption is missed the most,
 ///     on the same rule.
+/// The Tauc-Lorentz is a set's absorption edge, its lowest band (<see cref="TaucLorentzFirst"/>): the Gaussians are
+/// the transitions above it, and are kept at or above its resonance energy by every fit.
 /// Every comparison is on the RMSE per degree of freedom, RMSE·√(values / (values − parameters)): the same number
 /// for a spectrum, and for a few separate points the price of each parameter (a large set passes through 8 points).
 /// "Good enough" is n and k within <see cref="GoodNk"/> of the reference at every point: without it the best RMSE
@@ -93,6 +99,16 @@ internal static class OscillatorAiService
     internal static double BandNk = 0.005;
     internal static int MaxExtraBands = 3;
 
+    /// <summary>The Tauc-Lorentz is the band nearest the gap, and the Gaussians are the transitions at higher energy
+    /// (user, 2026-12-11): no Gaussian is centred below the Tauc-Lorentz's resonance energy En. A set whose first fit
+    /// leaves one there is put in order (<see cref="FitInOrder"/>), and every later fit keeps the order
+    /// (<see cref="Variables"/>).</summary>
+    internal static bool TaucLorentzFirst = true;
+
+    /// <summary>The fits that put a set in order run this long: with the order kept the way to the best fit is longer
+    /// than a first fit's (a SiGe table: RMSE 0.43 after 60 iterations, 0.29 after 200).</summary>
+    private const int OrderIterations = 200;
+
     private sealed class Family
     {
         public string Name, Output;
@@ -100,6 +116,9 @@ internal static class OscillatorAiService
         /// <summary>The network's own output scale per label (the export's sidecar; the recipe may be edited later).</summary>
         public (double Lo, double Hi, bool Log)[] Scale;
         public bool[] IsSwitch;
+        /// <summary>The Lorentz terms of a family without a Tauc-Lorentz (a metal's: Drude + Lorentz terms): a set of
+        /// this family with fewer is completed with a Lorentz before any Gaussian. 0 for every other family.</summary>
+        public int OwnLorentz;
     }
 
     private sealed class Net
@@ -158,6 +177,7 @@ internal static class OscillatorAiService
                         Sampler = sampler,
                         Scale = labels.Select(l => ((double)l["lo"], (double)l["hi"], (string)l["dist"] == "log")).ToArray(),
                         IsSwitch = labels.Select(l => (bool)l["isSwitch"]).ToArray(),
+                        OwnLorentz = sampler.Terms.Any(t => t.Type == OscTerm.TaucLorentz) ? 0 : sampler.Terms.Count(t => t.Type == OscTerm.Lorentz),
                     });
                 }
                 if (net.Families.Count == 0) throw new InvalidDataException("oscnet.json holds no family of the recipe.");
@@ -240,7 +260,13 @@ internal static class OscillatorAiService
             pick.Parameters = Count(pick.Model);
             pick.Compared = data.Compared(pick.Rmse, pick.Parameters);
         }
-        if (!data.Sparse) ExtraBands(pick, data);
+        if (!data.Sparse)
+        {
+            var fit = new Fitter(data.Ef, data.F1, data.F2);
+            ExtraBands(pick, data, fit, data.Decimated ? new Fitter(data.E, data.R1, data.R2) : fit, 0, MaxExtraBands);
+            pick.Parameters = Count(pick.Model);
+            pick.Compared = data.Compared(pick.Rmse, pick.Parameters);
+        }
         foreach (var c in ok) Finish(c.Model);
 
         return new OscillatorAiResult
@@ -354,11 +380,10 @@ internal static class OscillatorAiService
         var all = d.Decimated ? new Fitter(d.E, d.R1, d.R2) : fit;
 
         c.RmseNetwork = all.Score(model).Rmse;
-        fit.Run(model, Variables(model, d), 60);
-        Tidy(model);
+        model = FitInOrder(model, d, fit, all, 60, out string order);
         var (rmse, nk) = all.Score(model);
         c.RmseFit = rmse;
-        c.Trail.Add($"network {c.RmseNetwork:G4} -> fit {rmse:G4} ({Count(model)} parameters: {Describe(model)})");
+        c.Trail.Add($"network {c.RmseNetwork:G4} -> fit {rmse:G4} ({Count(model)} parameters: {Describe(model)}{order})");
 
         // a pole the network left out
         foreach (bool uv in new[] { true, false })
@@ -388,15 +413,25 @@ internal static class OscillatorAiService
             if (kept) (model, rmse, nk) = (trial, r, k);
         }
 
-        // every term in turn without it: the cheapest removal is kept while the fit stays as good
-        double reference = d.Compared(rmse, Count(model));
+        (c.Model, c.Rmse, c.NkMax) = (model, rmse, nk);
+        Simplify(c, d, fit, all);
+        // the family's own term the network left out, then once more without each term: it can make another needless
+        if (!d.Sparse && ExtraBands(c, d, fit, all, f.OwnLorentz, 0) > 0) Simplify(c, d, fit, all);
+        c.Parameters = Count(c.Model);
+        return c;
+    }
+
+    /// <summary>Every term in turn without it: the cheapest removal is kept while the fit stays as good.</summary>
+    private static void Simplify(OscillatorAiCandidate c, Data d, Fitter fit, Fitter all)
+    {
+        double reference = d.Compared(c.Rmse, Count(c.Model));
         while (true)
         {
             (string What, OscillatorParameters Model, double Rmse, double Nk) cheapest = (null, null, 0, 0);
             double compared = double.PositiveInfinity;
-            foreach (var (what, remove) in Removals(model, d))
+            foreach (var (what, remove) in Removals(c.Model, d))
             {
-                var trial = Copy(model);
+                var trial = Copy(c.Model);
                 remove(trial);
                 fit.Run(trial, Variables(trial, d), 30);
                 Tidy(trial);
@@ -406,44 +441,200 @@ internal static class OscillatorAiService
             }
             if (cheapest.Model == null) break;
             bool asGood = compared <= TermWorth * reference || cheapest.Nk <= GoodNk;
-            c.Trail.Add($"without the {cheapest.What}: {rmse:G4} -> {cheapest.Rmse:G4}, {(asGood ? "removed" : "kept")}");
+            c.Trail.Add($"without the {cheapest.What}: {c.Rmse:G4} -> {cheapest.Rmse:G4}, {(asGood ? "removed" : "kept")}");
             if (!asGood) break;
-            (model, rmse, nk) = (cheapest.Model, cheapest.Rmse, cheapest.Nk);
+            (c.Model, c.Rmse, c.NkMax) = (cheapest.Model, cheapest.Rmse, cheapest.Nk);
             reference = Math.Min(reference, compared);
         }
-
-        (c.Model, c.Rmse, c.NkMax, c.Parameters) = (model, rmse, nk, Count(model));
-        return c;
     }
 
     /// <summary>
-    /// Bands beyond the families' own (a spectrum with more absorption bands than any family holds): while the pick
-    /// is off the reference by more than <see cref="BandNk"/> in n or k, one more Gaussian where ε₂ is missed the
-    /// most, fitted with everything else, and kept only when it is worth a term (<see cref="TermWorth"/>). Never for
-    /// a few separate points.
+    /// The bands a set still lacks: while it is off the reference by more than <see cref="BandNk"/> in n or k, one
+    /// more band where ε₂ is missed the most, fitted with everything else, and kept only when it is worth a term
+    /// (<see cref="TermWorth"/>). The band is a Lorentz while the set holds fewer than <paramref name="ownLorentz"/>
+    /// of them (a metal family's own second Lorentz, tried before the pick); after that a Gaussian, at most
+    /// <paramref name="maxGaussians"/> of them (the pick's bands beyond what any family holds).
+    /// A Gaussian for a miss below the Tauc-Lorentz's resonance is tried every way the order allows: the two trade
+    /// places (<see cref="TradePlaces"/>), the Tauc-Lorentz comes down to it (<see cref="Lower"/>), or the Gaussian
+    /// goes to the largest miss above the resonance; the best fit of them is the trial. Never for a few separate
+    /// points. Returns the number of bands added.
     /// </summary>
-    private static void ExtraBands(OscillatorAiCandidate c, Data d)
+    private static int ExtraBands(OscillatorAiCandidate c, Data d, Fitter fit, Fitter all, int ownLorentz, int maxGaussians)
     {
-        var fit = new Fitter(d.Ef, d.F1, d.F2);
-        var all = d.Decimated ? new Fitter(d.E, d.R1, d.R2) : fit;
-        for (int added = 0; added < MaxExtraBands && c.NkMax > BandNk; added++)
+        int added = 0, gaussians = 0;
+        while (c.NkMax > BandNk)
         {
+            bool own = c.Model.Oscillators.Count(o => o is LorentzOscillator) < ownLorentz;
+            if (!own && gaussians >= maxGaussians) break;
+            double before = d.Compared(c.Rmse, Count(c.Model));
+            int terms = c.Model.Oscillators.Count;
+
+            var trials = new List<(OscillatorParameters Model, string What)>();
             var (center, height, width) = fit.LargestMiss(c.Model);
-            if (!(height > 1e-3)) break;
-            var trial = Copy(c.Model);
-            var band = new GaussianOscillator(height, width, center, enabled: true);
-            foreach (var q in band.Parameters) q.Fit = true;
-            trial.Oscillators.Add(band);
-            fit.Run(trial, Variables(trial, d), 60);
-            if (d.Decimated) all.Run(trial, Variables(trial, d), 20);
-            Tidy(trial);
-            var (r, k) = all.Score(trial);
-            double compared = d.Compared(r, Count(trial));
-            bool kept = trial.Oscillators.Contains(band) && TermWorth * compared <= c.Compared;
-            c.Trail.Add($"Gaussian tried at {center:F2} eV: {c.Rmse:G4} -> {r:G4}, {(kept ? "added" : "not needed")}");
+            var edge = own || !TaucLorentzFirst ? null : c.Model.Oscillators.OfType<TaucLorentzOscillator>().FirstOrDefault();
+            if (height > 1e-3)
+            {
+                var trial = Copy(c.Model);
+                OscillatorBase band = own
+                    // a Lorentz of that peak height (its ε₂ at En is Amp·En/Br)
+                    ? new LorentzOscillator(height * width / center, width, center, enabled: true)
+                    : new GaussianOscillator(height, width, center, enabled: true);
+                foreach (var q in band.Parameters) q.Fit = true;
+                trial.Oscillators.Add(band);
+                if (edge != null && center < edge.En.Value)
+                {
+                    var lowered = Copy(trial);
+                    Lower(lowered);
+                    trials.Add((lowered, $"Gaussian tried at {center:F2} eV (the Tauc-Lorentz moved down to it)"));
+                    TradePlaces(trial, d);
+                    trials.Add((trial, $"Gaussian tried at {center:F2} eV (the Tauc-Lorentz took its place)"));
+                }
+                else trials.Add((trial, $"{(own ? "Lorentz" : "Gaussian")} tried at {center:F2} eV"));
+            }
+            if (edge != null && center < edge.En.Value)
+            {
+                var (above, h, w) = fit.LargestMiss(c.Model, edge.En.Value);
+                if (h > 1e-3)
+                {
+                    var trial = Copy(c.Model);
+                    var band = new GaussianOscillator(h, w, above, enabled: true);
+                    foreach (var q in band.Parameters) q.Fit = true;
+                    trial.Oscillators.Add(band);
+                    trials.Add((trial, $"Gaussian tried at {above:F2} eV"));
+                }
+            }
+            if (trials.Count == 0) break;
+
+            (OscillatorParameters Model, string What, double Rmse, double Nk, double Compared) best = (null, null, 0, 0, double.PositiveInfinity);
+            foreach (var (trial, what) in trials)
+            {
+                fit.Run(trial, Variables(trial, d), 60);
+                if (d.Decimated) all.Run(trial, Variables(trial, d), 20);
+                Tidy(trial);
+                var (r, k) = all.Score(trial);
+                double compared = d.Compared(r, Count(trial));
+                // a band the fit took to zero is no band
+                if (trial.Oscillators.Count != terms + 1) compared = double.PositiveInfinity;
+                if (best.Model == null || compared < best.Compared) best = (trial, what, r, k, compared);
+            }
+            bool kept = TermWorth * best.Compared <= before;
+            c.Trail.Add($"{best.What}: {c.Rmse:G4} -> {best.Rmse:G4}, {(kept ? "added" : "not needed")}");
             if (!kept) break;
-            (c.Model, c.Rmse, c.NkMax, c.Parameters, c.Compared) = (trial, r, k, Count(trial), compared);
+            (c.Model, c.Rmse, c.NkMax) = (best.Model, best.Rmse, best.Nk);
+            added++;
+            if (!own) gaussians++;
         }
+        return added;
+    }
+
+    // ------------------------------------------------------------------ the Tauc-Lorentz first
+
+    /// <summary>No Gaussian is centred below the Tauc-Lorentz's resonance (or there is no Tauc-Lorentz).</summary>
+    private static bool InOrder(OscillatorParameters p)
+    {
+        var edge = p.Oscillators.OfType<TaucLorentzOscillator>().FirstOrDefault();
+        return edge == null || p.Oscillators.OfType<GaussianOscillator>().All(g => g.En.Value >= edge.En.Value - 1e-9);
+    }
+
+    /// <summary>
+    /// Fits a set as the network gave it, at first with nothing held in order. When that leaves a Gaussian below the
+    /// Tauc-Lorentz's resonance, the fitted set is put in order every way there is, each fitted again with the order
+    /// kept, and the best fit is the answer: the two trade places (<see cref="TradePlaces"/>: the Gaussian was the
+    /// edge), the Tauc-Lorentz comes down to the Gaussian (<see cref="Lower"/>), or the Tauc-Lorentz stays and the
+    /// Gaussian moves up to its resonance. <paramref name="note"/> says which, for the trail.
+    /// </summary>
+    private static OscillatorParameters FitInOrder(OscillatorParameters model, Data d, Fitter fit, Fitter all, int maxIter, out string note)
+    {
+        note = "";
+        fit.Run(model, Variables(model, d, free: true), maxIter);
+        Tidy(model);
+        if (!TaucLorentzFirst || InOrder(model)) return model;
+
+        var traded = Copy(model);
+        TradePlaces(traded, d);
+        var lowered = Copy(model);
+        Lower(lowered);
+        double free = all.Score(model).Rmse;
+        (OscillatorParameters Model, string How, double Rmse) best = (null, null, double.PositiveInfinity);
+        foreach (var (start, how) in new[]
+                 {
+                     (traded, "traded places"),
+                     (lowered, "Tauc-Lorentz lowered"),
+                     (model, "Gaussian raised"),
+                 })
+        {
+            fit.Run(start, Variables(start, d), OrderIterations);
+            Tidy(start);
+            double rmse = all.Score(start).Rmse;
+            note += $", {how} {rmse:G4}";
+            if (best.Model == null || rmse < best.Rmse) best = (start, how, rmse);
+        }
+        note = $"; out of order at {free:G4}{note}: {best.How}";
+        return best.Model;
+    }
+
+    /// <summary>
+    /// The Tauc-Lorentz and the lowest Gaussian below its resonance trade places: the Tauc-Lorentz takes the
+    /// Gaussian's centre, width and height (its gap stays when it is at least one width below, else it goes there),
+    /// and the Gaussian takes the Tauc-Lorentz's band (the peak of its ε₂, with its height and width).
+    /// </summary>
+    private static void TradePlaces(OscillatorParameters p, Data d)
+    {
+        var edge = p.Oscillators.OfType<TaucLorentzOscillator>().FirstOrDefault();
+        var low = edge == null ? null : p.Oscillators.OfType<GaussianOscillator>().Where(g => g.En.Value < edge.En.Value).OrderBy(g => g.En.Value).FirstOrDefault();
+        if (low == null) return;
+
+        // the Tauc-Lorentz's band: where its ε₂ peaks, how high, and the width at half that height
+        var (peak, height, width) = Band(edge);
+        double en = low.En.Value, fwhm = low.Br.Value, top = low.Amp.Value;
+        MoveTo(edge, en, fwhm, top);
+
+        // the Gaussian stays inside its own limits (Variables), and at or above the Tauc-Lorentz
+        low.En.Value = Math.Max(en, Math.Min(peak, d.Top + 0.6));
+        low.Br.Value = Math.Clamp(width, 0.1, 5);
+        low.Amp.Value = height;
+    }
+
+    /// <summary>The Tauc-Lorentz comes down to the lowest Gaussian below its resonance: its resonance goes to the
+    /// Gaussian's centre, its band keeps its height and broadening, and every Gaussian stays where it is.</summary>
+    private static void Lower(OscillatorParameters p)
+    {
+        var edge = p.Oscillators.OfType<TaucLorentzOscillator>().FirstOrDefault();
+        var low = edge == null ? null : p.Oscillators.OfType<GaussianOscillator>().Where(g => g.En.Value < edge.En.Value).OrderBy(g => g.En.Value).FirstOrDefault();
+        if (low != null) MoveTo(edge, low.En.Value, edge.Br.Value, Band(edge).Height);
+    }
+
+    /// <summary>A Tauc-Lorentz with its resonance at <paramref name="en"/>, the broadening <paramref name="br"/> and a
+    /// band of the height <paramref name="height"/>; its gap stays when it is at least a broadening (0.1 eV or more)
+    /// below the resonance, else it goes there.</summary>
+    private static void MoveTo(TaucLorentzOscillator tl, double en, double br, double height)
+    {
+        tl.En.Value = en;
+        tl.Br.Value = Math.Clamp(br, 0.05, 1.9 * en);
+        tl.Eg.Value = Math.Max(0.1, Math.Min(tl.Eg.Value, en - Math.Max(0.1, Math.Min(br, 1))));
+        if (tl.En.Value - tl.Eg.Value < 0.02) tl.Eg.Value = tl.En.Value - 0.02;
+        tl.Amp.Value = 1;
+        double unit = Band(tl).Height;
+        tl.Amp.Value = unit > 0 ? Math.Clamp(height / unit, 0.01, 1e4) : 1;
+    }
+
+    /// <summary>A Tauc-Lorentz's absorption band: the energy of its largest ε₂, that ε₂, and the full width at half of it.</summary>
+    private static (double Peak, double Height, double Width) Band(TaucLorentzOscillator tl)
+    {
+        double lo = tl.Eg.Value, hi = Math.Min(20, tl.En.Value + 3 * tl.Br.Value + 1);
+        const int steps = 600;
+        double step = (hi - lo) / steps, peak = lo, height = 0;
+        var e2 = new double[steps + 1];
+        for (int i = 0; i <= steps; i++)
+        {
+            e2[i] = tl.EvaluateEpsilon(lo + i * step).de2;
+            if (e2[i] > height) (peak, height) = (lo + i * step, e2[i]);
+        }
+        if (!(height > 0)) return (tl.En.Value, 0, tl.Br.Value);
+        int at = (int)Math.Round((peak - lo) / step), left = at, right = at;
+        while (left > 0 && e2[left] > 0.5 * height) left--;
+        while (right < steps && e2[right] > 0.5 * height) right++;
+        return (peak, height, (right - left) * step);
     }
 
     /// <summary>
@@ -591,8 +782,11 @@ internal static class OscillatorAiService
     }
 
     /// <summary>What a fit may move, with its limits: band energies stay near the data (<see cref="Data.Lo"/> to
-    /// <see cref="Data.Top"/>), the UV pole above it.</summary>
-    private static List<Var> Variables(OscillatorParameters p, Data d)
+    /// <see cref="Data.Top"/>), the UV pole above it. With a Tauc-Lorentz in the set (<see cref="TaucLorentzFirst"/>)
+    /// a Gaussian's energy is fitted as its distance above the Tauc-Lorentz's resonance, 0 or more, so it cannot go
+    /// below it; the Tauc-Lorentz's own variables come first, so that the distance is added to the new resonance.
+    /// <paramref name="free"/>: nothing is held in order (a set's first fit, <see cref="FitInOrder"/>).</summary>
+    private static List<Var> Variables(OscillatorParameters p, Data d, bool free = false)
     {
         var v = new List<Var>();
         void Add(Parameter q, double lo, double hi) => v.Add(new Var { Get = () => q.Value, Set = q.SetValueSilently, Lo = lo, Hi = hi });
@@ -603,7 +797,10 @@ internal static class OscillatorAiService
         if (bg.UVAmp.Fit) Add(bg.UVAmp, 0, 1000);
         if (bg.IRAmp.Fit) Add(bg.IRAmp, 0, 100);
 
-        foreach (var o in p.Oscillators)
+        var edge = TaucLorentzFirst && !free && p.Oscillators.Any(o => o is GaussianOscillator)
+            ? p.Oscillators.OfType<TaucLorentzOscillator>().FirstOrDefault()
+            : null;
+        foreach (var o in p.Oscillators.OrderBy(o => o == edge ? 0 : 1))
         {
             switch (o)
             {
@@ -620,7 +817,18 @@ internal static class OscillatorAiService
                     Add(tl.Amp, 0.01, 1e4);
                     break;
                 case GaussianOscillator g:
-                    Add(g.En, Math.Max(0.05, d.Lo - 0.3), d.Top + 0.6);
+                    if (edge != null)
+                    {
+                        // up to the Gaussian's own limit, or the resonance itself when that is beyond it
+                        double top = d.Top + 0.6;
+                        v.Add(new Var
+                        {
+                            Get = () => g.En.Value - edge.En.Value,
+                            Set = x => g.En.SetValueSilently(Math.Min(edge.En.Value + x, Math.Max(top, edge.En.Value))),
+                            Lo = 0, Hi = 15,
+                        });
+                    }
+                    else Add(g.En, Math.Max(0.05, d.Lo - 0.3), d.Top + 0.6);
                     Add(g.Br, 0.04, 5);
                     Add(g.Amp, 0, 1e4);
                     break;
@@ -708,18 +916,20 @@ internal static class OscillatorAiService
             return (Math.Sqrt(s / (2 * n)), nk);
         }
 
-        /// <summary>Where the model has the least of the reference's absorption: the point of the largest ε₂ shortfall,
-        /// its size, and its full width at half that size (0.1 to 1.5 eV).</summary>
-        public (double Center, double Height, double Width) LargestMiss(OscillatorParameters p)
+        /// <summary>Where the model has the least of the reference's absorption: the point of the largest ε₂ shortfall
+        /// (at or above <paramref name="from"/>), its size, and its full width at half that size (0.1 to 1.5 eV).</summary>
+        public (double Center, double Height, double Width) LargestMiss(OscillatorParameters p, double from = double.NegativeInfinity)
         {
             Curve(p);
-            int n = _e.Length, at = 0;
-            for (int i = 1; i < n; i++)
+            int n = _e.Length, first = 0;
+            while (first < n - 1 && _e[first] < from) first++;
+            int at = first;
+            for (int i = first + 1; i < n; i++)
                 if (_r2[i] - _m2[i] > _r2[at] - _m2[at]) at = i;
             double height = _r2[at] - _m2[at];
-            if (!(height > 0)) return (_e[at], 0, 0);
+            if (!(height > 0) || _e[at] < from) return (_e[at], 0, 0);
             int lo = at, hi = at;
-            while (lo > 0 && _r2[lo] - _m2[lo] > 0.5 * height) lo--;
+            while (lo > first && _r2[lo] - _m2[lo] > 0.5 * height) lo--;
             while (hi < n - 1 && _r2[hi] - _m2[hi] > 0.5 * height) hi++;
             return (_e[at], height, Math.Clamp(_e[hi] - _e[lo], 0.1, 1.5));
         }
