@@ -213,7 +213,8 @@
                     <Button
                         Click="AutoOscillator_Click"
                         Content="Auto Osc"
-                        ToolTipService.ToolTip="Builds the oscillators from nothing to match the reference, eps-1 and eps-2 together, on every data wavelength: the background first, then one oscillator at a time (Gaussian, Tauc-Lorentz, free carriers). Replaces the oscillators there now." />
+                        RightTapped="AutoOscillator_RightTapped"
+                        ToolTipService.ToolTip="Finds the oscillators for the visible range. Right-click: build them step by step to a chosen resolution, eps-1 and eps-2 together (background first, then one oscillator at a time). Replaces the oscillators there now." />
                     <TextBlock
                         VerticalAlignment="Center"
                         FontSize="12"

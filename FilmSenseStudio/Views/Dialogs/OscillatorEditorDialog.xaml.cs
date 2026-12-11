@@ -69,12 +69,13 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     public IMaterialModel? ResultMaterial { get; private set; }
 
     public OscillatorEditorDialog(LayerModel layer, double[] wavelengths, bool createFresh = false,
-        double transparentEdgeNm = double.NaN)
+        double transparentEdgeNm = double.NaN, double[]? measuredWavelengths = null)
     {
         InitializeComponent();
 
 
-        _vm = new OscillatorEditorViewModel(layer.Material, wavelengths, createFresh);
+        _vm = new OscillatorEditorViewModel(layer.Material, wavelengths, createFresh, measuredWavelengths);
+        Services.OscillatorAiService.Preload();
         DataContext = _vm;
         ExpandAxisCheck.IsChecked = _expandAxis;
 
@@ -109,8 +110,11 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
             double dataMin = _vm.Wavelengths.Count > 0 ? _vm.Wavelengths.Min() : double.NaN;
             // With the x-axis expanded the view starts at the plotted limit, so handles below the data show; the fit
             // window is the visible part of the data either way.
+            // The oscillator networks read the whole curve (the transparent part sets the background), so with them
+            // the editor opens on the full range; without them it opens on the absorbing region as before.
             double viewMin = double.IsFinite(_plotMinNm) ? Math.Min(_plotMinNm, dataMin) : dataMin;
-            if (double.IsFinite(_initialFitMaxNm) && double.IsFinite(dataMin) && _initialFitMaxNm > dataMin)
+            if (!OscillatorEditorViewModel.AiAutoOscAvailable &&
+                double.IsFinite(_initialFitMaxNm) && double.IsFinite(dataMin) && _initialFitMaxNm > dataMin)
                 PlotEps2.SetVisibleXRange(viewMin, _initialFitMaxNm); // zoom to absorbing region -> drives the fit window
             else
             {
@@ -715,14 +719,50 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     private static double Clamp(double v, double lo, double hi) => Math.Max(lo, Math.Min(hi, v));
 
     /// <summary>
+    /// Auto Osc: the oscillator networks find the oscillator set for the visible wavelengths. When they are not
+    /// bundled, or the data is outside their range, the step-by-step build is offered instead (also on right-click).
+    /// </summary>
+    private async void AutoOscillator_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Control anchor) return;
+
+        if (OscillatorEditorViewModel.AiAutoOscAvailable)
+        {
+            bool placed = false;
+            anchor.IsEnabled = false;
+            try
+            {
+                // raises Changed -> OnVmChanged refreshes the plots and the window
+                placed = await _vm.AutoPlaceOscillatorsAiAsync();
+            }
+            catch (Exception ex)
+            {
+                Services.AppLog.Error("Auto Osc failed.", ex);
+            }
+            finally
+            {
+                anchor.IsEnabled = true;
+            }
+            if (placed) return;
+        }
+
+        ShowGaussianPlacementFlyout(anchor);
+    }
+
+    private void AutoOscillator_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement anchor) return;
+        e.Handled = true;
+        ShowGaussianPlacementFlyout(anchor);
+    }
+
+    /// <summary>
     /// Prompts (via a flyout - a ContentDialog can't open another one) for the resolution (eV), then builds
     /// the oscillators from nothing to reproduce the reference on every data wavelength. The resolution is
     /// the narrowest oscillator allowed.
     /// </summary>
-    private void AutoOscillator_Click(object sender, RoutedEventArgs e)
+    private void ShowGaussianPlacementFlyout(FrameworkElement anchor)
     {
-        if (sender is not FrameworkElement anchor) return;
-
         var box = new NumberBox
         {
             Header = "Resolution (eV)",

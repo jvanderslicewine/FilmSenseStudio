@@ -4234,7 +4234,8 @@ public sealed partial class AnalysisPanel : UserControl
     {
         var dialog = new OscillatorEditorDialog(
             row.Layer, AppServicesWavelengths(), createFresh,
-            transparentEdgeNm: Services.AppServices.Analysis.GetTransparentEdgeWl())
+            transparentEdgeNm: Services.AppServices.Analysis.GetTransparentEdgeWl(),
+            measuredWavelengths: Services.AppServices.Analysis.GetDatasetWavelengths())
         {
             XamlRoot = XamlRoot,
         };

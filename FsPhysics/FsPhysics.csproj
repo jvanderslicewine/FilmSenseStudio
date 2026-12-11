@@ -29,6 +29,8 @@
     <Compile Include="..\FilmSense.Core\Analysis\FsLibLayer.cs" />
     <Compile Include="..\FilmSense.Core\Analysis\LayerFactory.cs" />
     <Compile Include="..\FilmSense.Core\Analysis\TrainingRecipe.cs" />
+    <!-- the oscillator-set network's recipe, sampler and input (OscEngine) -->
+    <Compile Include="..\FilmSense.Core\Analysis\OscillatorSetRecipe.cs" />
     <!-- the path and resource helpers those use (plain files only here: the trainer reads the repository's recipe) -->
     <Compile Include="..\FilmSense.Core\Services\AppPaths.cs" />
     <Compile Include="..\FilmSense.Core\Services\PortablePath.cs" />
