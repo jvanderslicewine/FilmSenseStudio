@@ -80,6 +80,29 @@ public class EllipsometryData : INotifyPropertyChanged
         }
     }
 
+    /// <summary>
+    /// The instrument averaged the measurement's two zones (source polarizer at +45° and −45°: High accuracy). Null
+    /// when the source doesn't say; the model then takes it as averaged. It only matters for a sample with in-plane
+    /// anisotropy, whose N, C, S read differently in the two zones.
+    /// </summary>
+    public bool? ZoneAveraged { get; set; }
+
+    /// <summary>The Mueller matrix measurement these N, C, S were reduced from (<see cref="MuellerData.ToEllipsometryData"/>);
+    /// null for ordinary data. With it, a model set to Mueller matrix modeling is fitted to the measured matrix
+    /// elements instead of N, C, S. Not saved with the data: a project saves the measurement itself.</summary>
+    [Newtonsoft.Json.JsonIgnore, System.Text.Json.Serialization.JsonIgnore]
+    public MuellerData? Mueller { get; set; }
+
+    /// <summary>Per wavelength of this data, its LED's index in <see cref="Mueller"/>.</summary>
+    [Newtonsoft.Json.JsonIgnore, System.Text.Json.Serialization.JsonIgnore]
+    public int[]? MuellerLeds { get; set; }
+
+    /// <summary>Model data only: per angle (parallel to the channel lists), the model's Mueller matrix at each wavelength
+    /// (16 elements, row-major, normalized to m11) where the 4×4 model computed it. Null otherwise: the model's N, C, S
+    /// and depolarization then say all there is (<see cref="MuellerData.IsotropicElement"/>). Not saved.</summary>
+    [Newtonsoft.Json.JsonIgnore, System.Text.Json.Serialization.JsonIgnore]
+    public List<double[][]>? ModelMueller { get; set; }
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     protected virtual void OnPropertyChanged(string propertyName)

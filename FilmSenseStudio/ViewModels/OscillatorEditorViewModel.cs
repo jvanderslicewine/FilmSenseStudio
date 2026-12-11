@@ -156,6 +156,7 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
     private void RestoreFrom(string json)
     {
         var fitFlags = CaptureFitFlags();
+        string kindsNow = OscillatorKinds();
 
         var restored = JsonConvert.DeserializeObject<OscillatorModel>(json, JsonSettings);
         if (restored == null) return;
@@ -163,18 +164,23 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
         _manualAmplitudeOscillators.Clear();
         SelectedOscillator = null;
         BuildRows();
-        ApplyFitFlags(fitFlags);
+        // Today's Fit boxes carry over only onto the same list of oscillators (they are matched by position). After
+        // an undone removal or Auto Osc the list differs, and the restored model keeps the boxes it was saved with.
+        if (OscillatorKinds() == kindsNow) ApplyFitFlags(fitFlags);
         SelectedOscillator = Oscillators.LastOrDefault();
         RaiseChanged();
     }
 
-    /// <summary>Checks or unchecks Fit on every background and oscillator parameter.</summary>
-    public void SetAllFitFlags(bool enabled)
+    private string OscillatorKinds() => string.Join("|", Working.Params.Oscillators.Select(o => o.Label));
+
+    /// <summary>Checks or unchecks Fit on every oscillator parameter; the background keeps its boxes.</summary>
+    public void SetOscillatorFitFlags(bool enabled)
     {
-        foreach (var p in AllParameters())
+        foreach (var p in OscillatorParameters())
             p.Fit = enabled;
         RefreshAllParameterRows();
     }
+
 
     private Dictionary<string, bool> CaptureFitFlags()
     {
@@ -382,14 +388,28 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
-    private void RemoveSelected()
+    /// <summary>Removes one oscillator. <see cref="Reset"/> (undo) brings it back.</summary>
+    public void RemoveOscillator(OscEditorRow row)
     {
-        if (SelectedOscillator == null) return;
-        _manualAmplitudeOscillators.Remove(SelectedOscillator.Osc);
-        Working.Params.Oscillators.Remove(SelectedOscillator.Osc);
-        Oscillators.Remove(SelectedOscillator);
-        SelectedOscillator = Oscillators.LastOrDefault();
+        if (row == null || !Oscillators.Contains(row)) return;
+        PushUndo();
+        bool wasSelected = ReferenceEquals(SelectedOscillator, row);
+        _manualAmplitudeOscillators.Remove(row.Osc);
+        Working.Params.Oscillators.Remove(row.Osc);
+        Oscillators.Remove(row);
+        if (wasSelected || SelectedOscillator == null) SelectedOscillator = Oscillators.LastOrDefault();
+        RaiseChanged();
+    }
+
+    /// <summary>Removes every oscillator; the background stays. <see cref="Reset"/> (undo) brings them back.</summary>
+    public void RemoveAllOscillators()
+    {
+        if (Oscillators.Count == 0) return;
+        PushUndo();
+        _manualAmplitudeOscillators.Clear();
+        Working.Params.Oscillators.Clear();
+        SelectedOscillator = null;
+        Oscillators.Clear();
         RaiseChanged();
     }
 
@@ -487,85 +507,23 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Auto-places Gaussian oscillators to reproduce the reference eps-2, marching from the
-    /// transparent band [<paramref name="transparentMinNm"/>, <paramref name="transparentMaxNm"/>]
-    /// toward the UV. Sequence: (1) clear oscillators and run the progressive engine in "eps-2 only"
-    /// mode; (2) switch to "eps-1 only" and fit the background Einf, then UVAmp, then UVEn (always
-    /// optimized and kept, so n/eps-1 is correct, not just k/eps-2); (3) leave the fit target on "All".
-    /// Reset/undo restores the prior state. Returns the number of oscillators placed.
+    /// Builds the layer from nothing so it reproduces the reference at every data wavelength, ε₁ and ε₂ together: ε∞
+    /// and the UV pole, then one term at a time (<see cref="DispersionFitter.AutoBuild"/>). No oscillator is narrower
+    /// than <paramref name="brEv"/>. The fit window plays no part. The fit target is left on All; undo restores the
+    /// prior state. Returns the number of oscillators.
     /// </summary>
-    public int AutoPlaceOscillators(double transparentMinNm, double transparentMaxNm, double brEv = DefaultBroadeningEv)
+    public int AutoPlaceOscillators(double brEv = DefaultBroadeningEv)
     {
         if (_reference == null || _wavelengths.Length == 0) return 0;
-        if (transparentMinNm <= 0 || transparentMaxNm <= 0) return 0;
-        if (transparentMaxNm < transparentMinNm) (transparentMinNm, transparentMaxNm) = (transparentMaxNm, transparentMinNm);
-
-        double dataMinNm = _wavelengths.Min();
-        // transparentMinNm = absorption edge (march start), transparentMaxNm = reddest fit anchor,
-        // march out to the data's bluest wavelength.
-        return AutoPlaceOscillatorsCore(
-            marchStartEv: 1240.0 / transparentMinNm,
-            marchMaxEv: 1240.0 / dataMinNm,
-            fitLowEv: 1240.0 / transparentMaxNm,
-            brEv);
-    }
-
-    /// <summary>
-    /// Auto-places oscillators using the draggable FIT WINDOW as the absorbing region. The absorption
-    /// edge = FitMaxWl (reddest absorbing wavelength), the reddest fit anchor = the data's longest
-    /// wavelength, and the march's blue extent is limited to FitMinWl. When the window is unset, this
-    /// is equivalent to marching the whole data span.
-    /// </summary>
-    public int AutoPlaceOscillatorsInFitRange(double brEv = DefaultBroadeningEv)
-    {
-        if (_reference == null || _wavelengths.Length == 0) return 0;
-
-        double dataMinNm = _wavelengths.Min();
-        double dataMaxNm = _wavelengths.Max();
-        double edgeNm = double.IsNaN(FitMaxWl) ? dataMaxNm : FitMaxWl;
-        double blueNm = Math.Max(dataMinNm, double.IsNaN(FitMinWl) ? dataMinNm : FitMinWl);
-        if (edgeNm <= 0 || blueNm <= 0) return 0;
-
-        return AutoPlaceOscillatorsCore(
-            marchStartEv: 1240.0 / edgeNm,
-            marchMaxEv: 1240.0 / blueNm,
-            fitLowEv: 1240.0 / dataMaxNm,
-            brEv);
-    }
-
-    private int AutoPlaceOscillatorsCore(double marchStartEv, double marchMaxEv, double fitLowEv, double brEv)
-    {
         if (!(brEv > 0)) brEv = DefaultBroadeningEv;
 
+        var reference = FitReference(DispersionFitTarget.All, insideFitWindow: false);
+        if (reference.Energy.Length == 0) return 0;
+
         PushUndo();
-
-        // Stage 1: eps-2 only - place oscillators.
-        FitTarget = DispersionFitTarget.Eps2Only;
-        Working.Params.Oscillators.Clear();
         _manualAmplitudeOscillators.Clear();
-
-        int m = _wavelengths.Length;
-        var (_, refE2) = ReferenceEps();
-
-        // Energy-ascending arrays (sort by descending wavelength = ascending energy).
-        var order = Enumerable.Range(0, m).OrderByDescending(i => _wavelengths[i]).ToArray();
-        var energies = new double[m];
-        var refEps2 = new double[m];
-        for (int t = 0; t < m; t++)
-        {
-            int i = order[t];
-            energies[t] = 1240.0 / _wavelengths[i];
-            refEps2[t] = double.IsFinite(refE2[i]) ? refE2[i] : 0.0;
-        }
-
-        int placed = AutoOscillatorBuilder.Build(Working.Params, energies, refEps2, fitLowEv, marchStartEv, marchMaxEv, brEv);
-
-        // Stage 2: eps-1 only - progressive background fit (Einf -> UVAmp -> UVEn, 20% gate each).
-        FitTarget = DispersionFitTarget.Eps1Only;
-        FitBackgroundProgressive();
-
-        // Stage 3: leave the target on All, ready for a combined fit.
         FitTarget = DispersionFitTarget.All;
+        int placed = DispersionFitter.AutoBuild(Working.Params, reference, reference.Energy[^1], brEv);
 
         BuildRows();
         SelectedOscillator = Oscillators.LastOrDefault();
@@ -574,74 +532,22 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Fits the eps-1 background to the reference: Einf, then UVAmp, then UVEn, each via a
-    /// coordinate-descent line search, and ALWAYS keeps the optimized value (and marks Fit). The line
-    /// search only moves a term when it lowers the eps-1 MSE, so it never makes eps-1 worse and cannot
-    /// run a UV pole into the data range (that raises the MSE). The model's oscillator eps-1
-    /// (Kramers-Kronig) contribution is already included, so this fits the residual baseline. The
-    /// auto-oscillator always finishes with this so n (eps-1) is correct, not just k (eps-2).
+    /// Fits the Fit-checked parameters to the reference over the fit window (<see cref="DispersionFitter.Fit"/>). Each
+    /// stays inside its own range, ε∞ at 1 or above and the UV pole above the data.
     /// </summary>
-    private void FitBackgroundProgressive()
-    {
-        if (_reference == null) return;
-
-        var bg = Working.Params.Background;
-        bg.Einf.Fit = false;
-        bg.UVAmp.Fit = false;
-        bg.UVEn.Fit = false;
-
-        double Eps1Mse()
-        {
-            var (e1, _) = ComputeEps(Working);
-            var (r1, _) = ReferenceEps();
-            int n = Math.Min(e1.Length, r1.Length);
-            double s = 0; int c = 0;
-            for (int i = 0; i < n; i++)
-            {
-                double d = e1[i] - r1[i];
-                if (double.IsFinite(d)) { s += d * d; c++; }
-            }
-
-            return c > 0 ? s / c : double.NaN;
-        }
-
-        void TryParam(Parameter p)
-        {
-            double before = Eps1Mse();
-            if (double.IsFinite(before) && before > 1e-30) OptimizeOne(p, Eps1Mse, before);
-            p.Fit = true;   // always optimize and keep the background term
-        }
-
-        TryParam(bg.Einf);
-        TryParam(bg.UVAmp);
-        TryParam(bg.UVEn);
-    }
-
-    /// <summary>Coordinate-descent fit of Fit-enabled params to the reference dispersion.</summary>
     public void FitToReference()
     {
         if (_reference == null) return;
 
-        var (refEps1, refEps2) = ComputeEps(_reference);
         var fitParams = CollectFitParametersForTarget(FitTarget);
         if (fitParams.Count == 0) return;
+        var reference = FitReference(FitTarget, insideFitWindow: true);
+        if (reference.Energy.Length == 0) return;
 
         PushUndo();
-
-        double Mse()
-        {
-            var (e1, e2) = ComputeEps(Working);
-            return ComputeMseSum(e1, e2, refEps1, refEps2, FitTarget);
-        }
-
-        double cur = Mse();
-        for (int iter = 0; iter < 40; iter++)
-        {
-            double prev = cur;
-            foreach (var p in fitParams)
-                cur = OptimizeOne(p, Mse, cur);
-            if ((prev - cur) / Math.Max(1e-12, prev) < 1e-6) break;
-        }
+        double dataMaxEv = 1240.0 / _wavelengths.Where(w => w > 0).Min();
+        DispersionFitter.Fit(Working.Params,
+            fitParams.Select(p => DispersionFitter.Physical(Working.Params, p, dataMaxEv)).ToList(), reference);
 
         RefreshAllParameterRows();
         RaiseChanged();
@@ -691,7 +597,7 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
 
     /// <summary>
     /// Sum of squared eps residuals over the wavelengths INSIDE the active fit window (full range when
-    /// no window is set). Drives <see cref="FitToReference"/> and <see cref="ComputeMseVsReference"/>.
+    /// no window is set): the plain ε misfit that <see cref="ComputeMseVsReference"/> shows.
     /// </summary>
     private double ComputeMseSum(
         double[] e1, double[] e2, double[] refE1, double[] refE2, DispersionFitTarget target)
@@ -719,60 +625,24 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
         return count > 0 ? sum : double.NaN;
     }
 
-    private static double OptimizeOne(Parameter p, Func<double> mseFn, double mseCur)
+    /// <summary>
+    /// The reference ε for a fit, energies ascending: every data wavelength, or only those inside the fit window. ε₁
+    /// and ε₂ are each weighted by their own scale (<see cref="DispersionFitter.Balanced"/>); the part
+    /// <paramref name="target"/> leaves out gets weight 0.
+    /// </summary>
+    private DispersionFitter.Reference FitReference(DispersionFitTarget target, bool insideFitWindow)
     {
-        double orig = p.Value;
-        double range = Math.Max(1e-12, p.Max - p.Min);
-
-        foreach (double frac in new[] { 1e-2, 1e-3, 1e-4, 1e-5 })
-        {
-            double step = range * frac;
-            if (step < 1e-12) continue;
-
-            p.SetValueSilently(Math.Min(p.Max, orig + step));
-            double msePlus = mseFn();
-            p.SetValueSilently(Math.Max(p.Min, orig - step));
-            double mseMinus = mseFn();
-
-            if (msePlus < mseCur && msePlus <= mseMinus)
-            {
-                double best = orig + step, bestMse = msePlus;
-                for (int k = 0; k < 30; k++)
-                {
-                    double next = best + step;
-                    if (next > p.Max) break;
-                    p.SetValueSilently(next);
-                    double m = mseFn();
-                    if (m < bestMse) { bestMse = m; best = next; }
-                    else break;
-                }
-
-                p.SetValueSilently(best);
-                return bestMse;
-            }
-
-            if (mseMinus < mseCur)
-            {
-                double best = orig - step, bestMse = mseMinus;
-                for (int k = 0; k < 30; k++)
-                {
-                    double next = best - step;
-                    if (next < p.Min) break;
-                    p.SetValueSilently(next);
-                    double m = mseFn();
-                    if (m < bestMse) { bestMse = m; best = next; }
-                    else break;
-                }
-
-                p.SetValueSilently(best);
-                return bestMse;
-            }
-
-            p.SetValueSilently(orig);
-        }
-
-        p.SetValueSilently(orig);
-        return mseCur;
+        var (ref1, ref2) = ReferenceEps();
+        var points = Enumerable.Range(0, Math.Min(_wavelengths.Length, ref1.Length))
+            .Where(i => (!insideFitWindow || InFitWindow(i)) && _wavelengths[i] > 0 && double.IsFinite(ref1[i]) && double.IsFinite(ref2[i]))
+            .OrderByDescending(i => _wavelengths[i])
+            .ToArray();
+        return DispersionFitter.Balanced(
+            points.Select(i => 1240.0 / _wavelengths[i]).ToArray(),
+            points.Select(i => ref1[i]).ToArray(),
+            points.Select(i => ref2[i]).ToArray(),
+            useEps1: target != DispersionFitTarget.Eps2Only,
+            useEps2: target != DispersionFitTarget.Eps1Only);
     }
 
     private IEnumerable<Parameter> AllParameters()
@@ -805,6 +675,63 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
         SelectedOscillator != null && _manualAmplitudeOscillators.Contains(SelectedOscillator.Osc);
 
     // ---- Handle helpers --------------------------------------------------
+
+    /// <summary>eps-1 and eps-2 of the working model on any wavelengths (the plots' expanded x-axis). The fit and the
+    /// RMSE stay on the data wavelengths (<see cref="ComputeEps"/>).</summary>
+    public (double[] eps1, double[] eps2) ComputeWorkingEpsOn(double[] wavelengths)
+    {
+        var (n, k, _) = Working.CalculateOpticalConstants(wavelengths);
+        var eps1 = new double[wavelengths.Length];
+        var eps2 = new double[wavelengths.Length];
+        for (int i = 0; i < wavelengths.Length; i++)
+        {
+            eps1[i] = n[i] * n[i] - k[i] * k[i];
+            eps2[i] = 2.0 * n[i] * k[i];
+        }
+
+        return (eps1, eps2);
+    }
+
+    /// <summary>
+    /// The wavelengths (nm) the oscillators' handles span: every peak, its two half-maximum points and a Tauc-Lorentz
+    /// gap. A Drude term adds none (its handles sit on the data wavelengths). Handles outside
+    /// [<paramref name="floorNm"/>, <paramref name="ceilingNm"/>] are left out; false when none is inside.
+    /// </summary>
+    public bool TryGetOscillatorHandleSpan(double floorNm, double ceilingNm, out double minNm, out double maxNm)
+    {
+        double lo = double.PositiveInfinity, hi = double.NegativeInfinity;
+        void Take(double wl)
+        {
+            if (!(wl >= floorNm && wl <= ceilingNm)) return;
+            lo = Math.Min(lo, wl);
+            hi = Math.Max(hi, wl);
+        }
+
+        foreach (var row in Oscillators)
+        {
+            double peak = 0, left = 0, right = 0;
+            switch (row.Osc)
+            {
+                case GaussianOscillator ga:
+                    TryGetGaussianHandleData(ga, out peak, out _, out left, out _, out right, out _);
+                    break;
+                case TaucLorentzOscillator tl:
+                    TryGetOscillatorScannedHandleData(tl, out peak, out _, out left, out _, out right, out _);
+                    if (tl.Eg.Value > 0) Take(1240.0 / tl.Eg.Value);
+                    break;
+                case LorentzOscillator lz:
+                    TryGetOscillatorScannedHandleData(lz, out peak, out _, out left, out _, out right, out _);
+                    break;
+            }
+
+            Take(peak);
+            Take(left);
+            Take(right);
+        }
+
+        (minNm, maxNm) = (lo, hi);
+        return hi >= lo;
+    }
 
     /// <summary>Peak energy (eV) of the selected oscillator, if it has one.</summary>
     public double? SelectedEnEv => SelectedOscillator?.Osc switch

@@ -25,7 +25,7 @@ public static class MapBuilder
         var map = new MapData
         {
             SubstrateShape = p.Substrate == MapSubstrate.Rectangle ? MapSubstrateShape.Rectangle : MapSubstrateShape.Circle,
-            PatternType = (int)p.Pattern,
+            PatternType = (int)ScanPatternGenerator.InstrumentPattern(p),
             XSize = p.SizeX,
             YSize = ScanPatternGenerator.SubY(p),
             ShowContour = p.ShowContour,

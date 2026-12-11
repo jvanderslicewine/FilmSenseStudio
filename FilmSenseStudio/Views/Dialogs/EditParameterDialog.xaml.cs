@@ -26,8 +26,8 @@ public sealed partial class EditParameterDialog : ContentDialog
 {
     private readonly Parameter _param;
 
-    /// <summary>Remembered across dialog opens so a chosen scroll feel sticks. Default = middle (1.0).</summary>
-    private static int _lastScrollStepIndex = FilmSenseStudio.Services.ScrollSensitivity.DefaultIndex;
+    /// <summary>The "Parameter adjustment" slider's position: this parameter's own setting, which it takes on Apply.</summary>
+    private int _scrollStepIndex;
 
     /// <summary>Closed to couple the parameter (nothing was applied): the caller opens the coupling list or dialog.</summary>
     public ParameterCoupling Coupling { get; private set; }
@@ -68,8 +68,9 @@ public sealed partial class EditParameterDialog : ContentDialog
         FitCheck.IsChecked = param.Fit;
         MsaCheck.IsChecked = param.IsMSA;
 
-        ScrollStepSlider.Value = _lastScrollStepIndex;
-        ApplyScrollStep(_lastScrollStepIndex);
+        _scrollStepIndex = FilmSenseStudio.Services.ScrollSensitivity.IndexOf(param.Adjustment);
+        ScrollStepSlider.Value = _scrollStepIndex;
+        ApplyScrollStep(_scrollStepIndex);
         MsaCheck.Visibility = showMsa ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
 
         if (!string.IsNullOrEmpty(unitLabel))
@@ -119,6 +120,7 @@ public sealed partial class EditParameterDialog : ContentDialog
         // sample holds thickness 0 unfit). A positive grid-search step still implies Fit (the search
         // result is LM-refined, which requires the parameter in the fit), unless the caller says otherwise.
         _param.Fit = FitCheck.IsChecked == true || (StepImpliesFit && incClamped > 0);
+        _param.Adjustment = FilmSenseStudio.Services.ScrollSensitivity.Steps[_scrollStepIndex];
         PickedCouplingKey = _pendingKey;
     }
 
@@ -154,18 +156,16 @@ public sealed partial class EditParameterDialog : ContentDialog
     private void ScrollStepSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
         var steps = FilmSenseStudio.Services.ScrollSensitivity.Steps;
-        int i = Math.Clamp((int)Math.Round(e.NewValue), 0, steps.Length - 1);
-        _lastScrollStepIndex = i;
-        ApplyScrollStep(i);
+        _scrollStepIndex = Math.Clamp((int)Math.Round(e.NewValue), 0, steps.Length - 1);
+        ApplyScrollStep(_scrollStepIndex);
     }
 
-    /// <summary>Sets the GLOBAL scroll multiplier — applied to the inline parameter scroll in the
-    /// Analysis panel (all modifier steps scale equally) and to this dialog's own value boxes.</summary>
+    /// <summary>Shows the chosen adjustment and gives it to this dialog's own value boxes. It is this parameter's alone:
+    /// Apply stores it on the parameter, and the parameter's nudges elsewhere (all modifier steps equally) follow it.</summary>
     private void ApplyScrollStep(int i)
     {
         var steps = FilmSenseStudio.Services.ScrollSensitivity.Steps;
         double mult = steps[Math.Clamp(i, 0, steps.Length - 1)];
-        FilmSenseStudio.Services.ScrollSensitivity.Multiplier = mult;
 
         // This dialog's boxes use the plain NumberBox wheel (no modifier handler), so scale their
         // SmallChange directly off a 0.01 base so scrolling here matches the chosen sensitivity.

@@ -1438,14 +1438,15 @@ public sealed partial class ResultsPanel : UserControl
                 return;
             }
 
-            bool ok = false;
+            bool ok = false, cancelled = false;
             applies.Begin();
             try
             {
                 if (refit)
                 {
                     // The analysis window and unticked LEDs, as the Fit button fits (FitAsync's default).
-                    ok = (await session.FitAsync()).Succeeded;
+                    var fitted = await session.FitAsync();
+                    (ok, cancelled) = (fitted.Succeeded, fitted.Cancelled);   // cancelled (Esc): the model is as it was
                 }
                 else
                 {
@@ -1463,7 +1464,7 @@ public sealed partial class ResultsPanel : UserControl
                 applies.End(apply, done: true, changedModel: ok && !refit);
             }
 
-            apply.Content = ok ? "Applied" : "Failed";
+            apply.Content = ok ? "Applied" : cancelled ? "Cancelled" : "Failed";
             if (ok && !refit)
             {
                 string? name = source == null ? null : string.IsNullOrEmpty(source.Label) ? source.FileName : source.Label;

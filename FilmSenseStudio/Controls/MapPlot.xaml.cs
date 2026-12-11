@@ -91,6 +91,17 @@ public sealed partial class MapPlot : UserControl
     /// <summary>Offers "Show in 3D" in the context menu (large map only).</summary>
     public bool Allow3D { get; set; }
 
+    /// <summary>Opt-in (the Data Export window, where points are picked to compare): a click adds the point to the
+    /// selection or takes it out, without Ctrl, and the last selected point can be taken out too.</summary>
+    public bool ToggleSelection { get; set; }
+
+    /// <summary>Opt-in (the Data Export window): with no value to color the map by (before an analysis, a line scan),
+    /// the points are drawn as dots on the outline and the last picture goes, instead of staying.</summary>
+    public bool ShowPointsWithoutValues { get; set; }
+
+    /// <summary>Only the outline and the points are drawn (see <see cref="ShowPointsWithoutValues"/>).</summary>
+    private bool PointsOnly => ShowPointsWithoutValues && _map is { IsLive: false } && !_values.Any(double.IsFinite);
+
     /// <summary>Raised when the user clicks the map; carries the desired new selection.</summary>
     public event EventHandler<IReadOnlyList<int>> SelectionRequested;
 
@@ -141,7 +152,7 @@ public sealed partial class MapPlot : UserControl
         TitleText.Text = title ?? string.Empty;
         TitleText.Visibility = Compact || string.IsNullOrEmpty(title) ? Visibility.Collapsed : Visibility.Visible;
         // The compact preview needs every pixel for the wafer itself - no colorbar legend.
-        ColorbarArea.Visibility = Compact ? Visibility.Collapsed : Visibility.Visible;
+        ColorbarArea.Visibility = Compact || PointsOnly ? Visibility.Collapsed : Visibility.Visible;
         UpdateStatistics();
         Redraw();
     }
@@ -370,6 +381,14 @@ public sealed partial class MapPlot : UserControl
             return;
         }
 
+        if (PointsOnly)
+        {
+            // Nothing to color: the last picture goes (a frame still being rendered is dropped in StartHeatmapRender).
+            HeatmapImage.Source = null;
+            MarkerImage.Source = null;
+            _heatmapValid = false;
+        }
+
         DrawOverlay();
         StartHeatmapRender();
     }
@@ -394,7 +413,7 @@ public sealed partial class MapPlot : UserControl
                 if (job == null) break;
 
                 var frame = await Task.Run(() => RenderHeatmapFrame(job));
-                if (frame != null)
+                if (frame != null && !PointsOnly)
                     ApplyFrame(job, frame);
             }
             while (_renderPending);
@@ -887,7 +906,24 @@ public sealed partial class MapPlot : UserControl
 
         DrawOutline();
         if (_map.IsLive) DrawLivePlan();
+        if (PointsOnly) DrawPlainPoints();
         DrawSelectionHighlights();
+    }
+
+    /// <summary>The measurement points as plain dots, when there is no value to color them by
+    /// (<see cref="ShowPointsWithoutValues"/>).</summary>
+    private void DrawPlainPoints()
+    {
+        double r = Math.Max(1.5, (Compact ? Math.Max(3, MarkerSize * 0.6) : MarkerSize) / 2.0);
+        var dots = new GeometryGroup();
+        foreach (var p in _map.Points)
+            dots.Children.Add(new EllipseGeometry { Center = DataToPixel(p.X, p.Y), RadiusX = r, RadiusY = r });
+        OverlayCanvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Path
+        {
+            Data = dots,
+            Fill = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            IsHitTestVisible = false,
+        });
     }
 
     /// <summary>
@@ -1308,7 +1344,7 @@ public sealed partial class MapPlot : UserControl
 
         var menu = new MenuFlyout();
 
-        if (hit >= 0)
+        if (hit >= 0 && PointDeleteRequested != null)   // only where the host deletes points
         {
             var del = new MenuFlyoutItem
             {
@@ -1437,12 +1473,12 @@ public sealed partial class MapPlot : UserControl
 
         bool ctrl = modifiers.HasFlag(VirtualKeyModifiers.Control);
         List<int> requested;
-        if (ctrl)
+        if (ctrl || ToggleSelection)
         {
             requested = new List<int>(_selected);
             if (requested.Contains(best))
             {
-                if (requested.Count > 1) requested.Remove(best); // keep at least one selected
+                if (requested.Count > 1 || ToggleSelection) requested.Remove(best); // keep at least one selected (not when picking points)
             }
             else
             {

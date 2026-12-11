@@ -2247,7 +2247,7 @@ public sealed partial class ScatterPlot : UserControl
     /// Copies the drawn series as tab-delimited text. Series on the same X values share one X column (in the axis's
     /// displayed units, so eV when that axis is on), followed by their Y columns; curves on other X values (a model's
     /// fine grid beside the measured LEDs) get their own X column. A plot of single points (a trajectory) gives one
-    /// row per point. Series hidden with a legend click are left out.
+    /// row per point. Series hidden with a legend click are left out. On a name axis the X column holds the names.
     /// </summary>
     public void CopyData()
     {
@@ -2256,6 +2256,7 @@ public sealed partial class ScatterPlot : UserControl
 
         string xHeader = string.IsNullOrWhiteSpace(XAxisTitle) ? "X" : XAxisTitle.Replace(" ", "_");
         string Num(double v) => double.IsNaN(v) ? string.Empty : v.ToString("G", CultureInfo.InvariantCulture);
+        string XCell(double x) => XNameAt(x)?.Replace('\t', ' ') ?? Num(DisplayX(x));   // a name axis: the name
         string ColumnName(int i)
         {
             string name = series[i].Name ?? string.Empty;
@@ -2269,7 +2270,7 @@ public sealed partial class ScatterPlot : UserControl
             string yHeader = string.IsNullOrWhiteSpace(PrimaryYAxisTitle) ? "Y" : PrimaryYAxisTitle.Replace(" ", "_");
             sb.Append(xHeader).Append('\t').Append(yHeader).Append("\tSeries").AppendLine();
             for (int i = 0; i < series.Count; i++)
-                sb.Append(Num(DisplayX(series[i].X[0]))).Append('\t').Append(Num(series[i].Y[0])).Append('\t').Append(ColumnName(i)).AppendLine();
+                sb.Append(XCell(series[i].X[0])).Append('\t').Append(Num(series[i].Y[0])).Append('\t').Append(ColumnName(i)).AppendLine();
         }
         else
         {
@@ -2297,7 +2298,7 @@ public sealed partial class ScatterPlot : UserControl
                 {
                     var (x, members) = groups[g];
                     if (g > 0) sb.Append('\t');
-                    sb.Append(row < x.Length ? Num(DisplayX(x[row])) : string.Empty);
+                    sb.Append(row < x.Length ? XCell(x[row]) : string.Empty);
                     foreach (int i in members)
                         sb.Append('\t').Append(row < x.Length && row < series[i].Y.Length ? Num(series[i].Y[row]) : string.Empty);
                 }
@@ -2416,6 +2417,7 @@ public sealed partial class ScatterPlot : UserControl
     private void CopyExportStateTo(ScatterPlot t)
     {
         t._hiddenSeriesNames.UnionWith(_hiddenSeriesNames);   // before the series, which redraw the twin
+        t.XNames.AddRange(XNames);
         t.Series = Series?.ToList() ?? new List<PlotSeries>();
         t.EmptyAxes = EmptyAxes;
         t._autoXTitle = _autoXTitle;
@@ -2917,7 +2919,16 @@ public sealed partial class ScatterPlot : UserControl
                 {
                     double x = Canvas.GetLeft(tb), y = Canvas.GetTop(tb);
                     if (!double.IsFinite(x) || !double.IsFinite(y)) break;
-                    sb.Append($"<text x=\"{SvgNum(x + off.X)}\" y=\"{SvgNum(y + off.Y + tb.FontSize * 0.82)}\" font-family=\"{fontFamily}\" font-size=\"{SvgNum(tb.FontSize)}\" fill=\"{SvgColor(tb.Foreground)}\">{SvgEsc(tb.Text)}</text>\n");
+                    // A slanted name of the name axis: the text ends at its turning point (wherever another font
+                    // would end it) and turns about it.
+                    string turned = string.Empty;
+                    if (tb.RenderTransform is RotateTransform { Angle: not 0 } turn)
+                    {
+                        turned = $" text-anchor=\"end\" transform=\"rotate({SvgNum(turn.Angle)} {SvgNum(x + off.X + turn.CenterX)} {SvgNum(y + off.Y + turn.CenterY)})\"";
+                        x += turn.CenterX;
+                    }
+
+                    sb.Append($"<text x=\"{SvgNum(x + off.X)}\" y=\"{SvgNum(y + off.Y + tb.FontSize * 0.82)}\" font-family=\"{fontFamily}\" font-size=\"{SvgNum(tb.FontSize)}\" fill=\"{SvgColor(tb.Foreground)}\"{turned}>{SvgEsc(tb.Text)}</text>\n");
                     break;
                 }
             }
@@ -3078,6 +3089,8 @@ public sealed partial class ScatterPlot : UserControl
     public void Redraw()
     {
         PlotCanvas.Children.Clear();
+        _nameTicks = null;
+        _xLabelDepth = 0;
         ApplyCanvasClip();
         var (gridColor, axisColor, textColor) = GetThemeColors();
 
@@ -3101,6 +3114,14 @@ public sealed partial class ScatterPlot : UserControl
             return;
         }
 
+        // A name axis shows every name, with or without a marker.
+        var named = NameAxisSpan();
+        if (named is { } names)
+        {
+            dataLo = Math.Min(dataLo, names.Lo);
+            dataHi = Math.Max(dataHi, names.Hi);
+        }
+
         double xMin = double.IsNaN(_zoomX.Lo) ? dataLo : _zoomX.Lo;
         double xMax = double.IsNaN(_zoomX.Hi) ? dataHi : _zoomX.Hi;
         if (xMax <= xMin)
@@ -3120,7 +3141,8 @@ public sealed partial class ScatterPlot : UserControl
         // exact span. Judged in logical pixels so the supersampled export twin keeps the on-screen ticks.
         bool compactX = PlotArea(_hasSecondaryDrawn).Width / (_exportMode ? _exportScale : 1) < 460;
 
-        var x = PlanXAxis(xMin, xMax, _zoomX.Hi > _zoomX.Lo, _logX, compactX);
+        // On a name axis the names are the ticks, so its range is kept as it is.
+        var x = named is null ? PlanXAxis(xMin, xMax, _zoomX.Hi > _zoomX.Lo, _logX, compactX) : new AxisPlan(xMin, xMax, 0);
         var y1 = PlanYAxis(y1Lo, y1Hi, double.IsFinite(PrimaryYAxisMinOverride) || double.IsFinite(PrimaryYAxisMaxOverride), _logY1);
         bool dual = rightSeries.Count > 0;
         var y2 = dual
@@ -3134,6 +3156,7 @@ public sealed partial class ScatterPlot : UserControl
 
         double xStep = WithManualStep(x.Step, XTickIncrement, x.Lo, x.Hi);
         double y1Step = WithManualStep(y1.Step, Y1TickIncrement, y1.Lo, y1.Hi);
+        LayOutNameAxis(x.Lo, x.Hi, dual, textColor);   // before the frame: slanted names deepen the strip under it
         var frame = PlotArea(dual);
 
         DrawAxesAligned(x.Lo, x.Hi, xStep, y1.Lo, y1.Hi, y1Step, y2.Lo, y2.Hi, dual, frame, gridColor, axisColor, textColor);
@@ -3225,6 +3248,7 @@ public sealed partial class ScatterPlot : UserControl
         }
 
         var x = DrawnInterval(spec.XMin, spec.XMax, TX);
+        if (NameAxisSpan() is { } names) x = names;
         if (_zoomX.Hi > _zoomX.Lo) x = _zoomX;
         var y1 = DrawnInterval(spec.Y1Min, spec.Y1Max, TY1);
         if (double.IsFinite(PrimaryYAxisMinOverride)) y1.Lo = TY1(PrimaryYAxisMinOverride);
@@ -3243,6 +3267,7 @@ public sealed partial class ScatterPlot : UserControl
         _shownY1 = y1;
         _shownY2 = dual ? y2 : AxisSpan.None;
         _hasSecondaryDrawn = dual;
+        LayOutNameAxis(x.Lo, x.Hi, dual, textColor);
         DrawAxesAligned(x.Lo, x.Hi, xStep, y1.Lo, y1.Hi, y1Step, y2.Lo, y2.Hi, dual, PlotArea(dual),
             gridColor, axisColor, textColor);
     }
@@ -3424,6 +3449,127 @@ public sealed partial class ScatterPlot : UserControl
         PlotCanvas.Children.Add(poly);
     }
 
+    // ==================================================================
+    // Name axis (opt-in): names in place of numbers along X
+    // ==================================================================
+
+    /// <summary>
+    /// X positions that carry a name in place of a number (sample names along the axis). While any is set, the X axis
+    /// has a gridline, a tick and the name at each of them and no numbers, and unzoomed it runs half a step past the
+    /// first and the last name. Names that do not fit side by side are slanted and long ones are shortened in the
+    /// middle; where the positions are closer than a line of text, only every second (third, ...) name is written.
+    /// The hover readout and Copy Data give the name as well. Set before <see cref="SetSeriesAndRedraw"/>; empty (the
+    /// default) leaves the numeric axis.
+    /// </summary>
+    public List<(double X, string Name)> XNames { get; } = new();
+
+    private static readonly Size Unbounded = new(double.PositiveInfinity, double.PositiveInfinity);
+
+    /// <summary>One tick of the name axis being drawn: its position (drawn units) and its name, on the canvas and as
+    /// laid out; neither where the name is left out (too close to its neighbors).</summary>
+    private readonly record struct NameTick(double X, TextBlock? Text, NameAxisLayout.Label? Label);
+
+    private List<NameTick>? _nameTicks;   // the name axis of the frame being drawn; null = a numeric axis
+    private bool _namesSlanted;
+    private double _xLabelDepth;          // what the names need under the frame (canvas pixels); 0 = one line of values
+
+    /// <summary>The named positions in drawn units, ascending, and the smallest step between two of them (1 for a
+    /// single name); false when no position is named.</summary>
+    private bool TryNamePositions(out List<(double X, string Name)> at, out double step)
+    {
+        at = new List<(double X, string Name)>();
+        step = 1;
+        foreach (var (x, name) in XNames)
+        {
+            double v = TX(x);
+            if (double.IsFinite(v)) at.Add((v, name ?? string.Empty));
+        }
+
+        if (at.Count == 0) return false;
+        at.Sort((a, b) => a.X.CompareTo(b.X));
+        double smallest = double.PositiveInfinity;
+        for (int i = 1; i < at.Count; i++)
+        {
+            double gap = at[i].X - at[i - 1].X;
+            if (gap > 0) smallest = Math.Min(smallest, gap);
+        }
+
+        if (double.IsFinite(smallest)) step = smallest;
+        return true;
+    }
+
+    /// <summary>The X range a name axis shows unzoomed (drawn units): half a step past the first and the last name.</summary>
+    private AxisSpan? NameAxisSpan()
+        => TryNamePositions(out var at, out double step) ? new AxisSpan(at[0].X - step / 2, at[^1].X + step / 2) : null;
+
+    /// <summary>The name at real X on a name axis: the nearest named position's, within half a step of it; else null.</summary>
+    private string? XNameAt(double realX)
+    {
+        double v = TX(realX);
+        if (!double.IsFinite(v) || !TryNamePositions(out var at, out double step)) return null;
+        var nearest = at.MinBy(n => Math.Abs(n.X - v));
+        return Math.Abs(nearest.X - v) <= step / 2 ? nearest.Name : null;
+    }
+
+    /// <summary>
+    /// Puts the names of the X range about to be drawn (drawn units) on the canvas, laid out by
+    /// <see cref="NameAxisLayout"/> but not yet placed, and sets the depth they need under the frame, which
+    /// <see cref="PlotArea"/> reserves from then on. The frame's left edge and width, all the layout needs of the
+    /// frame, do not depend on that depth.
+    /// </summary>
+    private void LayOutNameAxis(double xmin, double xmax, bool dual, Color textColor)
+    {
+        _nameTicks = null;
+        _xLabelDepth = 0;
+        if (!TryNamePositions(out var at, out _)) return;
+
+        var side = PlotArea(dual);
+        var shown = at.FindAll(n => n.X >= xmin && n.X <= xmax);
+        var ticks = new List<NameTick>(shown.Count);
+        _nameTicks = ticks;
+        if (shown.Count == 0) return;   // a zoom between two names
+
+        // Text is measured on the canvas, where it has the plot's font.
+        var probe = AddText(0, 0, string.Empty, textColor);
+        (double Width, double Height) Measure(string text)
+        {
+            probe.Text = text;
+            probe.Measure(Unbounded);
+            return (probe.DesiredSize.Width, probe.DesiredSize.Height);
+        }
+
+        var fit = NameAxisLayout.Fit(shown.ConvertAll(n => n.Name), shown.ConvertAll(n => CanvasX(side, n.X, xmin, xmax)),
+            side.Width, Math.Max(100, PlotCanvas.ActualHeight), _exportMode ? _exportScale : 1, Measure);
+        PlotCanvas.Children.Remove(probe);
+
+        _namesSlanted = fit.Slanted;
+        _xLabelDepth = fit.Depth;
+        for (int i = 0; i < shown.Count; i++)
+        {
+            TextBlock? text = null;
+            if (fit.Labels[i] is { } label)
+            {
+                text = AddText(0, 0, label.Text, textColor);
+                // A shortened name shows whole when the pointer rests on it.
+                if (!_exportMode && label.Text != shown[i].Name) ToolTipService.SetToolTip(text, shown[i].Name);
+            }
+
+            ticks.Add(new NameTick(shown[i].X, text, fit.Labels[i]));
+        }
+    }
+
+    /// <summary>Puts one name of the name axis under its tick, where <see cref="NameAxisLayout.Place"/> says: centered
+    /// on it, or slanted with the end of the text under the tick. (The SVG export reads the turning point back.)</summary>
+    private void PlaceName(NameTick tick, double px, FrameBox r)
+    {
+        if (tick.Text is not { } text || tick.Label is not { } label) return;   // left out: too close to its neighbors
+        var (left, top, pivotX, pivotY) = NameAxisLayout.Place(label, px, r.Bottom, _namesSlanted, _exportMode ? _exportScale : 1);
+        Canvas.SetLeft(text, left);
+        Canvas.SetTop(text, top);
+        if (_namesSlanted)
+            text.RenderTransform = new RotateTransform { Angle = -NameAxisLayout.SlantDegrees, CenterX = pivotX, CenterY = pivotY };
+    }
+
     private void DrawAxesAligned(
         double xmin, double xmax, double xTick,
         double ymin1, double ymax1, double y1Tick,
@@ -3446,7 +3592,9 @@ public sealed partial class ScatterPlot : UserControl
         }
 
         var rowPx = rowValues.ConvertAll(v => CanvasY(r, v, ymin1, ymax1));
-        var colValues = TickSequence(xmin, xmax, xTick).ToList();
+        // A name axis has its ticks at the names, a numeric one on the increments.
+        var nameTicks = _nameTicks;
+        var colValues = nameTicks is null ? TickSequence(xmin, xmax, xTick).ToList() : nameTicks.ConvertAll(n => n.X);
         var colPx = colValues.ConvertAll(v => CanvasX(r, v, xmin, xmax));
 
         // Automatic right-axis values ride the left rows; a usable manual increment gives them their own positions.
@@ -3489,6 +3637,12 @@ public sealed partial class ScatterPlot : UserControl
         {
             double px = colPx[i];
             AddStroke(gridPen, hairline, px, r.Top, px, r.Bottom);
+            if (nameTicks is not null)
+            {
+                PlaceName(nameTicks[i], px, r);
+                continue;
+            }
+
             var xValue = AddText(0, xValueTop, FmtX(colValues[i], xTick), textColor);
             xValue.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Canvas.SetLeft(xValue, px - xValue.DesiredSize.Width / 2);
@@ -3516,7 +3670,7 @@ public sealed partial class ScatterPlot : UserControl
             foreach (double px in colPx) BottomMark(px, Major);
         }
 
-        if (look.XMinorTicks && xTick > 0)
+        if (look.XMinorTicks && xTick > 0 && nameTicks is null)
         {
             foreach (double v in TickSequence(xmin + xTick / 2, xmax, xTick)) BottomMark(CanvasX(r, v, xmin, xmax), Minor);
         }
@@ -3973,8 +4127,10 @@ public sealed partial class ScatterPlot : UserControl
         _hoverH!.X1 = r.Left;
         _hoverH.X2 = r.Right;
         _hoverH.Y1 = _hoverH.Y2 = pos.Y;
-        _hoverText!.Text = $"x = {DisplayX(dx):0.###}\ny = {dy:0.####}";
-        double bx = Math.Min(pos.X + 14, r.Right - 90);
+        // On a name axis the readout names the sample; a long name widens the box, which stays on the plot.
+        _hoverText!.Text = (XNameAt(dx) ?? $"x = {DisplayX(dx):0.###}") + $"\ny = {dy:0.####}";
+        _hoverBox!.Measure(Unbounded);
+        double bx = Math.Max(0, Math.Min(pos.X + 14, r.Right - Math.Max(90, _hoverBox.DesiredSize.Width)));
         double by = Math.Min(pos.Y + 14, r.Bottom - 40);
         Canvas.SetLeft(_hoverBox!, bx);
         Canvas.SetTop(_hoverBox!, by);
@@ -4331,19 +4487,21 @@ public sealed partial class ScatterPlot : UserControl
         PlotCanvas.Clip = new RectangleGeometry { Rect = new Rect(0, 0, width, height) };
     }
 
-    /// <summary>The plot frame inside the canvas for the current size, export scale, tick font and legend placement.</summary>
+    /// <summary>The plot frame inside the canvas for the current size, export scale, tick font and legend placement,
+    /// and for a name axis as it was last laid out.</summary>
     private FrameBox PlotArea(bool hasSecondary)
         => FrameWithin(PlotCanvas.ActualWidth, PlotCanvas.ActualHeight, _exportMode ? _exportScale : 1,
-            hasSecondary, LegendOutsideReserve(), BaseTickFontSize);
+            hasSecondary, LegendOutsideReserve(), BaseTickFontSize, _xLabelDepth);
 
     private static FrameBox FrameWithin(double canvasWidth, double canvasHeight, double k, bool dual,
-        double legendReserve, double tickFont)
+        double legendReserve, double tickFont, double xLabelDepth)
     {
         double left = InsetLeft * k;
         double top = InsetTop * k;
         double right = (dual ? InsetRightDual : InsetRight) * k + legendReserve;
-        // The X values hang 4 px under the frame, so a larger tick font needs a deeper strip.
-        double bottom = Math.Max(InsetBottomMin, Math.Ceiling(tickFont * 1.4) + 6) * k;
+        // The X values hang 4 px under the frame, so a larger tick font needs a deeper strip; the slanted names of a
+        // name axis need the depth they were laid out with.
+        double bottom = Math.Max(Math.Max(InsetBottomMin, Math.Ceiling(tickFont * 1.4) + 6) * k, xLabelDepth);
         double width = Math.Max(120, canvasWidth) - left - right;
         double height = Math.Max(100, canvasHeight) - top - bottom;
         return new FrameBox(left, top, Math.Max(10, width), Math.Max(10, height));

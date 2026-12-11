@@ -66,6 +66,33 @@ public sealed class IsotropicMuellerModel : IMuellerModel
     }
 }
 
+/// <summary>The layer model's Mueller matrix spectrum from its generated data (the first angle): the matrix itself where
+/// the 4×4 model computed it (<see cref="EllipsometryData.ModelMueller"/>), else an isotropic sample's from the generated
+/// N, C, S and depolarization (<see cref="IsotropicMuellerModel"/>).</summary>
+public sealed class LayerMuellerModel : IMuellerModel
+{
+    private readonly double[][] _elements;
+
+    private LayerMuellerModel(double[] wavelengths, double[][] elements)
+    {
+        Wavelengths = wavelengths;
+        _elements = elements;
+    }
+
+    public double[] Wavelengths { get; }
+
+    public double Element(int k, int row, int col) => _elements[k][4 * row + col];
+
+    /// <summary>Null without generated data.</summary>
+    public static IMuellerModel? From(EllipsometryData? generated)
+    {
+        if (generated?.ModelMueller is { Count: > 0 } perAngle && perAngle[0] is { Length: > 0 } elements
+            && elements.Length == generated.Wavelengths.Length && elements.All(m => m is { Length: 16 }))
+            return new LayerMuellerModel(generated.Wavelengths, elements);
+        return IsotropicMuellerModel.From(generated);
+    }
+}
+
 /// <summary>
 /// A measured Mueller matrix spectrum. Per LED, either all 16 elements of the sample's 4×4 Mueller matrix, where the incident
 /// states span all four Stokes components (a source waveplate rotator turns the polarizer's linear states elliptical: a
@@ -229,6 +256,27 @@ public sealed class MuellerData
 
     public static string GeometryText(MuellerGeometry g) => g == MuellerGeometry.StraightThrough ? "Straight-through" : "Reflection";
 
+    /// <summary>The beam went straight through the sample (a transmission measurement), not off its surface.</summary>
+    public bool IsStraightThrough => Geometry == MuellerGeometry.StraightThrough;
+
+    /// <summary>Ties <paramref name="data"/>, this measurement's N, C, S read back from a project (which saves the
+    /// measurement beside them, not in them), to the measurement again: each of their wavelengths to its LED. False,
+    /// with nothing changed, when a wavelength is not one of this measurement's.</summary>
+    public bool Relink(EllipsometryData data)
+    {
+        var leds = new int[data.Wavelengths.Length];
+        for (int w = 0; w < leds.Length; w++)
+        {
+            double wavelength = data.Wavelengths[w];
+            int led = Array.FindIndex(Wavelengths, x => Math.Abs(x - wavelength) < 1e-6);
+            if (led < 0) return false;
+            leds[w] = led;
+        }
+        data.Mueller = this;
+        data.MuellerLeds = leds;
+        return true;
+    }
+
     /// <summary>The element is in one of the two 2×2 diagonal blocks (m11 m12 m21 m22; m33 m34 m43 m44), where an
     /// isotropic sample's N, C and S are. The off-diagonal blocks (m13 m14 m23 m24; m31 m32 m41 m42) are 0 for an
     /// isotropic sample: they show anisotropy.</summary>
@@ -248,14 +296,17 @@ public sealed class MuellerData
     };
 
     /// <summary>
-    /// The measurement as standard ellipsometric data for the Analysis window's usual fit: per LED, the isotropic sample's
-    /// N, C, S, depolarization and Psi/Delta (<see cref="Isotropic"/>) at <see cref="AngleOfIncidence"/>, with the LEDs'
-    /// lineshapes. Reflection only (straight-through, an isotropic sample is just air), and only with the angle known;
-    /// LEDs that couldn't be solved are left out. Null otherwise.
+    /// The measurement as ellipsometric data for the Analysis window's fit: per LED, the isotropic sample's N, C, S,
+    /// depolarization and Psi/Delta (<see cref="Isotropic"/>) with the LEDs' lineshapes, and the measurement itself
+    /// (<see cref="EllipsometryData.Mueller"/>), which a model set to Mueller matrix modeling is fitted to element by
+    /// element. In reflection at <see cref="AngleOfIncidence"/> (null when it isn't known); straight-through at 0°, the
+    /// beam going through the sample along its normal (transmission: <see cref="IsStraightThrough"/>). LEDs that
+    /// couldn't be solved are left out; null when none could.
     /// </summary>
     public EllipsometryData? ToEllipsometryData()
     {
-        if (Geometry != MuellerGeometry.Reflection || AngleOfIncidence is not (> 0 and < 90)) return null;
+        bool through = IsStraightThrough;
+        if (!through && AngleOfIncidence is not (> 0 and < 90)) return null;
         var keep = Enumerable.Range(0, Math.Min(Wavelengths.Length, Isotropic.Length)).Where(m => Isotropic[m].IsValid).ToArray();
         if (keep.Length == 0) return null;
         var n = keep.Select(m => Isotropic[m].N).ToArray();
@@ -264,9 +315,12 @@ public sealed class MuellerData
         Analysis.FsDataParser.DerivePsiDelta(n, c, s, out var psi, out var delta);
         var shapes = LedLineshapes is { } all && keep.All(m => m < all.Length && all[m] is not null)
             ? keep.Select(m => all[m]!).ToList() : null;
-        double aoi = AngleOfIncidence;
+        double aoi = through ? 0.0 : AngleOfIncidence;
         return new EllipsometryData
         {
+            ZoneAveraged = true,
+            Mueller = this,
+            MuellerLeds = keep,
             Wavelengths = keep.Select(m => Wavelengths[m]).ToArray(),
             AnglesOfIncidence = new List<double> { aoi },
             SelectedAngles = new List<double> { aoi },

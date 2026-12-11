@@ -224,7 +224,7 @@ public sealed partial class LedSpectrumChart : UserControl
                 }
                 area.Add(new Point(X(b), Y(0)));
                 var shape = new Polygon { Points = area, Fill = fill };
-                ToolTipService.SetToolTip(shape, $"{s.P:0} nm: {v.ToString("0.00", CultureInfo.CurrentCulture)}");
+                ToolTipService.SetToolTip(shape, $"{s.P:0} nm: {v.ToString("0.000", CultureInfo.CurrentCulture)}");
                 _canvas.Children.Add(shape);
                 _canvas.Children.Add(new Polyline { Points = outline, Stroke = line, StrokeThickness = 2, StrokeLineJoin = PenLineJoin.Round });
                 peakX = X(s.P);
@@ -240,7 +240,7 @@ public sealed partial class LedSpectrumChart : UserControl
                 _canvas.Children.Add(bar);
                 Place(Label((i + 1).ToString(CultureInfo.CurrentCulture), muted), peakX - 12, Top + plotH + 4, 24, TextAlignment.Center);
             }
-            Place(Label(v.ToString(v >= 100 ? "0.0" : v >= 1 ? "0.00" : "0.000", CultureInfo.CurrentCulture), ink), peakX - 30, Y(v) - 17, 60, TextAlignment.Center);
+            Place(Label(v.ToString(v >= 100 ? "0.00" : v >= 1 ? "0.000" : "0.0000", CultureInfo.CurrentCulture), ink), peakX - 30, Y(v) - 17, 60, TextAlignment.Center);
         }
     }
 

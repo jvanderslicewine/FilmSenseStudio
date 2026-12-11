@@ -85,7 +85,9 @@ public sealed class FilmModel
     public static FilmModel Create(string librarySubstrate) => Create(Material.Library(librarySubstrate));
 
     /// <summary>The ready-made starting models (a single film on silicon), as in FS Studio's model button:
-    /// "Cauchy on Si", "Native Oxide on Si", "Thermal Oxide on Si", "Tauc-Lorentz on Si".</summary>
+    /// "Cauchy on Si", "Native Oxide on Si", "Thermal Oxide on Si", "Tauc-Lorentz on Si". The silicon and the
+    /// oxides are Herzinger's; the thermal oxide sits on his 1 nm interface layer (fixed), so that model has
+    /// two layers.</summary>
     public static IReadOnlyList<string> PrebuiltNames
     {
         get
@@ -430,6 +432,18 @@ public sealed class ModelOptions
 
     /// <summary>A wavelength-dependent Delta offset (window birefringence). Parameters <c>DeltaOffset1</c>, <c>DeltaOffset2</c>.</summary>
     public bool DeltaOffset { get => _m.DeltaOffsetEnabled; set => Set(() => _m.DeltaOffsetEnabled = value); }
+
+    /// <summary>
+    /// The data wavelengths (nm) that get the wavelength shift, the model-wide parameter <c>WavelengthShift</c> (nm;
+    /// the model is computed at wavelength + shift; always present, 0 = no effect). Empty (the default): every
+    /// wavelength. A data wavelength within 2 nm of a listed one is that one. For data with more than 12 wavelengths
+    /// (a spectrum) the list is not used and the shift is at every wavelength.
+    /// </summary>
+    public IReadOnlyList<double> WavelengthShiftWavelengths
+    {
+        get => _m.WavelengthShiftWavelengths.ToArray();
+        set => Set(() => _m.WavelengthShiftWavelengths = value?.ToList() ?? new List<double>());
+    }
 
     /// <summary>Fit the measured depolarization along with N, C and S (constrains non-uniformity, angle spread and
     /// backside reflection).</summary>

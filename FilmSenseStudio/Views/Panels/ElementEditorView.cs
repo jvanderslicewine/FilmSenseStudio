@@ -315,7 +315,7 @@ public sealed class ElementEditorView : UserControl
             // A ratio term (D, P, γ, ε, py: bounds within ±1.2) steps finely whatever its value; angles, retardations, Peaks by 0.01.
             bool ratio = unit == "" && p != t.Peaks && Math.Max(Math.Abs(t.Constant.Min), Math.Abs(t.Constant.Max)) <= 1.2;
             double small = ratio ? 0.0001 : 0.01;
-            double v = p.Value + Math.Sign(delta) * mult * small * ScrollSensitivity.Multiplier;
+            double v = p.Value + Math.Sign(delta) * mult * small * p.Adjustment;
             if (p.Max > p.Min) v = Math.Clamp(v, p.Min, p.Max);
             p.Value = v;
             // One generate (and undo point) once the spin pauses, not one per tick.

@@ -30,6 +30,11 @@ public sealed class ProjectData
 
     /// <summary>The Mueller matrix measurement shown with the data (Mueller file text), or null.</summary>
     public string MuellerText { get; set; }
+
+    /// <summary>The model's backside reflection and transmission settings from before a straight-through Mueller matrix
+    /// measurement turned them on: they come back with the next data that are not one. Null when none did.</summary>
+    public bool? BacksideBeforeStraightThrough { get; set; }
+    public bool? TransmissionBeforeStraightThrough { get; set; }
 }
 
 public sealed class ProjectSample
@@ -42,6 +47,10 @@ public sealed class ProjectSample
 
     /// <summary>Ellipsometry data (when <see cref="DataType"/> is Ellipsometry).</summary>
     public EllipsometryData Data { get; set; }
+
+    /// <summary>The Mueller matrix measurement <see cref="Data"/> were reduced from (its file text), when they are one's
+    /// N, C, S in a multi-sample project; null otherwise.</summary>
+    public string MuellerText { get; set; }
 
     /// <summary>Reflectance/transmittance data (when <see cref="DataType"/> is Reflection/Transmission).</summary>
     public IntensityData Intensity { get; set; }

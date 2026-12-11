@@ -45,6 +45,7 @@ public static class CloneExtensions
         IsMSA = p.IsMSA,
         CoupledTo = p.CoupledTo,
         CouplingExpression = p.CouplingExpression,
+        Adjustment = p.Adjustment,
     };
 
     private static bool IsKnownOscillator(OscillatorBase o) =>
@@ -145,6 +146,14 @@ public static class CloneExtensions
             DiffA = u.DiffA.DeepClone<Parameter>(),
             DiffB = u.DiffB.DeepClone<Parameter>(),
             DiffC = u.DiffC.DeepClone<Parameter>(),
+            Biaxial = u.Biaxial,
+            MaterialY = u.MaterialY?.DeepClone<IMaterialModel>(),
+            DiffYA = u.DiffYA.DeepClone<Parameter>(),
+            DiffYB = u.DiffYB.DeepClone<Parameter>(),
+            DiffYC = u.DiffYC.DeepClone<Parameter>(),
+            Phi = u.Phi.DeepClone<Parameter>(),
+            Theta = u.Theta.DeepClone<Parameter>(),
+            Psi = u.Psi.DeepClone<Parameter>(),
         };
 
     private static GradedModel CopyGraded(GradedModel g) => new(g.Inner?.DeepClone<IMaterialModel>())
@@ -178,8 +187,11 @@ public static class CloneExtensions
             DeltaOffsetEnabled = m.DeltaOffsetEnabled,
             DeltaOffset1 = m.DeltaOffset1?.DeepClone(),
             DeltaOffset2 = m.DeltaOffset2?.DeepClone(),
+            WavelengthShiftNm = m.WavelengthShiftNm?.DeepClone(),
+            WavelengthShiftWavelengths = new List<double>(m.WavelengthShiftWavelengths ?? new List<double>()),
             IncludeDepolarization = m.IncludeDepolarization,
             IntensityFitEnabled = m.IntensityFitEnabled,
+            MuellerModeling = m.MuellerModeling,
             Element = m.Element?.Clone(),
         };
         copy.Layers.AddRange(m.Layers.Select(l => l.DeepClone<LayerModel>()));

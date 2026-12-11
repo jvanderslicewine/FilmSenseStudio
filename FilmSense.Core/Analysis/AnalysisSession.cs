@@ -13,7 +13,9 @@ using Newtonsoft.Json;
 namespace FilmSenseStudio.Analysis;
 
 /// <summary>Which arm of an anisotropic (uniaxial) layer to plot in the optical-properties view.</summary>
-public enum OpticalAxis { Both, XY, Z }
+/// <summary>The direction(s) of an anisotropic layer the n/k plot shows: every one, the first (XY; a biaxial
+/// layer's X), Z, or a biaxial layer's Y.</summary>
+public enum OpticalAxis { Both, XY, Z, Y }
 
 /// <summary>Result of a fit operation surfaced to the UI.</summary>
 public sealed record FitOutcome(
@@ -23,6 +25,10 @@ public sealed record FitOutcome(
 {
     /// <summary>Why a failed fit fitted nothing, for the status line (null when there is nothing to say).</summary>
     public string Message { get; init; }
+
+    /// <summary>The fit was cancelled (<see cref="AnalysisSession.CancelFit"/>): nothing was fitted, the models hold their
+    /// values from before it, and <see cref="Mse"/> is theirs.</summary>
+    public bool Cancelled { get; init; }
 }
 
 /// <summary>A stored model state (before/after a fit) the user can revert to.</summary>
@@ -1085,54 +1091,12 @@ public sealed partial class AnalysisSession
         entries[0] = await Task.Run(() => FitOneMapPoint(pointData[0], 0, model, range), System.Threading.CancellationToken.None);
 
         // Remaining points fan out over the cores, each worker fitting its share on its own model
-        // clone (warm-starting point-to-point within the worker's range). The UI thread only
-        // receives throttled progress strings; map highlights would race, so the wafer walk is
-        // replaced by a completed-count status.
+        // clone (FitRemainingMapPoints). The UI thread only receives throttled progress strings; map
+        // highlights would race, so the wafer walk is replaced by a completed-count status.
         int workers = Math.Clamp(Environment.ProcessorCount - 1, 1, n);
         if (n > 1 && !ct.IsCancellationRequested)
-        {
-            int completed = 1;
-            long lastReport = 0;
-            await Task.Run(() =>
-            {
-                var po = new ParallelOptions
-                {
-                    MaxDegreeOfParallelism = workers,
-                    CancellationToken = ct,
-                };
-                try
-                {
-                    System.Threading.Tasks.Parallel.For(1, n, po,
-                        () => ((ModelObject)null, (SeedGuard)null),
-                        (i, _, worker) =>
-                        {
-                            if (worker.Item1 == null)
-                            {
-                                worker.Item1 = ModelClone.DeepClone(model);
-                                worker.Item2 = new SeedGuard();
-                                worker.Item2.Accept(worker.Item1, entries[0].Mse);   // point 0 is the first good point
-                            }
-
-                            var wm = worker.Item1;
-                            entries[i] = worker.Item2.Fit(wm, () => FitOneMapPoint(pointData[i], i, wm, range), e => e.Mse);
-
-                            int c = System.Threading.Interlocked.Increment(ref completed);
-                            long now = Environment.TickCount64;
-                            long last = System.Threading.Interlocked.Read(ref lastReport);
-                            if (now - last >= 100 &&
-                                System.Threading.Interlocked.CompareExchange(ref lastReport, now, last) == last)
-                                progress?.Invoke($"Fitting map points... {c} / {n}");
-
-                            return worker;
-                        },
-                        _ => { });
-                }
-                catch (OperationCanceledException)
-                {
-                    // Cancelled between points: keep whatever completed.
-                }
-            }, System.Threading.CancellationToken.None);
-        }
+            await Task.Run(() => FitRemainingMapPoints(pointData, entries, model, range, workers,
+                c => progress?.Invoke($"Fitting map points... {c} / {n}"), ct), System.Threading.CancellationToken.None);
 
         // Collect results (in point order) and the timing log. The names come from the first point that fitted.
         if (entries.FirstOrDefault(e => e?.Vals.Count > 0) is { } named)
@@ -1311,6 +1275,58 @@ public sealed partial class AnalysisSession
             // one point that can't be fitted (degenerate data) is stored as NaN; the rest of the map goes on
             AppLog.Error($"Map fit of point {idx + 1} failed", ex);
             return new MapPointFit { Vals = new Dictionary<string, double>(), Mse = double.NaN };
+        }
+    }
+
+    /// <summary>
+    /// Fits map points 1..n-1 once point 0 is done (<paramref name="entries"/>[0]; <paramref name="model"/> holds its
+    /// result): the points fan out over <paramref name="workers"/> threads, each worker fitting its share on its own
+    /// copy of <paramref name="model"/> and warm-starting point to point within its share (<see cref="SeedGuard"/>).
+    /// <paramref name="completed"/> gets the number of points done, at most every 100 ms, on a worker thread. A cancel
+    /// (<paramref name="ct"/>) between points keeps the points already fitted. The Analysis window's map fit and the
+    /// Data Export window's (<see cref="FitMapCopy"/>) both run here, so they give the same numbers.
+    /// </summary>
+    private static void FitRemainingMapPoints(EllipsometryData[] pointData, MapPointFit[] entries, ModelObject model,
+        DisplayedRange range, int workers, Action<int> completed, System.Threading.CancellationToken ct)
+    {
+        int n = pointData.Length;
+        int done = 1;
+        long lastReport = 0;
+        var po = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = workers,
+            CancellationToken = ct,
+        };
+        try
+        {
+            System.Threading.Tasks.Parallel.For(1, n, po,
+                () => ((ModelObject)null, (SeedGuard)null),
+                (i, _, worker) =>
+                {
+                    if (worker.Item1 == null)
+                    {
+                        worker.Item1 = ModelClone.DeepClone(model);
+                        worker.Item2 = new SeedGuard();
+                        worker.Item2.Accept(worker.Item1, entries[0].Mse);   // point 0 is the first good point
+                    }
+
+                    var wm = worker.Item1;
+                    entries[i] = worker.Item2.Fit(wm, () => FitOneMapPoint(pointData[i], i, wm, range), e => e.Mse);
+
+                    int c = System.Threading.Interlocked.Increment(ref done);
+                    long now = Environment.TickCount64;
+                    long last = System.Threading.Interlocked.Read(ref lastReport);
+                    if (now - last >= 100 &&
+                        System.Threading.Interlocked.CompareExchange(ref lastReport, now, last) == last)
+                        completed?.Invoke(c);
+
+                    return worker;
+                },
+                _ => { });
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled between points: keep whatever completed.
         }
     }
 
@@ -1813,7 +1829,8 @@ public sealed partial class AnalysisSession
     /// LED bandwidth correction default for a newly opened dataset: ON for Film Sense (LED) data -
     /// identified by the LED lineshapes it carries - and OFF for spectroscopic data, which has none
     /// (the correction could not apply to it anyway). Set on each primary open, like the roughness
-    /// thickness approach; appends, simulations and project opens keep the model's own setting.
+    /// thickness approach; appends, simulations and project opens keep the model's own setting. The
+    /// modeling follows the data the same way (<see cref="ApplyDataKindToModel"/>).
     /// </summary>
     /// <param name="setLed">False for a simulation: the model keeps the setting it generated the data with.</param>
     private void ApplyLedDefaultForData(EllipsometryData data, bool setLed = true)
@@ -1821,6 +1838,8 @@ public sealed partial class AnalysisSession
         ExcludedWavelengths = new List<double>();   // a new dataset starts with every LED/point in the fit
         if (setLed && Model != null && data != null)
             Model.LedCorrectionEnabled = data.LedLineshapes is { Count: > 0 };
+        // and its modeling: Standard or Mueller matrix, reflection or (a straight-through measurement) transmission
+        if (setLed && data != null) ApplyDataKindToModel(data);
     }
 
     /// <summary>Loads already-parsed measured data (e.g. from a live instrument measurement).</summary>
@@ -1936,7 +1955,7 @@ public sealed partial class AnalysisSession
             // Appending intensity data (R or T) turns the intensity fit on; any transmittance also
             // exposes the substrate thickness (default 1 mm from LayerFactory.CreateSubstrate).
             SetIntensityFitEnabled(true);
-            ClearMueller();   // other data: a Mueller measurement's N, C, S stays as a sample, without its matrix view
+            FollowMeasuredMueller();   // the Mueller views stay on the active sample's measurement
             SamplesChanged?.Invoke(this, EventArgs.Empty);
         }
 
@@ -1981,6 +2000,9 @@ public sealed partial class AnalysisSession
         {
             var data = LoadAppendedEllipsometry(path);
             if (data == null) continue;
+            // One geometry for the set (the samples share the model's reflection or transmission): a straight-through
+            // Mueller matrix measurement is in transmission, a reflection one is not.
+            if (data.Mueller is { } matrix && matrix.IsStraightThrough != (Model?.IsTransmissionEllipsometry ?? false)) continue;
             var clonedModel = Model != null ? ModelClone.DeepClone(Model) : new ModelObject();
             Store.AddSample(data, System.IO.Path.GetFileName(path), clonedModel);
             added++;
@@ -1988,7 +2010,7 @@ public sealed partial class AnalysisSession
 
         if (added > 0)
         {
-            ClearMueller();   // other data: a Mueller measurement's N, C, S stays as a sample, without its matrix view
+            FollowMeasuredMueller();   // the Mueller views stay on the active sample's measurement
             SamplesChanged?.Invoke(this, EventArgs.Empty);
         }
 
@@ -2005,6 +2027,12 @@ public sealed partial class AnalysisSession
     {
         try
         {
+            // A Mueller matrix measurement: its N, C, S, tied to the matrix (a multi-sample fit with Mueller matrix
+            // modeling fits each such sample's elements).
+            var raw = System.IO.File.ReadAllBytes(path);
+            if (MuellerFile.IsMuellerBytes(raw))
+                return MuellerFile.Parse(System.Text.Encoding.UTF8.GetString(raw))?.ToEllipsometryData();
+
             // Plain Film Sense text file (a dynamic time-series text file yields its last point).
             var data = FsDataParser.ParseSingle(path);
             if (data != null) return data;
@@ -2040,6 +2068,7 @@ public sealed partial class AnalysisSession
             AnglesOfIncidence = new List<double>(full.AnglesOfIncidence),
             SelectedAngles = new List<double>(full.SelectedAngles),
             LedLineshapes = full.LedLineshapes,
+            ZoneAveraged = full.ZoneAveraged,
             Psi = One(full.Psi, i),
             Delta = One(full.Delta, i),
             N = One(full.N, i),
@@ -2069,6 +2098,7 @@ public sealed partial class AnalysisSession
         RefuseElementModelInSystemMode(model);
         model.AnchorRoughnessToLayerBelow();   // heal a stale roughness coupling saved by an older build
         MsaFixedKeys = null;                   // a loaded model is a new model: the last multi-sample fit's keys aren't its own
+        ApplyDataKindToNewModel(model);        // the modeling and the geometry are the data's, not the file's
         SetModel(model);
         SyncSharedParametersToAllSamples();
         NewModelLoaded?.Invoke(this, EventArgs.Empty);
@@ -2109,6 +2139,7 @@ public sealed partial class AnalysisSession
             Wavelengths = dyn.Wavelengths,
             AnglesOfIncidence = new List<double>(dyn.AnglesOfIncidence),
             LedLineshapes = dyn.LedLineshapes?.ToList(),
+            ZoneAveraged = dyn.ZoneAveraged,
             DynamicTimes = dyn.DynamicTimes,
             Psi = new List<double[]>(dyn.Psi),
             Delta = new List<double[]>(dyn.Delta),
@@ -2241,6 +2272,7 @@ public sealed partial class AnalysisSession
         CaptureSnapshot(snapshotLabel, ComputeCurrentMse(VisibleRangeSet));
         MsaFixedKeys = null;
 
+        ApplyDataKindToNewModel(built);   // the modeling and the geometry are the data's
         Model = built;
         SyncSystemChipModel();
         foreach (var s in Store.Samples)
@@ -2273,6 +2305,7 @@ public sealed partial class AnalysisSession
         Model.Layers.Clear();
         Model.RoughnessEnabled = false;
         Model.Element = null;   // a retarder or polarizer model goes too
+        Model.ResetWavelengthShift();   // set up for the model that is going: the new one starts without it
 
         // MSA samples all share one model structure, so clear every sample's model now (consistently)
         // rather than leaving siblings stale until the lazy EnsureSharedStructureAcrossSamples on the
@@ -2283,6 +2316,7 @@ public sealed partial class AnalysisSession
             s.Model.Layers.Clear();
             s.Model.RoughnessEnabled = false;
             s.Model.Element = null;
+            s.Model.ResetWavelengthShift();
         }
 
         ClearNkComparisonsSilently();
@@ -2317,10 +2351,12 @@ public sealed partial class AnalysisSession
 
         MeasuredData = sample.Data;
         Model = sample.Model;
+        bool muellerShown = FollowMeasuredMueller(notify: false);   // the Mueller views show the active sample's measurement
 
         MeasuredChanged?.Invoke(this, EventArgs.Empty);
         ModelChanged?.Invoke(this, EventArgs.Empty);
         GeneratedChanged?.Invoke(this, EventArgs.Empty);
+        if (muellerShown) NotifyMuellerSampleShown();
     }
 
     // ---- Leaving multi-sample mode -----------------------------------------
@@ -2455,8 +2491,10 @@ public sealed partial class AnalysisSession
                 MeasuredData = act.Data;
                 Model = act.Model;
             }
+            bool muellerShown = FollowMeasuredMueller(notify: false);
             MeasuredChanged?.Invoke(this, EventArgs.Empty);
             ModelChanged?.Invoke(this, EventArgs.Empty);
+            if (muellerShown) NotifyMuellerSampleShown();
         }
         else if (activeIdx > removed)
         {
@@ -2869,6 +2907,9 @@ public sealed partial class AnalysisSession
         EMAModel e => $"EMA({e.Method},{(e.IsRoughness ? "roughness" : e.IsInterfacialLayer ? "interfacial" : "film")}:" + string.Join(",",
             (e.Params?.Constituents ?? new List<EMAConstituent>()).Select(c => c == null ? "none" : c.IsVoid ? "void"
                 : c.Material == null && c.CoupledLayerIndex >= 0 ? $"layer {c.CoupledLayerIndex}" : MaterialSignature(c.Material))) + ")",
+        UniaxialModel { Biaxial: true } u => u.DifferenceMode
+            ? $"Biaxial(difference,{MaterialSignature(u.MaterialXY)})"
+            : $"Biaxial({MaterialSignature(u.MaterialXY)},{MaterialSignature(u.MaterialY ?? u.MaterialXY)},{MaterialSignature(u.MaterialZ)})",
         UniaxialModel u => u.DifferenceMode
             ? $"Uniaxial(difference,{MaterialSignature(u.MaterialXY)})"
             : $"Uniaxial({MaterialSignature(u.MaterialXY)},{MaterialSignature(u.MaterialZ)})",
@@ -3025,6 +3066,9 @@ public sealed partial class AnalysisSession
             sample.Model.DeltaOffsetEnabled = Model.DeltaOffsetEnabled;
             sample.Model.IncludeDepolarization = Model.IncludeDepolarization;
             sample.Model.LedCorrectionEnabled = Model.LedCorrectionEnabled;
+            sample.Model.MuellerModeling = Model.MuellerModeling;
+            // the wavelengths the wavelength shift applies to (its value and Fit flag follow with the parameters below)
+            sample.Model.WavelengthShiftWavelengths = new List<double>(Model.WavelengthShiftWavelengths ?? new List<double>());
 
             // Which oscillators are switched on is part of the shared dispersion model (also inside a grade, an EMA
             // constituent or a uniaxial arm).
@@ -3064,6 +3108,7 @@ public sealed partial class AnalysisSession
                 dst.Ref.CouplingExpression = src.CouplingExpression;
                 dst.Ref.Min = src.Min;
                 dst.Ref.Max = src.Max;
+                dst.Ref.Adjustment = src.Adjustment;   // how the parameter is nudged: the same in every sample
 
                 if (!src.IsMSA)
                 {
@@ -3286,7 +3331,11 @@ public sealed partial class AnalysisSession
                 && srcLs.Count == meas.Wavelengths.Length)
                 data.LedLineshapes = wls.Select(wl => LedLineshape.Interpolate(meas.Wavelengths, srcLs, wl)).ToList();
 
-            var calc = new Optimize(data, m, maxIter: 1).ComputeModel();
+            data.ZoneAveraged = meas.ZoneAveraged;
+            // The model's wavelength shift: the curve has it when every measured wavelength does (it is then the model
+            // at wavelength + shift); between chosen wavelengths there is no LED to shift, and the curve stays without it.
+            var calc = new Optimize(data, m, maxIter: 1, wavelengthShift: m.WavelengthShiftIsForAll(meas.Wavelengths.Length)).ComputeModel();
+            var elements = Optimize.MuellerElements(calc);   // the 4×4 model's whole matrix, when it ran
             foreach (var angle in data.AnglesOfIncidence)
             {
                 if (!calc.TryGetValue(angle, out var md)) continue;
@@ -3296,6 +3345,7 @@ public sealed partial class AnalysisSession
                 data.C.Add(md.Cmod);
                 data.S.Add(md.Smod);
                 data.Depolarization.Add(md.Dmod);
+                if (elements != null && elements.TryGetValue(angle, out var el)) (data.ModelMueller ??= new List<double[][]>()).Add(el);
             }
 
             return data.N.Count > 0 ? data : null;
@@ -3366,6 +3416,10 @@ public sealed partial class AnalysisSession
             }
         }
 
+        // the 4×4 model's whole matrix, when it ran (the Mueller views draw it)
+        if (Optimize.MuellerElements(modelData) is { } elements)
+            gen.ModelMueller = measured.AnglesOfIncidence.Select(a => elements.TryGetValue(a, out var el) ? el : null).ToList();
+
         // Model overlay for the bundled reflectance view channel (display only; T not modeled yet).
         if (model != null && model.Layers.Count > 0 && measured.Reflectance is { Wavelengths.Length: > 0 } refl)
         {
@@ -3433,6 +3487,9 @@ public sealed partial class AnalysisSession
         private CancellationTokenSource _linked;
 
         public OperationScope(AnalysisSession session, object token) => (_session, _token) = (session, token);
+
+        /// <summary>This scope started the session's operation (false: a call inside the running one).</summary>
+        public bool IsOuter => _token != null;
 
         /// <summary><paramref name="ct"/>, also cancelled when data arrives while the operation runs: the operation stops
         /// as its Cancel stops it, and the data loads when it has ended (<see cref="DeferLoad"/>).</summary>
@@ -3558,9 +3615,67 @@ public sealed partial class AnalysisSession
 
     // ---- Fit ------------------------------------------------------------
 
+    /// <summary>The running fit's Cancel (null: no fit runs that <see cref="CancelFit"/> stops).</summary>
+    private CancellationTokenSource _fitCancel;
+
+    /// <summary>A fit runs that <see cref="CancelFit"/> stops: one that is the session's own operation (the Fit button,
+    /// Auto-Fit after a measurement, the report's Refit). Not a fit inside a longer operation (Auto MSA, an extraction:
+    /// their own Cancel ends them) and not a System Model or element fit (they have their own).</summary>
+    public bool CanCancelFit => _fitCancel != null;
+
+    /// <summary>Raised when <see cref="CanCancelFit"/> changes, on the thread the fit's own steps run on.</summary>
+    public event EventHandler CanCancelFitChanged;
+
+    /// <summary>
+    /// Cancels the running fit (nothing when <see cref="CanCancelFit"/> is false). The fit stops within about one model
+    /// evaluation, also in the middle of a starting-value grid search; every value of every model in it goes back to what
+    /// it was before the fit, no "After fit" state and no undo step are recorded, the last fit's results stay as they were,
+    /// and <see cref="FitCancelled"/> is raised.
+    /// </summary>
+    public void CancelFit() => _fitCancel?.Cancel();
+
+    /// <summary>Raised when a fit was cancelled (<see cref="CancelFit"/>), with its outcome: not succeeded,
+    /// <see cref="FitOutcome.Cancelled"/>, and the RMSE of the model as it was and is.</summary>
+    public event EventHandler<FitOutcome> FitCancelled;
+
+    /// <summary>What a cancelled fit's outcome says.</summary>
+    public const string FitCancelledMessage = "Fit cancelled; the model is unchanged.";
+
+    /// <summary>Where a fit reports a starting-value grid search that takes longer than a moment ("Grid search for starting
+    /// values: 682,300 of 1,950,952 (Thickness1 × dA1 × dB1)"), from its worker thread; null: nowhere. The app shows it as
+    /// the fit status, so a long search reads as a search.</summary>
+    public IProgress<string> FitProgress { get; set; }
+
+    private void ReportSearch(IReadOnlyList<string> names, long done, long total) =>
+        FitProgress?.Report($"Grid search for starting values: {done:N0} of {total:N0} ({string.Join(" × ", names.Select(CompactParameterName))})");
+
+    /// <summary><see cref="CanCancelFit"/> for the fit that holds it; disposing ends it.</summary>
+    private sealed class FitCancelScope : IDisposable
+    {
+        private readonly AnalysisSession _session;
+        private readonly CancellationTokenSource _source = new();
+
+        public FitCancelScope(AnalysisSession session)
+        {
+            _session = session;
+            session._fitCancel = _source;
+            session.CanCancelFitChanged?.Invoke(session, EventArgs.Empty);
+        }
+
+        public CancellationToken Token => _source.Token;
+
+        public void Dispose()
+        {
+            if (!ReferenceEquals(_session._fitCancel, _source)) return;
+            _session._fitCancel = null;   // not disposed: a Cancel that arrives now finds no fit, or a source nothing listens to
+            _session.CanCancelFitChanged?.Invoke(_session, EventArgs.Empty);
+        }
+    }
+
     /// <param name="visibleMinWl">The fit window (nm); with none given, the analysis window (<see cref="VisibleRangeMin"/>,
     /// <see cref="VisibleRangeMax"/>), as the Fit button passes it.</param>
-    /// <param name="ct">Checked between the passes: a cancelled fit keeps the passes done.</param>
+    /// <param name="ct">Checked between the passes: a fit stopped this way keeps the passes done. (The user's Cancel is
+    /// <see cref="CancelFit"/>: it stops the fit at once and keeps nothing.)</param>
     public async Task<FitOutcome> FitAsync(double visibleMinWl = double.NaN, double visibleMaxWl = double.NaN,
         CancellationToken ct = default)
     {
@@ -3589,7 +3704,8 @@ public sealed partial class AnalysisSession
         EnsureBoundsIncludeValues(Model);
         foreach (var s in Store.Samples) EnsureBoundsIncludeValues(s.Model);
 
-        CaptureSnapshot("Before fit", ComputeCurrentMse(useRange));
+        double mseBefore = ComputeCurrentMse(useRange);
+        CaptureSnapshot("Before fit", mseBefore);
 
         // Every pass fits the same data and model: data loaded meanwhile (or a second sample appended) waits for the
         // next fit instead of switching the passes to another path halfway.
@@ -3621,6 +3737,25 @@ public sealed partial class AnalysisSession
         const int MaxPasses = 5;
         const double RelTol = 0.002;
         double prevMse = double.NaN;
+
+        // The user's Cancel (CancelFit), for a fit that is the session's own operation. It stops the fit within about one
+        // model evaluation, and every value of every model in the fit goes back to what it is here: after the samples were
+        // aligned, before the first pass. (A fit inside a longer operation is stopped by that operation's ct, between the
+        // passes, and keeps the passes done.)
+        using var userCancel = op.IsOuter ? new FitCancelScope(this) : null;
+        var cancel = userCancel?.Token ?? default;
+        Dictionary<Parameter, double> valuesBefore = null;
+        if (userCancel != null)
+        {
+            valuesBefore = new Dictionary<Parameter, double>(ReferenceEqualityComparer.Instance);
+            foreach (var m in (storeSamples?.Select(s => s.Model) ?? Enumerable.Empty<ModelObject>()).Append(model))
+            {
+                if (m == null) continue;
+                foreach (var fp in Optimize.CollectAllParamsForModel(m).Values) valuesBefore[fp.Ref] = fp.Ref.Value;
+            }
+        }
+        bool cancelled = false;
+
         try
         {
             for (int pass = 0; pass < MaxPasses; pass++)
@@ -3629,8 +3764,9 @@ public sealed partial class AnalysisSession
                 if (msaPath)
                 {
                     var msa = JointFit(storeSamples, fitSamples, maxIter: 60, useRange: useRange);
+                    msa.SearchReport = (done, total) => ReportSearch(msa.LastSearchedNames, done, total);
                     bool grid = pass == 0;   // grid search only on the first pass, as below
-                    var result = await Task.Run(() => msa.RunFit(gridSearchStart: grid));
+                    var result = await Task.Run(() => msa.RunFit(gridSearchStart: grid, ct: cancel));
                     outcome = new FitOutcome(true, result.Item2, result.Item1.Select(kv => (kv.Key, kv.Value)).ToList(),
                         msa.LastFitErrors, msa.LastPerSampleMse);
                     lastMsa = msa;
@@ -3641,14 +3777,19 @@ public sealed partial class AnalysisSession
                     // model; the offset is an ordinary LM fit parameter (enabled via its Fit flag), so there
                     // is no separate absolute-angle search here.
                     var opt = new Optimize(data, model, maxIter: 100, useRangeFilter: useRange);
+                    opt.SearchReport = (done, total) => ReportSearch(opt.LastSearchedNames, done, total);
                     // Grid search only on the FIRST pass; later passes LM-refine from it (no re-search).
-                    var result = await Task.Run(() => opt.RunFit(gridSearchStart: pass == 0));
+                    var result = await Task.Run(() => opt.RunFit(gridSearchStart: pass == 0, ct: cancel));
                     outcome = new FitOutcome(true, result.Item2, result.Item1.Select(kv => (kv.Key, kv.Value)).ToList(), opt.LastFitErrors);
                 }
 
                 if (double.IsFinite(prevMse) && !(outcome.Mse < prevMse * (1 - RelTol))) break;
                 prevMse = outcome.Mse;
             }
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            cancelled = true;
         }
         catch (Exception ex)
         {
@@ -3662,6 +3803,22 @@ public sealed partial class AnalysisSession
             await GenerateAsync();
             FitCompleted?.Invoke(this, failed);
             return failed;
+        }
+
+        // Cancelled (in a pass, between two, or as the last one ended): nothing of the fit is kept. The values from before
+        // the first pass, no "After fit", no undo step (the next edit isn't the fit's), the last fit's results as they were.
+        if (cancelled || cancel.IsCancellationRequested)
+        {
+            foreach (var kv in valuesBefore) kv.Key.SetValueSilently(kv.Value);
+            _pendingUndoLabel = null;
+            RelabelLatestSnapshot("Before fit", "Fit cancelled");   // the state the fit started from, which is the state now
+            AppendStepLogRaw("Fit cancelled", mseBefore, JsonConvert.SerializeObject(Model, ModelJsonSettings));
+            var stopped = new FitOutcome(false, mseBefore, Array.Empty<(string, double)>()) { Message = FitCancelledMessage, Cancelled = true };
+            NotifyParameterValuesChanged();
+            ModelChanged?.Invoke(this, EventArgs.Empty);
+            await GenerateAsync();
+            FitCancelled?.Invoke(this, stopped);
+            return stopped;
         }
 
         if (lastMsa?.DroppedSharedGroups is { Count: > 0 } dropped)
@@ -7107,6 +7264,9 @@ public sealed partial class AnalysisSession
             case "AngleOffset":
                 if (apply) Reset(m.AngleOffsetDeg, 0);
                 return "reset the angle offset to 0";
+            case "WavelengthShift":
+                if (apply) Reset(m.WavelengthShiftNm, 0);
+                return "reset the wavelength shift to 0";
             case "DeltaOffset1":
             case "DeltaOffset2":
                 if (apply) Reset(key == "DeltaOffset1" ? m.DeltaOffset1 : m.DeltaOffset2, 0);
@@ -7199,6 +7359,7 @@ public sealed partial class AnalysisSession
         var inner = mat switch
         {
             GradedModel g => new[] { g.Inner },
+            UniaxialModel { Biaxial: true } u => new[] { u.MaterialXY, u.MaterialY, u.MaterialZ },
             UniaxialModel u => new[] { u.MaterialXY, u.MaterialZ },
             EMAModel e => e.Params.Constituents.Select(c => c.Material).ToArray(),
             _ => Array.Empty<IMaterialModel>(),
@@ -8179,10 +8340,12 @@ public sealed partial class AnalysisSession
         bool savedSpread = Model.AngleSpreadEnabled;
         bool savedBackside = Model.IncludeBacksideReflection;
         bool savedDepol = Model.IncludeDepolarization;
+        bool savedMueller = Model.MuellerModeling;   // the extraction fits N, C, S
         Model.ThicknessNonUniformityEnabled = false;
         Model.AngleSpreadEnabled = false;
         Model.IncludeBacksideReflection = false;
         Model.IncludeDepolarization = false;
+        Model.MuellerModeling = false;
 
         try
         {
@@ -8243,6 +8406,7 @@ public sealed partial class AnalysisSession
             Model.AngleSpreadEnabled = savedSpread;
             Model.IncludeBacksideReflection = savedBackside;
             Model.IncludeDepolarization = savedDepol;
+            Model.MuellerModeling = savedMueller;
             RestoreFitConfigOutsideLayer(userFit, layerIndex);
         }
 
@@ -8576,10 +8740,12 @@ public sealed partial class AnalysisSession
         bool savedSpread = Model.AngleSpreadEnabled;
         bool savedBackside = Model.IncludeBacksideReflection;
         bool savedDepol = Model.IncludeDepolarization;
+        bool savedMueller = Model.MuellerModeling;   // the extraction fits N, C, S
         Model.ThicknessNonUniformityEnabled = false;
         Model.AngleSpreadEnabled = false;
         Model.IncludeBacksideReflection = false;
         Model.IncludeDepolarization = false;
+        Model.MuellerModeling = false;
 
         try
         {
@@ -8724,6 +8890,7 @@ public sealed partial class AnalysisSession
             Model.AngleSpreadEnabled = savedSpread;
             Model.IncludeBacksideReflection = savedBackside;
             Model.IncludeDepolarization = savedDepol;
+            Model.MuellerModeling = savedMueller;
             _transparentKZeroWls = null;   // don't leak the hold-k=0 set into later interactive extractions
             RestoreFitConfigOutsideLayer(userFit, layerIndex);
         }
@@ -8772,10 +8939,12 @@ public sealed partial class AnalysisSession
         bool savedSpread = Model.AngleSpreadEnabled;
         bool savedBackside = Model.IncludeBacksideReflection;
         bool savedDepol = Model.IncludeDepolarization;
+        bool savedMueller = Model.MuellerModeling;   // the extraction fits N, C, S
         Model.ThicknessNonUniformityEnabled = false;
         Model.AngleSpreadEnabled = false;
         Model.IncludeBacksideReflection = false;
         Model.IncludeDepolarization = false;
+        Model.MuellerModeling = false;
 
         try
         {
@@ -9045,6 +9214,7 @@ public sealed partial class AnalysisSession
             Model.AngleSpreadEnabled = savedSpread;
             Model.IncludeBacksideReflection = savedBackside;
             Model.IncludeDepolarization = savedDepol;
+            Model.MuellerModeling = savedMueller;
             RestoreFitConfigOutsideLayer(userFit, layerIndex);
         }
 
@@ -10219,6 +10389,7 @@ public sealed partial class AnalysisSession
                 m.AngleSpreadEnabled = false;
                 m.IncludeBacksideReflection = false;
                 m.IncludeDepolarization = false;
+                m.MuellerModeling = false;
             }
             extras.Add((s.Data, m));
         }
@@ -10819,6 +10990,7 @@ public sealed partial class AnalysisSession
         BSplineModel => "B-Spline",
         EMAModel => "EMA",
         GradedModel => "Graded",
+        UniaxialModel { Biaxial: true } => "Biaxial",
         UniaxialModel => "Uniaxial",
         VoidModel => "Void",
         TabulatedModel => "Tabulated",
@@ -11198,15 +11370,17 @@ public sealed partial class AnalysisSession
         string layerName = Model.Layers[idx].Name;
         try
         {
-            // Uniaxial layers can be plotted as an XY+Z overlay, or a single direction on request.
+            // Anisotropic layers can be plotted as an overlay of every direction (XY and Z; X, Y and Z when biaxial),
+            // or a single direction on request.
             if (material is UniaxialModel uni)
             {
                 (double[] n, double[] k) Ordinary(double[] w) { var (a, b, _) = uni.CalculateOpticalConstants(w); return (a, b); }
                 (double[] n, double[] k) Extraordinary(double[] w) { var (a, b, _) = uni.CalculateExtraordinaryOpticalConstants(w); return (a, b); }
+                (double[] n, double[] k) AlongY(double[] w) { var (a, b, _) = uni.CalculateYOpticalConstants(w); return (a, b); }
                 if (OpticalPropertiesAxis == OpticalAxis.XY)
                 {
                     var (nx, kx, _) = uni.CalculateOpticalConstants(wl);
-                    RefractiveIndex = new RefractiveIndexData((double[])wl.Clone(), nx, kx) { LayerLabel = $"{layerName} (XY)" };
+                    RefractiveIndex = new RefractiveIndexData((double[])wl.Clone(), nx, kx) { LayerLabel = $"{layerName} ({(uni.Biaxial ? "X" : "XY")})" };
                     AttachDataPoints(RefractiveIndex, dataWl, Ordinary);
                 }
                 else if (OpticalPropertiesAxis == OpticalAxis.Z)
@@ -11215,16 +11389,24 @@ public sealed partial class AnalysisSession
                     RefractiveIndex = new RefractiveIndexData((double[])wl.Clone(), nz1, kz1) { LayerLabel = $"{layerName} (Z)" };
                     AttachDataPoints(RefractiveIndex, dataWl, Extraordinary);
                 }
+                else if (OpticalPropertiesAxis == OpticalAxis.Y && uni.Biaxial)
+                {
+                    var (ny1, ky1, _) = uni.CalculateYOpticalConstants(wl);
+                    RefractiveIndex = new RefractiveIndexData((double[])wl.Clone(), ny1, ky1) { LayerLabel = $"{layerName} (Y)" };
+                    AttachDataPoints(RefractiveIndex, dataWl, AlongY);
+                }
                 else
                 {
                     var (n0, k0, _) = uni.CalculateOpticalConstants(wl);
                     var (nz, kz, _) = uni.CalculateExtraordinaryOpticalConstants(wl);
-                    RefractiveIndex = new RefractiveIndexData((double[])wl.Clone(), n0, k0)
+                    var all = new RefractiveIndexData((double[])wl.Clone(), n0, k0)
                     {
                         LayerLabel = layerName,
                         NZ = nz,
                         KZ = kz,
                     };
+                    if (uni.Biaxial) (all.NY, all.KY, _) = uni.CalculateYOpticalConstants(wl);
+                    RefractiveIndex = all;
                     AttachDataPoints(RefractiveIndex, dataWl, Ordinary);
                 }
 
@@ -11530,6 +11712,7 @@ public sealed partial class AnalysisSession
             AnglesOfIncidence = new List<double>(angles),
             SelectedAngles = new List<double>(angles),
             LedLineshapes = data.LedLineshapes,
+            ZoneAveraged = data.ZoneAveraged,
             Psi = new List<double[]> { At(data.Psi) },
             Delta = new List<double[]> { At(data.Delta) },
             N = new List<double[]> { At(data.N) },
@@ -11556,17 +11739,23 @@ public sealed partial class AnalysisSession
         if (Model == null || Model.Layers.Count == 0 || wavelengthsNm == null || wavelengthsNm.Length == 0)
             return string.Empty;
 
-        // As the n/k plot computes them: through the stack (a coupled layer or the EMA roughness reads its target), a
-        // uniaxial layer by the direction plotted (both: the ordinary, then the extraordinary columns).
+        // As the n/k plot computes them: through the stack (a coupled layer or the EMA roughness reads its target), an
+        // anisotropic layer by the direction plotted (all of them: the ordinary, then the extraordinary columns; a
+        // biaxial layer's X, Y, then Z).
         int idx = OpticalLayerIndex();
-        double[] n, k, nz = null, kz = null;
+        double[] n, k, nz = null, kz = null, ny = null, ky = null;
         try
         {
             if (Model.Layers[idx].Material is UniaxialModel uni)
             {
                 if (OpticalPropertiesAxis == OpticalAxis.Z) (n, k, _) = uni.CalculateExtraordinaryOpticalConstants(wavelengthsNm);
+                else if (OpticalPropertiesAxis == OpticalAxis.Y && uni.Biaxial) (n, k, _) = uni.CalculateYOpticalConstants(wavelengthsNm);
                 else (n, k, _) = uni.CalculateOpticalConstants(wavelengthsNm);
-                if (OpticalPropertiesAxis == OpticalAxis.Both) (nz, kz, _) = uni.CalculateExtraordinaryOpticalConstants(wavelengthsNm);
+                if (OpticalPropertiesAxis == OpticalAxis.Both || (OpticalPropertiesAxis == OpticalAxis.Y && !uni.Biaxial))
+                {
+                    (nz, kz, _) = uni.CalculateExtraordinaryOpticalConstants(wavelengthsNm);
+                    if (uni.Biaxial) (ny, ky, _) = uni.CalculateYOpticalConstants(wavelengthsNm);
+                }
             }
             else
             {
@@ -11582,11 +11771,15 @@ public sealed partial class AnalysisSession
 
         var (primary, secondary) = Services.UnitConverter.OpticalToDisplay(n, k);
         var (primaryZ, secondaryZ) = nz != null ? Services.UnitConverter.OpticalToDisplay(nz, kz) : (null, null);
+        var (primaryY, secondaryY) = ny != null ? Services.UnitConverter.OpticalToDisplay(ny, ky) : (null, null);
 
         var sb = new System.Text.StringBuilder();
         sb.Append("Wavelength_").Append(Services.UnitConverter.WavelengthSuffix)
           .Append('\t').Append(Services.UnitConverter.PrimaryOpticalLabel)
           .Append('\t').Append(Services.UnitConverter.SecondaryOpticalLabel);
+        if (primaryY != null)
+            sb.Append('\t').Append(Services.UnitConverter.PrimaryOpticalLabel).Append(" (Y)")
+              .Append('\t').Append(Services.UnitConverter.SecondaryOpticalLabel).Append(" (Y)");
         if (primaryZ != null)
             sb.Append('\t').Append(Services.UnitConverter.PrimaryOpticalLabel).Append(" (Z)")
               .Append('\t').Append(Services.UnitConverter.SecondaryOpticalLabel).Append(" (Z)");
@@ -11598,6 +11791,9 @@ public sealed partial class AnalysisSession
             sb.Append(wlDisp.ToString("G", System.Globalization.CultureInfo.InvariantCulture))
               .Append('\t').Append(Services.UnitConverter.Format(primary[i]))
               .Append('\t').Append(Services.UnitConverter.Format(secondary[i]));
+            if (primaryY != null)
+                sb.Append('\t').Append(Services.UnitConverter.Format(primaryY[i]))
+                  .Append('\t').Append(Services.UnitConverter.Format(secondaryY[i]));
             if (primaryZ != null)
                 sb.Append('\t').Append(Services.UnitConverter.Format(primaryZ[i]))
                   .Append('\t').Append(Services.UnitConverter.Format(secondaryZ[i]));
@@ -11671,6 +11867,8 @@ public sealed partial class AnalysisSession
             LastFitParameters = _lastOutcome?.Parameters.Select(p => new ProjectParam { Name = p.Name, Value = p.Value }).ToList() ?? new(),
             MsaHistory = MsaHistory.ToList(),
             MuellerText = CurrentMueller != null ? MuellerFile.Write(CurrentMueller) : null,   // the matrix, not only its N, C, S
+            BacksideBeforeStraightThrough = _beforeStraightThrough?.Backside,
+            TransmissionBeforeStraightThrough = _beforeStraightThrough?.Transmission,
         };
 
         if (IsSystemMode)
@@ -11687,6 +11885,7 @@ public sealed partial class AnalysisSession
                     IsSelected = s.IsSelected,
                     DataType = s.DataType,
                     Data = s.Data,
+                    MuellerText = s.Data?.Mueller != null ? MuellerFile.Write(s.Data.Mueller) : null,   // the data don't save their matrix
                     Intensity = s.Intensity,
                     ModelJson = JsonConvert.SerializeObject(s.Model ?? new ModelObject(), ModelJsonSettings),
                     IncludeInFit = s.IncludeInFit,
@@ -11757,7 +11956,11 @@ public sealed partial class AnalysisSession
             {
                 var s = project.Samples[i];
                 if (s.DataType == SampleDataType.Ellipsometry)
+                {
+                    // a Mueller matrix measurement's N, C, S get their matrix back (a fit to its elements needs it)
+                    if (s.Data != null && !string.IsNullOrEmpty(s.MuellerText)) MuellerFile.Parse(s.MuellerText)?.Relink(s.Data);
                     Store.AddSample(s.Data, s.FileName ?? s.Label ?? string.Empty, models[i]);
+                }
                 else
                     Store.AddIntensitySample(s.Intensity, s.FileName ?? s.Label ?? string.Empty, models[i]);
 
@@ -11801,7 +12004,9 @@ public sealed partial class AnalysisSession
             VisibleRangeMax = range.MaxWavelength;
         }
 
-        // A Mueller matrix measurement comes back with its matrix view (its N, C, S are the project's data).
+        // A Mueller matrix measurement comes back with its matrix view (its N, C, S are the project's data): in a
+        // multi-sample project the active sample's (each sample brought its own, above).
+        mueller = MeasuredData?.Mueller ?? mueller;
         if (mueller != null)
         {
             _muellerModelChoice = null;
@@ -11809,7 +12014,14 @@ public sealed partial class AnalysisSession
             MuellerWaveplateFit = null;
             MuellerWaveplateAxisDispersion = false;
             CurrentMueller = mueller;
+            if (MeasuredData is { Mueller: null }) mueller.Relink(MeasuredData);   // its N, C, S get their matrix back
         }
+
+        // The project's modeling and geometry are its own: what its model says is the choice for its kind of data.
+        _dataIsMueller = MeasuredData != null ? MeasuredData.Mueller != null : null;
+        _modelingChoice = _dataIsMueller is { } kind && Model.MuellerModeling != kind ? Model.MuellerModeling : null;
+        _beforeStraightThrough = MeasuredData?.Mueller is { IsStraightThrough: true } && project.BacksideBeforeStraightThrough is { } backside
+            ? (backside, project.TransmissionBeforeStraightThrough ?? false) : null;
 
         MeasuredChanged?.Invoke(this, EventArgs.Empty);
         ModelChanged?.Invoke(this, EventArgs.Empty);

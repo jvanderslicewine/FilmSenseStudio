@@ -1,10 +1,11 @@
+using System;
+
 namespace FilmSenseStudio.Services;
 
 /// <summary>
-/// Global multiplier for parameter mouse-wheel / arrow-key scroll steps. Set by the "Parameter
-/// adjustment" slider in the Edit Parameter dialog and applied to the inline parameter scroll in
-/// the Analysis panel, so EVERY modifier step (Shift, Ctrl+Shift, Alt+Shift) scales by the same
-/// factor. Session-global (in memory); default 1 = no change.
+/// The positions of the "Parameter adjustment" slider in the Edit Parameter dialog. The slider sets the parameter's own
+/// <see cref="FilmSenseStudio.Model.Parameter.Adjustment"/>: a multiplier on that parameter's wheel / arrow-key step,
+/// so every modifier step (Shift, Ctrl+Shift, Alt+Shift) of that one parameter scales by it. Default 1 = no change.
 /// </summary>
 public static class ScrollSensitivity
 {
@@ -14,6 +15,13 @@ public static class ScrollSensitivity
     /// <summary>Default slider index — the middle position, 1.0 (no scaling).</summary>
     public const int DefaultIndex = 2;
 
-    /// <summary>Current multiplier applied on top of each control's base scroll step.</summary>
-    public static double Multiplier { get; set; } = 1.0;
+    /// <summary>The slider position that shows a multiplier: the nearest of <see cref="Steps"/> (as a ratio).</summary>
+    public static int IndexOf(double multiplier)
+    {
+        if (!(multiplier > 0) || !double.IsFinite(multiplier)) return DefaultIndex;
+        int best = DefaultIndex;
+        for (int i = 0; i < Steps.Length; i++)
+            if (Math.Abs(Math.Log(multiplier / Steps[i])) < Math.Abs(Math.Log(multiplier / Steps[best]))) best = i;
+        return best;
+    }
 }

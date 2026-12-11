@@ -277,6 +277,7 @@ public sealed class MapData
             Depolarization = new List<double[]> { depol },
             LedLineshapes = LedLineshapes,
             HasDelta = HasDelta,
+            ZoneAveraged = ZoneAveraged,
         };
 
         // Psi/Delta/Intensity maps carry a per-point intensity spectrum; expose it as the bundled

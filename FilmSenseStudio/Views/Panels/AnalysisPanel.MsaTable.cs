@@ -359,7 +359,7 @@ public sealed partial class AnalysisPanel
             int delta = e.GetCurrentPoint(cell).Properties.MouseWheelDelta;
             if (delta == 0) return;
             double step = p.Unit == "%" ? 0.1 : 0.01;
-            double v = p.Value + Math.Sign(delta) * mult * step * Services.ScrollSensitivity.Multiplier;
+            double v = p.Value + Math.Sign(delta) * mult * step * p.Adjustment;
             p.Value = Math.Clamp(v, Math.Min(p.Min, p.Max), Math.Max(p.Min, p.Max));
             value.Text = p.Value.ToString("G6", CultureInfo.CurrentCulture);
             _vm.RefreshAfterExternalEdit();
@@ -371,7 +371,7 @@ public sealed partial class AnalysisPanel
             try
             {
                 if (coupled) ShowCouplingFlyout(cell, (p, AfterMsaTableEdit));
-                else await EditParameterAsync(p, AfterMsaTableEdit, anchor: cell);
+                else await EditParameterAsync(p, AfterMsaTableEdit, anchor: cell, key: key);
             }
             catch (Exception ex) { Services.AppLog.Error("Opening an MSA value's settings failed", ex); }
         };

@@ -25,6 +25,25 @@
             <Setter Property="FontSize" Value="13" />
             <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
         </Style>
+        <!--  The X in the top right corner of the Signal Display and of Motor Movement: it closes the flyout
+              (FlyoutClose_Click). It reaches 8 px into the flyout's own padding, so it sits in the corner and takes
+              little room beside the title. (A glyph string, not a FontIcon: an element in a Style setter is one
+              shared instance and cannot sit in more than one button.)  -->
+        <Style x:Key="FlyoutCloseButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Margin" Value="0,-8,-8,0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontFamily" Value="{ThemeResource SymbolThemeFontFamily}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Content" Value="&#xE711;" />
+            <Setter Property="ToolTipService.ToolTip" Value="Close" />
+            <Setter Property="AutomationProperties.Name" Value="Close" />
+        </Style>
     </UserControl.Resources>
 
     <!--  Status line (top) · scrollable measurement controls · System Calibration pinned at the bottom.  -->
@@ -441,6 +460,7 @@
                                 </StackPanel>
                                 <Button.Flyout>
                                     <Flyout
+                                        x:Name="RealTimeSignalFlyout"
                                         Closed="SignalFlyout_Closed"
                                         Opening="SignalFlyout_Opening"
                                         Placement="RightEdgeAlignedBottom">
@@ -451,11 +471,15 @@
                                             </Style>
                                         </Flyout.FlyoutPresenterStyle>
                                         <StackPanel Spacing="8">
-                                            <TextBlock
-                                                HorizontalAlignment="Center"
-                                                FontSize="20"
-                                                FontWeight="SemiBold"
-                                                Text="Signal Display" />
+                                            <!--  The title, and the X that closes the display (a click outside it or Esc closes it too)  -->
+                                            <Grid>
+                                                <TextBlock
+                                                    HorizontalAlignment="Center"
+                                                    FontSize="20"
+                                                    FontWeight="SemiBold"
+                                                    Text="Signal Display" />
+                                                <Button Click="FlyoutClose_Click" Style="{StaticResource FlyoutCloseButtonStyle}" />
+                                            </Grid>
                                             <local:SignalDisplayPanel
                                                 x:Name="RealTimeSignalPanel"
                                                 Width="940"
@@ -599,6 +623,7 @@
                                     </StackPanel>
                                     <Button.Flyout>
                                         <Flyout
+                                            x:Name="SignalFlyout"
                                             Closed="SignalFlyout_Closed"
                                             Opening="SignalFlyout_Opening"
                                             Placement="RightEdgeAlignedBottom">
@@ -609,11 +634,15 @@
                                                 </Style>
                                             </Flyout.FlyoutPresenterStyle>
                                             <StackPanel Spacing="8">
-                                                <TextBlock
-                                                    HorizontalAlignment="Center"
-                                                    FontSize="20"
-                                                    FontWeight="SemiBold"
-                                                    Text="Signal Display" />
+                                                <!--  The title, and the X that closes the display (a click outside it or Esc closes it too)  -->
+                                                <Grid>
+                                                    <TextBlock
+                                                        HorizontalAlignment="Center"
+                                                        FontSize="20"
+                                                        FontWeight="SemiBold"
+                                                        Text="Signal Display" />
+                                                    <Button Click="FlyoutClose_Click" Style="{StaticResource FlyoutCloseButtonStyle}" />
+                                                </Grid>
                                                 <local:SignalDisplayPanel
                                                     x:Name="SignalPanel"
                                                     Width="940"
@@ -839,8 +868,22 @@
                         <TextBlock Text="Motor Movement" />
                     </StackPanel>
                     <Button.Flyout>
-                        <Flyout Closed="MotorFlyout_Closed" Opening="MotorFlyout_Opening" Placement="Top">
+                        <Flyout
+                            x:Name="MotorFlyout"
+                            Closed="MotorFlyout_Closed"
+                            Opening="MotorFlyout_Opening"
+                            Placement="Top">
                             <StackPanel Width="270" Spacing="10">
+                                <!--  The title, and the X that closes it (a click outside it or Esc closes it too)  -->
+                                <Grid>
+                                    <TextBlock
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        FontSize="16"
+                                        FontWeight="SemiBold"
+                                        Text="Motor Movement" />
+                                    <Button Click="FlyoutClose_Click" Style="{StaticResource FlyoutCloseButtonStyle}" />
+                                </Grid>
                                 <!--  The live signal while this is open (live alignment runs for it): the bare numbers of the
                                       Signal Display. DataContext = the MeasurementViewModel (set as it opens).  -->
                                 <Grid
@@ -864,7 +907,7 @@
                                     <TextBlock
                                         Grid.Row="1"
                                         Style="{StaticResource FieldLabelStyle}"
-                                        Text="Angle"
+                                        Text="{Binding AngleLabel}"
                                         Visibility="{Binding HasAngleDetector, Converter={StaticResource BoolToVisibilityConverter}}" />
                                     <TextBlock
                                         Grid.Row="1"

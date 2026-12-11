@@ -54,8 +54,9 @@ public sealed class ParamRowViewModel : ObservableObject
     public bool IsInteger => Param.Name == "Slices";
 
     /// <summary>NumberBox SmallChange: 1 for integer rows, the fine default otherwise.</summary>
-    /// <summary>One wheel nudge: a percentage (a graded layer's %Inhomog, %Top, %Bottom) moves 10x faster than other values.</summary>
-    public double SmallStep => IsInteger ? 1.0 : Param.Unit == "%" ? 0.1 : 0.01;
+    /// <summary>One wheel nudge: a percentage (a graded layer's %Inhomog, %Top, %Bottom) and an angle (an anisotropic
+    /// layer's orientation) move 10x faster than other values.</summary>
+    public double SmallStep => IsInteger ? 1.0 : Param.Unit is "%" or "°" ? 0.1 : 0.01;
 
     /// <summary>MSA designation is only meaningful when multiple (appended) samples are loaded.</summary>
     public bool ShowMsa => Services.AppServices.Analysis.IsMultiSample;

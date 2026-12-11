@@ -347,26 +347,17 @@
                     IsSelected="True"
                     Text="Spectral / Trajectory" />
                 <SelectorBarItem x:Name="TabNk" Text="Optical Properties (n / k)" />
+                <!-- The tabs below are in the bar only while they have something to show: the panel takes them out of
+                     Items and puts them back (SetTabShown in GraphsPanel.xaml.cs). Never collapse a tab instead: the
+                     bar's virtualizing list then leaves out the tabs behind it. -->
                 <SelectorBarItem x:Name="TabDynamic" Text="Dynamic" />
-                <SelectorBarItem
-                    x:Name="TabMap"
-                    Text="Map"
-                    Visibility="Collapsed" />
+                <SelectorBarItem x:Name="TabMap" Text="Map" />
                 <!-- System Model mode only: the system matrix and its inverse -->
-                <SelectorBarItem
-                    x:Name="TabMatrix"
-                    Text="Matrix"
-                    Visibility="Collapsed" />
+                <SelectorBarItem x:Name="TabMatrix" Text="Matrix" />
                 <!-- A Mueller matrix measurement: its matrix (no analysis) -->
-                <SelectorBarItem
-                    x:Name="TabMueller"
-                    Text="Mueller Matrix"
-                    Visibility="Collapsed" />
+                <SelectorBarItem x:Name="TabMueller" Text="Mueller Matrix" />
                 <!-- A retarder or polarizer model: its terms vs wavelength (GraphsPanel.Element.cs) -->
-                <SelectorBarItem
-                    x:Name="TabElement"
-                    Text="Retarder"
-                    Visibility="Collapsed" />
+                <SelectorBarItem x:Name="TabElement" Text="Retarder" />
             </SelectorBar>
             <TextBlock
                 x:Name="FileNameText"

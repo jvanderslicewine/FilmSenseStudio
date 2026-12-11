@@ -29,7 +29,7 @@ public static class ScanPatternFile
         var pts = ScanPatternGenerator.Generate(p);
         if (ScanPatternGenerator.ByTotal(p, out _))
         {
-            // The instrument has no grid set by its number of points: it takes the points themselves.
+            // The instrument has no pattern set by its number of points (and no sunflower): it takes the points themselves.
             var q = p.Clone();
             q.TotalPoints = null;
             q.Pattern = MapPatternType.DiscretePoints;

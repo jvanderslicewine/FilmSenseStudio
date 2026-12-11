@@ -37,9 +37,9 @@ namespace FilmSenseStudio.Optimization;
 /// The transparent region - where the reference eps-2 is ~0 - is left empty because no bump rises
 /// above the noise floor there.
 ///
-/// Shared by the dispersion editor's "Auto Oscillator" button and the nk-refinement pipeline; it
-/// operates purely on arrays (the supplied background is left untouched - eps-2 depends only on the
-/// oscillators).
+/// Used by the nk-refinement pipeline (the dispersion editor's Auto Osc button runs on
+/// <see cref="DispersionFitter.AutoBuild"/>); it operates purely on arrays (the supplied background is left
+/// untouched - eps-2 depends only on the oscillators).
 /// </summary>
 internal static class AutoOscillatorBuilder
 {

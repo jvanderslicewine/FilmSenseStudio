@@ -79,8 +79,9 @@ public partial class Optimize
         double aS = Math.Exp(4.0 * Math.PI * (nSub * cosSubS).Imaginary * dSub / wvl);
         double aP = Math.Exp(4.0 * Math.PI * (nSub * cosSubP).Imaginary * dSub / wvl);
         double singlePassRetardation = (2.0 * Math.PI * dSub / wvl) * (nSub * (cosSubP - cosSubS)).Real;
-        Complex gPassPS = Math.Sqrt(aP * aS) * Complex.Exp(Complex.ImaginaryOne * singlePassRetardation);
-        Complex gRoundPS = (aP * aS) * Complex.Exp(Complex.ImaginaryOne * 2.0 * singlePassRetardation);
+        // e^(−i·retardation): a wave advances as e^(−iβ) (see ComputeCoherency)
+        Complex gPassPS = Math.Sqrt(aP * aS) * Complex.Exp(-Complex.ImaginaryOne * singlePassRetardation);
+        Complex gRoundPS = (aP * aS) * Complex.Exp(-Complex.ImaginaryOne * 2.0 * singlePassRetardation);
 
         Complex fwdP = tfP * tbP, fwdS = tfS * tbS;
         double fwdP2 = fwdP.Real * fwdP.Real + fwdP.Imaginary * fwdP.Imaginary;

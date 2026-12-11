@@ -153,6 +153,7 @@ public sealed partial class MeasurementViewModel : ObservableObject
     // a stage move has stopped it.
     private int _liveSignalWanted;
     private bool _liveSignalStarted;   // live alignment was started for them (not by the user's Live Align)
+    private bool _liveSignalResuming;  // inside ResumeLiveSignal's own start of it: the last measurement's note stays
     private DispatcherQueueTimer? _liveSignalTimer;
 
     /// <summary>A view showing the live signal opened (<paramref name="on"/>) or closed.</summary>
@@ -193,13 +194,19 @@ public sealed partial class MeasurementViewModel : ObservableObject
             return;
         }
         _liveSignalStarted = true;
-        IsAligning = true;
+        _liveSignalResuming = true;
+        try { IsAligning = true; }
+        finally { _liveSignalResuming = false; }
     }
 
     // ---- Angle Detector (the front-align detector: senses the angle of incidence / sample tilt) ----
     // Units with the detector report it with every v2 alignment reading. A two-channel (Y-only) detector
     // gives a unitless value in about ±0.9; a four-quadrant one gives X and Y beam angles in degrees.
+    // From firmware 9.25 the reading also carries the angle of incidence the instrument works out from it (the angle
+    // a measurement taken now reports). On a Y-only unit the readouts show that angle, named AOI, in place of the
+    // unitless number.
     private double _angleDetectorX, _angleDetectorY;
+    private double? _angleOfIncidence;   // null: not reported (older firmware), or no signal in this reading
     private bool _angleDetectorReading;
     private bool? _hasAngleDetector;   // per connection: null = not asked yet (cmd 60 bit 14)
 
@@ -209,7 +216,25 @@ public sealed partial class MeasurementViewModel : ObservableObject
     /// <summary>A Y-only detector reports FrontX as exactly 0 (FS-API cap bit 3 says so on newer firmware).</summary>
     private bool AngleDetectorYOnly => (_api.Api2Info?.Capabilities & 8) != 0 || _angleDetectorX == 0;
 
+    /// <summary>The readouts show the angle of incidence: the instrument gives it with each reading (firmware 9.25)
+    /// and the detector is the Y-only one.</summary>
+    private bool ShowsAngleOfIncidence => _api.Api2Info?.ReportsAlignAngle == true && AngleDetectorYOnly;
+
+    private string AngleOfIncidenceText => _angleOfIncidence is { } aoi ? $"{aoi:0.000}°" : "—";
+
+    /// <summary>The name of the angle readout in the Signal Display and Motor Movement.</summary>
+    public string AngleLabel => ShowsAngleOfIncidence ? "AOI" : "Angle";
+
+    /// <summary>Its name in the alignment monitor, and the tooltip there.</summary>
+    public string AngleDetectorLabel => ShowsAngleOfIncidence ? "AOI" : "Angle Detector";
+
+    public string AngleDetectorTip => ShowsAngleOfIncidence
+        ? "The angle of incidence at the sample, from the angle detector. A measurement taken now is analyzed at this angle. " +
+          "It follows tilt in the plane of incidence; tilt out of the plane is handled by high accuracy measurements."
+        : "The angle detector (front-align detector) senses the angle of incidence and sample tilt; the instrument uses it to correct the angle of incidence.";
+
     public string AngleDetectorText => IsAlignPreparing ? string.Empty
+        : ShowsAngleOfIncidence ? AngleOfIncidenceText
         : AngleDetectorYOnly ? $"{_angleDetectorY:0.000}"
         : $"X {_angleDetectorX:0.000}°  Y {_angleDetectorY:0.000}°";
 
@@ -224,6 +249,7 @@ public sealed partial class MeasurementViewModel : ObservableObject
     public string AlignYValueText => HasLiveReading ? $"{AlignY:0.000}" : "—";
 
     public string AngleValueText => !HasLiveReading || !_angleDetectorReading ? "—"
+        : ShowsAngleOfIncidence ? AngleOfIncidenceText
         : AngleDetectorYOnly ? $"{_angleDetectorY:0.000}"
         : $"{_angleDetectorX:0.000}°, {_angleDetectorY:0.000}°";
 
@@ -237,16 +263,28 @@ public sealed partial class MeasurementViewModel : ObservableObject
         OnPropertyChanged(nameof(AlignYValueText));
         OnPropertyChanged(nameof(AngleValueText));
         OnPropertyChanged(nameof(HasAngleDetector));
+        RaiseAngleNames();
     }
 
-    private void SetAngleDetector(double x, double y)
+    /// <summary>Angle or AOI: set by the connected unit's firmware and detector.</summary>
+    private void RaiseAngleNames()
     {
+        OnPropertyChanged(nameof(AngleLabel));
+        OnPropertyChanged(nameof(AngleDetectorLabel));
+        OnPropertyChanged(nameof(AngleDetectorTip));
+    }
+
+    private void SetAngleDetector(double x, double y, double? angleOfIncidence)
+    {
+        bool showedAoi = ShowsAngleOfIncidence;
         _angleDetectorX = x;
         _angleDetectorY = y;
+        _angleOfIncidence = angleOfIncidence;
         _angleDetectorReading = true;
         OnPropertyChanged(nameof(AngleDetectorText));
         OnPropertyChanged(nameof(AngleValueText));
         OnPropertyChanged(nameof(ShowAngleDetector));
+        if (ShowsAngleOfIncidence != showedAoi) RaiseAngleNames();   // a four-quadrant unit's first reading: its two angles, not AOI
     }
 
     [ObservableProperty]
@@ -330,7 +368,10 @@ public sealed partial class MeasurementViewModel : ObservableObject
                 case FsConnectionState.Error: return "Connection error — press Connect to retry.";
                 case FsConnectionState.Disconnected: return "Not connected.";
             }
-            if (IsAligning) return IsAlignPreparing ? "Preparing alignment…" : "Aligning…";
+            // A note outranks "Aligning…": with the Signal Display or Motor Movement open, live alignment comes back by
+            // itself 1.5 s after a measurement and covered why it failed, and a note set while aligning never showed
+            // (2026-12-09). Starting alignment clears the note (OnIsAligningChanged).
+            if (IsAligning && string.IsNullOrEmpty(StatusNote)) return IsAlignPreparing ? "Preparing alignment…" : "Aligning…";
             if (Dynamic?.IsRunning == true) return Dynamic.IsPaused ? "Dynamic measurement paused." : "Dynamic measurement running…";
             if (IsBusy) return string.IsNullOrEmpty(_busyText) ? "Measuring…" : _busyText;
             if (CalibrationRequiredNow) return "Calibration Required";
@@ -525,7 +566,7 @@ public sealed partial class MeasurementViewModel : ObservableObject
     private const double AlignBoxSize = 120.0;
     private const double AlignBoxCenter = 60.0;
     private const double AlignBoxHalf = 54.0;             // px from center to inner edge
-    private const double AlignViewHalf = 0.15;            // view spans ±0.15 align units (scaled out to suppress sub-0.01 jitter)
+    private const double AlignViewHalf = 0.20;            // view spans ±0.20 align units (scaled out so reading jitter looks small; 0.15 looked jumpy on the FS-300, user 2026-12-09)
     private const double AlignCircleDiameterUnits = 0.02;  // inner ring = ±0.01 tolerance (0.02 diameter)
     private const double AlignCircle2DiameterUnits = 0.04; // outer ring = ±0.02 tolerance (0.04 diameter)
 
@@ -806,6 +847,8 @@ public sealed partial class MeasurementViewModel : ObservableObject
         if (value != FsConnectionState.Connected)
         {
             _hasAngleDetector = null;   // ask the next unit again
+            _angleDetectorX = 0;        // (its detector may be the other kind)
+            _angleOfIncidence = null;
             _modelsLoaded = false;
             LedLineshapes = null;
             LedIntensities = null;
@@ -1033,6 +1076,9 @@ public sealed partial class MeasurementViewModel : ObservableObject
 
     partial void OnIsAligningChanged(bool value)
     {
+        // Alignment started by the user or a procedure is the next state: the last note goes. Not when it only came back
+        // by itself for an open Signal Display or Motor Movement (the note then stays on the status line).
+        if (value && !_liveSignalResuming) StatusNote = string.Empty;
         NotifyHardwareStatus();
         OnPropertyChanged(nameof(AlignButtonText));
         RaiseLiveNumbers();
@@ -1158,6 +1204,7 @@ public sealed partial class MeasurementViewModel : ObservableObject
                 _angleDetectorReading = false;
                 OnPropertyChanged(nameof(ShowAngleDetector));
                 OnPropertyChanged(nameof(HasAngleDetector));
+                RaiseAngleNames();
 
                 // The LEDs' lineshapes, for the Signal Display (legacy cmd 42, read before the loop starts).
                 LedLineshapes ??= await _api.GetLedLineshapesAsync();
@@ -1352,6 +1399,7 @@ public sealed partial class MeasurementViewModel : ObservableObject
     /// </summary>
     internal async Task<bool> EnsureAlignedAsync(string actionText)
     {
+        StatusNote = string.Empty;   // a new measurement supersedes the last note (without a stage nothing is busy before the pop-up closes)
         string? note = null;
         if (HasStage)
         {
@@ -1424,7 +1472,8 @@ public sealed partial class MeasurementViewModel : ObservableObject
                 AlignY = a.AlignY;
                 AveIntensity = a.Intensity;
                 if (a.LedIntensities is { Length: > 0 } leds) LedIntensities = leds;
-                if (_hasAngleDetector == true) SetAngleDetector(a.FrontX, a.FrontY);
+                if (_hasAngleDetector == true)   // (measure result 2 or 3: no signal, so no angle either)
+                    SetAngleDetector(a.FrontX, a.FrontY, a.MeasureResult is 2 or 3 ? null : a.AngleOfIncidence);
                 IsAlignPreparing = false;
                 return;
             }

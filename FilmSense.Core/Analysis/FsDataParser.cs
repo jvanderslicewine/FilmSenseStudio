@@ -118,8 +118,12 @@ public static class FsDataParser
         if (numDataSets < 1) numDataSets = 1;
 
         double nominalAoi = 65.0;
+        bool? zoneAveraged = null;
         if (headerParts.Length > 2 && double.TryParse(headerParts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedAoi))
+        {
             nominalAoi = Math.Abs(parsedAoi);
+            zoneAveraged = parsedAoi < 0;   // the instrument writes the angle negative for a zone-averaged measurement
+        }
 
         int lineshapeStart = 2;
         int ncsStart = lineshapeStart + numWavelengths;
@@ -134,7 +138,11 @@ public static class FsDataParser
         // Temp,TempSrc + model params. Load the FULL series (one spectrum per time point) so it can be
         // analyzed/picked over time. The app's own multi-dataset dynamic export (N/C/S blocks) falls through.
         if (token.StartsWith("Film_Sense_Dyn_Data") && TryDetectTimeSeries(lines, ncsStart, numWavelengths, out int tsDataStart))
-            return ParseDynamicTimeSeriesAllPoints(lines, tsDataStart, numWavelengths, nominalAoi, wavelengths, ledLineshapes);
+        {
+            var series = ParseDynamicTimeSeriesAllPoints(lines, tsDataStart, numWavelengths, nominalAoi, wavelengths, ledLineshapes);
+            if (series != null) series.ZoneAveraged = zoneAveraged;
+            return series;
+        }
 
         if (lines.Length < ncsStart + numWavelengths)
             throw new FsParseException($"File too short. Expected at least {ncsStart + numWavelengths} lines for {numWavelengths} wavelengths.");
@@ -163,6 +171,7 @@ public static class FsDataParser
                     S = new List<double[]> { sArr },
                     Depolarization = new List<double[]> { depol },
                     LedLineshapes = ledLineshapes,
+                    ZoneAveraged = zoneAveraged,
                 };
             }
             else
@@ -194,8 +203,12 @@ public static class FsDataParser
         if (!int.TryParse(headerParts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int numWavelengths) || numWavelengths < 1) return null;
 
         double nominalAoi = 65.0;
+        bool? zoneAveraged = null;
         if (headerParts.Length > 2 && double.TryParse(headerParts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedAoi))
+        {
             nominalAoi = Math.Abs(parsedAoi);
+            zoneAveraged = parsedAoi < 0;   // as ParseLines
+        }
 
         int lineshapeStart = 2;
         int ncsStart = lineshapeStart + numWavelengths;
@@ -207,7 +220,11 @@ public static class FsDataParser
 
         // Dynamic time-series file: load the final time point's spectrum (see ParseLines).
         if (token.StartsWith("Film_Sense_Dyn_Data") && TryDetectTimeSeries(lines, ncsStart, numWavelengths, out int tsDataStart))
-            return ParseDynamicTimeSeriesLastPoint(lines, tsDataStart, numWavelengths, nominalAoi, wavelengths, ledLineshapes);
+        {
+            var last = ParseDynamicTimeSeriesLastPoint(lines, tsDataStart, numWavelengths, nominalAoi, wavelengths, ledLineshapes);
+            if (last != null) last.ZoneAveraged = zoneAveraged;
+            return last;
+        }
 
         if (lines.Length < ncsStart + numWavelengths) return null;
 
@@ -225,6 +242,7 @@ public static class FsDataParser
             S = new List<double[]> { sArr },
             Depolarization = new List<double[]> { depol },
             LedLineshapes = ledLineshapes,
+            ZoneAveraged = zoneAveraged,
         };
     }
 

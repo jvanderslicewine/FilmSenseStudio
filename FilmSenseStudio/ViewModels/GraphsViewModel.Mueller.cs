@@ -9,17 +9,19 @@ using FilmSenseStudio.Services;
 namespace FilmSenseStudio.ViewModels;
 
 /// <summary>
-/// A Mueller matrix measurement on the Spectral tab. Its Data Type picks what the tab shows: NCS (the default), the
-/// isotropic sample's N, C, S that the fit uses, on the usual channels; or Mueller Matrix, the elements of the 4×4 matrix,
-/// measured as points with the model's as curves. The model is the one chosen on the Mueller Matrix tab
-/// (<see cref="Analysis.AnalysisSession.MuellerModel"/>): by default, for a reflection measurement, the isotropic matrix of the
-/// layer model's N, C, S (<see cref="IsotropicMuellerModel"/>: m12 = m21 = −N, m22 = 1, m33 = m44 = C, m34 = −m43 = S, times
-/// the degree of polarization, 0 off the diagonal blocks); or the polarizer or the waveplate fitted to the matrix, which exist
+/// A Mueller matrix measurement on the Spectral tab. Its Data Type picks what the tab shows: Mueller Matrix, the elements
+/// of the 4×4 matrix, measured as points with the model's as curves; or NCS, the isotropic sample's N, C, S on the usual
+/// channels. It starts on what the fit is to, and follows the Analysis window's Modeling option when that changes
+/// (<see cref="FollowModeling"/>): the elements with Mueller matrix modeling, N, C, S with standard modeling. The model is
+/// the one chosen on the Mueller Matrix tab (<see cref="Analysis.AnalysisSession.MuellerModel"/>): by default the layer
+/// model's matrix (<see cref="LayerMuellerModel"/>: the 4×4 model's with Mueller matrix modeling; with standard modeling the
+/// isotropic matrix of its N, C, S, m12 = m21 = −N, m22 = 1, m33 = m44 = C, m34 = −m43 = S, times the degree of
+/// polarization, 0 off the diagonal blocks); or the polarizer or the waveplate fitted to the matrix, which exist
 /// only at the LEDs. Its columns 1–3 are drawn as the measurement sees them, with the fourth column folded in by the source's small
 /// circular part where the LED was solved for 12 elements (<see cref="MuellerData.FoldedElement"/>). m11 is 1 (the
 /// normalization). With the source waveplate rotator (firmware 9.15) the fourth column is measured too and drawn as the others
-/// are; without it (a linear polarizer makes no circular input) it shows the model's own. A straight-through measurement has no
-/// N, C, S: the tab shows its measured elements, with the polarizer or the waveplate once one is chosen.
+/// are; without it (a linear polarizer makes no circular input) it shows the model's own. A straight-through measurement is
+/// the same, in transmission: its N, C, S are those of the beam through the sample (air: N = 0, C = 1, S = 0).
 /// </summary>
 public sealed partial class GraphsViewModel
 {
@@ -35,10 +37,24 @@ public sealed partial class GraphsViewModel
         new[] { AllMuellerElements, DiagonalMuellerElements, OffDiagonalMuellerElements }.Concat(
             Enumerable.Range(0, 16).Select(e => MuellerData.ElementName(e / 4, e % 4))).ToArray();
 
-    /// <summary>Data Type of a Mueller matrix measurement on the Spectral tab: false = NCS (the default), true = Mueller
-    /// Matrix (its elements).</summary>
+    /// <summary>Data Type of a Mueller matrix measurement on the Spectral tab: false = NCS, true = Mueller Matrix (its
+    /// elements).</summary>
     [ObservableProperty]
     private bool _muellerElements;
+
+    // What the fit was to when the Data Type last followed it (null: not yet).
+    private bool? _dataTypeFollowed;
+
+    /// <summary>The Data Type follows what the fit is to when that changes: the elements with Mueller matrix modeling,
+    /// N, C, S with standard modeling. In between it stays where the user put it, through other measurements too.</summary>
+    public void FollowModeling()
+    {
+        if (!_session.MeasuredIsMuellerNcs) return;
+        bool elements = _session.FitsMuellerElements;
+        if (_dataTypeFollowed == elements) return;
+        _dataTypeFollowed = elements;
+        MuellerElements = elements;
+    }
 
     // The Spectral tab's last channel on each of its two menus, so that a new measurement (which clears the screen and swaps
     // the menu twice) or a Data Type switch comes back to it (RebuildDataParametersCore).
@@ -62,7 +78,7 @@ public sealed partial class GraphsViewModel
     }
 
     /// <summary>The Spectral tab shows the Mueller matrix elements: Data Type = Mueller Matrix, or a measurement without
-    /// N, C, S (straight-through).</summary>
+    /// N, C, S (no LED of it could be solved).</summary>
     public bool ShowsMuellerElements => _session.CurrentMueller is not null && (MuellerElements || !_session.MeasuredIsMuellerNcs);
 
     private static List<string> MuellerDataParameters() => MuellerChannels.ToList();

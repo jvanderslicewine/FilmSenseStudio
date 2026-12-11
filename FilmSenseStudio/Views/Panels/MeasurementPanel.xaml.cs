@@ -377,6 +377,15 @@ public sealed partial class MeasurementPanel : UserControl
         _vm?.WantLiveSignal(false);
     }
 
+    /// <summary>The X in the corner of the Signal Display (either copy) and of Motor Movement: it closes the one that
+    /// is open. A click outside it or Esc closes it too; every way, its Closed handler above stops the live signal.</summary>
+    private void FlyoutClose_Click(object sender, RoutedEventArgs e)
+    {
+        SignalFlyout.Hide();
+        RealTimeSignalFlyout.Hide();
+        MotorFlyout.Hide();
+    }
+
     private void MoveToGo_Click(object sender, RoutedEventArgs e)
     {
         // A typed value reaches the binding only on Enter or focus loss.

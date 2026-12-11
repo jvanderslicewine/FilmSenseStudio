@@ -97,7 +97,11 @@ public static class SystemCalRunner
     /// Also the limit for the source waveplate calibration and the procedure's straight-through calibration.</summary>
     internal static readonly TimeSpan ContactLostAfter = TimeSpan.FromMinutes(2);
 
-    public static async Task<SystemCalOutcome> RunAsync(IFsApiService fs, IProgress<SystemCalProgress>? progress, CancellationToken ct)
+    /// <param name="thermalOxideReference">The sample is a thermal oxide on silicon (25 nm nominal; the instrument fits its
+    /// thickness and accepts 5 to 50 nm), not the calibration wafer's native oxide (firmware 9.26:
+    /// <see cref="FsApiInfo.SystemCalTakesReference"/>).</param>
+    public static async Task<SystemCalOutcome> RunAsync(IFsApiService fs, IProgress<SystemCalProgress>? progress, CancellationToken ct,
+        bool thermalOxideReference = false)
     {
         // Cancelled before the start (e.g. during the hand-off from alignment): never start it.
         if (ct.IsCancellationRequested)
@@ -109,7 +113,7 @@ public static class SystemCalRunner
         }
         bool plate = CalibratesWithWaveplate(fs.Api2Info);
         progress?.Report(new SystemCalProgress(0, 10, "Checking the alignment and signal…"));
-        var r = await fs.StartSystemCalibrationAsync();
+        var r = await fs.StartSystemCalibrationAsync(thermalOxideReference);
         if (r.Value is not { Started: true } started)
         {
             string why = r.Value is { } v
@@ -127,7 +131,7 @@ public static class SystemCalRunner
             AppLog.Warn($"System Calibration not started: {why}");
             return new SystemCalOutcome(FsSystemCalState.None, why, null, null, "", "", null);
         }
-        AppLog.Info($"{(plate ? WaveplateName : "System Calibration")} started (check: AlignX {started.AlignX:F4}, " +
+        AppLog.Info($"{(plate ? WaveplateName : "System Calibration")}{(thermalOxideReference ? " on the thermal oxide reference" : "")} started (check: AlignX {started.AlignX:F4}, " +
                     $"AlignY {started.AlignY:F4}, intensity {started.Intensity:F2}).");
         try { return await FollowAsync(fs, plate, progress, ct); }
         finally

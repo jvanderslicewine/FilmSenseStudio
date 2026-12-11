@@ -35,6 +35,10 @@ public sealed partial class GraphsPanel : UserControl
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         DataContext = _vm;
 
+        // The tabs that come and go start out of the bar: SetTabShown puts each in while its data is there.
+        _tabOrder = new[] { TabSpectral, TabNk, TabDynamic, TabMap, TabMatrix, TabMueller, TabElement };
+        foreach (var tab in new[] { TabDynamic, TabMap, TabMatrix, TabMueller, TabElement }) PlotSelector.Items.Remove(tab);
+
         Loaded += (_, _) =>
         {
             TutorialTargetRegistry.Current.Register(TutorialTargetIds.GraphsNkTab, TabNk);
@@ -68,8 +72,10 @@ public sealed partial class GraphsPanel : UserControl
         _session.VisibleRangeRequested += (_, r) => RunOnUi(() => OnVisibleRangeRequested(r.MinNm, r.MaxNm));
         _session.NkComparisonsChanged += (_, _) => RunOnUi(RefreshPlots);
         _session.SystemModelChanged += (_, _) => RunOnUi(OnSystemModelChanged);
-        _session.MuellerChanged += (_, _) => RunOnUi(OnMuellerChanged);
+        _session.MuellerChanged += (_, e) => RunOnUi(() => OnMuellerChanged(e is not MuellerSampleShownEventArgs));
         _session.MuellerModelChanged += (_, _) => RunOnUi(RefreshPlots);   // the Spectral tab's elements draw the chosen model too
+        // The Analysis window's Modeling option: the Spectral tab's Data Type goes to what the fit is now to.
+        _session.ModelingChanged += (_, _) => RunOnUi(() => { _vm.FollowModeling(); RefreshAll(); });
         _session.SystemBatchChanged += (_, _) => RunOnUi(OnSystemBatchChanged);
         // A retarder or polarizer model: its tab (terms vs wavelength) follows the model and its fits.
         _session.ModelChanged += (_, _) => RunOnUi(OnElementModelChanged);
@@ -741,12 +747,47 @@ public sealed partial class GraphsPanel : UserControl
         });
     }
 
+    // ---- Tabs ----------------------------------------------------------------
+
+    /// <summary>Every tab, in the bar's order (the place a tab goes back to).</summary>
+    private readonly SelectorBarItem[] _tabOrder;
+
+    /// <summary>The tab is in the bar.</summary>
+    private bool IsTabShown(SelectorBarItem tab) => PlotSelector.Items.Contains(tab);
+
+    /// <summary>
+    /// Puts a tab in the bar, at its place in the fixed order, or takes it out; when the tab taken out is the selected
+    /// one, the Spectral tab is selected first. A tab that is not shown is not in the bar at all, never a collapsed
+    /// item: the bar lays its tabs out in a virtualizing list without look-ahead, and that list leaves out the tabs
+    /// behind a collapsed one at its edge. The Map or Mueller Matrix tab then stayed out of the bar while its view was
+    /// showing, and there was no way back to it from another tab.
+    /// </summary>
+    private void SetTabShown(SelectorBarItem tab, bool show)
+    {
+        var items = PlotSelector.Items;
+        if (items.Contains(tab) == show) return;
+        if (!show)
+        {
+            if (PlotSelector.SelectedItem == tab) PlotSelector.SelectedItem = TabSpectral;
+            items.Remove(tab);
+            return;
+        }
+
+        int at = 0;   // behind the shown tabs that come before it
+        foreach (var other in _tabOrder)
+        {
+            if (other == tab) break;
+            if (items.Contains(other)) at++;
+        }
+        items.Insert(at, tab);
+    }
+
     // ---- Wafer map -----------------------------------------------------------
 
     private void OnMapChanged()
     {
         bool hasMap = _session.CurrentMap != null;
-        TabMap.Visibility = hasMap ? Visibility.Visible : Visibility.Collapsed;
+        SetTabShown(TabMap, hasMap);   // gone with the map: the Spectral tab then, when the map was the one showing
 
         if (hasMap)
         {
@@ -758,19 +799,18 @@ public sealed partial class GraphsPanel : UserControl
             // every map change) and the tab switch draw it.
             PlotSelector.SelectedItem = TabMap;
         }
-        else if (PlotSelector.SelectedItem == TabMap)
-        {
-            PlotSelector.SelectedItem = TabSpectral;
-        }
     }
 
     /// <summary>The Mueller tab is there while a Mueller matrix measurement is loaded, and opens when one loads.</summary>
-    private void OnMuellerChanged()
+    /// <param name="newMeasurement">A measurement loaded: its tab comes forward. False when another sample of a set of
+    /// Mueller matrix files is on screen: the tab the user is on stays.</param>
+    private void OnMuellerChanged(bool newMeasurement)
     {
-        if (_session.CurrentMueller != null)
+        if (newMeasurement && _session.CurrentMueller != null)
         {
-            TabMueller.Visibility = Visibility.Visible;
+            SetTabShown(TabMueller, true);
             PlotSelector.SelectedItem = TabMueller;
+            _vm.FollowModeling();   // the Spectral tab's Data Type: what the fit is to, where that changed with this measurement
         }
         RefreshAll();   // SyncMuellerTab; the Spectral tab's Data Type and data menu
     }
@@ -779,9 +819,7 @@ public sealed partial class GraphsPanel : UserControl
     /// <see cref="SyncMapTab"/> does for a map), so it can't go missing while one is loaded.</summary>
     private void SyncMuellerTab()
     {
-        bool has = _session.CurrentMueller != null;
-        TabMueller.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
-        if (!has && PlotSelector.SelectedItem == TabMueller) PlotSelector.SelectedItem = TabSpectral;
+        SetTabShown(TabMueller, _session.CurrentMueller != null);
     }
 
     private bool _syncingDataType;
@@ -800,9 +838,8 @@ public sealed partial class GraphsPanel : UserControl
     private void SyncMapTab()
     {
         bool hasMap = _session.CurrentMap != null;
-        if (hasMap && TabMap.Visibility != Visibility.Visible) SyncMapCombos();
-        TabMap.Visibility = hasMap ? Visibility.Visible : Visibility.Collapsed;
-        if (!hasMap && PlotSelector.SelectedItem == TabMap) PlotSelector.SelectedItem = TabSpectral;
+        if (hasMap && !IsTabShown(TabMap)) SyncMapCombos();
+        SetTabShown(TabMap, hasMap);
     }
 
     private void SyncMapCombos()
@@ -1045,9 +1082,7 @@ public sealed partial class GraphsPanel : UserControl
         // While Stop fetches the run that just ended, the tab stays (the loaded series fills it).
         bool show = LiveDynamic || AppServices.Measurement.IsLoadingRun || _session.DynamicPointCount > 1
                     || _session.CurrentSystemModel?.Data.Records.Count > 1;
-        TabDynamic.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (!show && PlotSelector.SelectedItem == TabDynamic)
-            PlotSelector.SelectedItem = TabSpectral;
+        SetTabShown(TabDynamic, show);
     }
 
     private void OnDynamicUpdated()

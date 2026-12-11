@@ -135,6 +135,8 @@ public static class FsModelWriter
             if (bsOn) _fitNames[bs] = "%BackRefl";
             if (wbOn) _fitNames[wb] = "WinBiref";
             if (a.Fit) _fitNames[a] = "Angle";
+            // The wavelength shift (ModelObject.WavelengthShiftNm) is not written and FsModelImporter reads none: the
+            // FS-1 model format has no such term. ModelLevelNotes says so when the model uses it.
             return string.Join("\t", f.Select(x => x is double d ? F(d) : Convert.ToString(x, CultureInfo.InvariantCulture)));
         }
 
@@ -142,6 +144,8 @@ public static class FsModelWriter
         {
             if (_m.ThicknessNonUniformityEnabled) _out.Notes.Add("Thickness non-uniformity was not exported (FS-1 sets it up differently).");
             if (_m.AngleSpreadEnabled) _out.Notes.Add("Angle spread was not exported.");
+            if (_m.WavelengthShiftNm is { } ws && (ws.Value != 0 || ws.Fit))
+                _out.Notes.Add("The wavelength shift was not exported (FS-1 has no such term).");
             if (_m.DeltaOffsetEnabled && (_m.DeltaOffset2.Value != 0 || _m.DeltaOffset2.Fit))
                 _out.Notes.Add("FS-1 has only the first delta-offset term (window birefringence); the second was not exported.");
             if (_shiftLayer != null && _shift != 0)
@@ -180,6 +184,9 @@ public static class FsModelWriter
         {
             if (layer.MissingMaterial != null)
                 _out.Notes.Add($"Layer '{layer.Name}' still has no material (its layer file '{layer.MissingMaterial}' was not found); it was written as its placeholder.");
+            if (layer.Material is UniaxialModel { NeedsFullMatrix: true } turned)
+                _out.Notes.Add($"Layer '{layer.Name}': FS-1 has uniaxial layers with the optic axis along the surface normal only; "
+                    + (turned.Biaxial ? "its orientation and its Y index were not exported." : "its orientation was not exported."));
             var mat = layer.Material;
             int gradeLayer = 0;
             Parameter? grade = null;

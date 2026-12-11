@@ -9,7 +9,8 @@ namespace FilmSenseStudio.Views.Dialogs;
 
 /// <summary>
 /// Guided System Calibration: load a clean calibration wafer, align (Continue only within ±0.02; on a mapping stage the
-/// instrument checks it), calibrate on the instrument, results. Closing during the calibration aborts it on the instrument.
+/// instrument aligns the sample itself), calibrate on the instrument, results. Closing during the calibration aborts it on
+/// the instrument.
 /// </summary>
 public sealed partial class SystemCalibrationDialog : ContentDialog
 {
@@ -44,6 +45,13 @@ public sealed partial class SystemCalibrationDialog : ContentDialog
     }
 
     private static Brush Theme(string key) => (Brush)Application.Current.Resources[key];
+
+    /// <summary>Align step on a mapping stage: the instrument aligns the sample again (the stage to the center, then Z).</summary>
+    private async void AlignAgain_Click(object sender, RoutedEventArgs e)
+    {
+        try { await _vm.StageAlignAsync(); }
+        catch (Exception ex) { AppLog.Error("System Calibration: Align again failed", ex); }
+    }
 
     /// <summary>Results step: the centered Done button closes the dialog (alignment is already off).</summary>
     private void Done_Click(object sender, RoutedEventArgs e) => Hide();

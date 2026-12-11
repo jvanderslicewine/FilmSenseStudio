@@ -338,6 +338,7 @@ public sealed partial class AnalysisSession
                 var xy = Item(uni.MaterialXY, "XY.", tabulated: uni.MaterialXY is TabulatedModel);
                 if (!uni.DifferenceMode)
                 {
+                    if (uni.Biaxial && uni.MaterialY != null) Item(uni.MaterialY, "Y.", tabulated: uni.MaterialY is TabulatedModel);
                     if (uni.MaterialZ != null) Item(uni.MaterialZ, "Z.", tabulated: uni.MaterialZ is TabulatedModel);
                 }
                 else if (xy != null && uni.MaterialXY is not TabulatedModel

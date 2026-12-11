@@ -687,6 +687,10 @@ public static class FsModelImporter
                 _result.Notes.Add("FS-1 repeated (superlattice) layers were not converted; the layers appear once.");
             if (raw.FitPoi)
                 _result.Notes.Add("The FS-1 plane-of-incidence fit was not converted.");
+            // FS-1 (AnalMod.cpp calcmod): with it on, data carrying the front detector's reading is analyzed at
+            // NomAngle + (FrontY - AlignY)/2, with the plane of incidence from AlignX. FS Studio has no such term.
+            if (raw.UseAlignCorr)
+                _result.Notes.Add("The FS-1 sample alignment correction (Samp. Align. Corr.) was not converted; FS Studio analyzes at the angle the data file gives.");
             if (raw.AnalMode == 1 || raw.AnalMode >= 3)
                 _result.Notes.Add("This model was saved in an FS-1 in-situ analysis mode; only its layer stack was converted.");
             if (raw.WvlSelected != 0)

@@ -1061,6 +1061,7 @@ internal static class Fs8V2InferenceService
         ModelObject OnSubstrate(ModelObject template)
         {
             var m = template.DeepClone<ModelObject>();
+            m.MuellerModeling = false;   // the AI fits N, C, S (a result the app applied may carry the data's modeling)
             int si = m.Layers.FindIndex(l => l.IsSubstrate);
             m.Layers[si] = LayerFactory.CreateSubstrate(subMat.DeepClone<IMaterialModel>(), label);
             LayerFactory.RecalculateLayerIndices(m);
@@ -3184,8 +3185,9 @@ internal static class Fs8V2InferenceService
     /// </summary>
     private static Func<Parameter, double> ErrorRatios(EllipsometryData data, ModelObject m)
     {
-        bool d = m.IncludeDepolarization;
+        bool d = m.IncludeDepolarization, mm = m.MuellerModeling;
         m.IncludeDepolarization = false;
+        m.MuellerModeling = false;   // N, C, S, also on a Mueller matrix measurement
         IReadOnlyDictionary<string, double> errs;
         try
         {
@@ -3194,7 +3196,7 @@ internal static class Fs8V2InferenceService
             errs = opt.LastFitErrors;
         }
         catch { return _ => double.PositiveInfinity; }
-        finally { m.IncludeDepolarization = d; }
+        finally { m.IncludeDepolarization = d; m.MuellerModeling = mm; }
         if (errs.Count == 0) return _ => double.PositiveInfinity;   // no error bars at all: no judgement
         var ratio = new Dictionary<Parameter, double>(ReferenceEqualityComparer.Instance);
         foreach (var (name, fp) in Optimize.CollectAllParamsForModel(m))
@@ -3215,14 +3217,15 @@ internal static class Fs8V2InferenceService
     /// <summary>The app's RMSE on N, C, S only (sqrt(mean sq) x 1000).</summary>
     public static double NcsMse(EllipsometryData data, ModelObject m)
     {
-        bool d = m.IncludeDepolarization;
+        bool d = m.IncludeDepolarization, mm = m.MuellerModeling;
         m.IncludeDepolarization = false;
+        m.MuellerModeling = false;
         try
         {
             var opt = new Optimize(data, m, maxIter: 1, forwardOnly: true);
             return opt.ComputeMSE(opt.ComputeModel());
         }
-        finally { m.IncludeDepolarization = d; }
+        finally { m.IncludeDepolarization = d; m.MuellerModeling = mm; }
     }
 
     /// <summary>Best thickness on a grid around the candidate (±15 %, ±50 % for thin films), everything else fixed.</summary>

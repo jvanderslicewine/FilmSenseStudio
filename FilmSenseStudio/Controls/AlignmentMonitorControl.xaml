@@ -153,12 +153,12 @@
             <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" FontSize="13" Text="{Binding AlignXyText}" />
             <StackPanel
                 Spacing="1"
-                ToolTipService.ToolTip="The angle detector (front-align detector) senses the angle of incidence and sample tilt; the instrument uses it to correct the angle of incidence."
+                ToolTipService.ToolTip="{Binding AngleDetectorTip}"
                 Visibility="{Binding ShowAngleDetector, Converter={StaticResource BoolToVisibilityConverter}}">
                 <TextBlock
                     FontSize="12"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="Angle Detector" />
+                    Text="{Binding AngleDetectorLabel}" />
                 <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" FontSize="13" Text="{Binding AngleDetectorText}" />
             </StackPanel>
             <StackPanel Spacing="1" ToolTipService.ToolTip="{Binding SignalRangeText}">

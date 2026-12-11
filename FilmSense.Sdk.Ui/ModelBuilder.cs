@@ -55,6 +55,7 @@ public sealed class ModelBuilder : UserControl
     private readonly TextBlock _empty = new() { Text = "No model yet.", Margin = new Thickness(8), Opacity = 0.7 };
     private bool _redrawQueued;
     private bool _angleOffsetShown;
+    private bool _wavelengthShiftShown;
     private readonly PoweredByFilmSense _badge;
 
     public ModelBuilder()
@@ -775,6 +776,7 @@ public sealed class ModelBuilder : UserControl
             flyoutPanel.Children.Add(cb);
         }
         bool angleOffsetOn = _angleOffsetShown || model.Parameter("AngleOffset") is { } ao && (ao.Fit || ao.Value != 0);
+        bool wavelengthShiftOn = _wavelengthShiftShown || model.Parameter("WavelengthShift") is { } ws && (ws.Fit || ws.Value != 0);
         Check("LED bandwidth correction", o.LedBandwidthCorrection, v => o.LedBandwidthCorrection = v);
         Check("Thickness non-uniformity", o.ThicknessNonUniformity, v => o.ThicknessNonUniformity = v);
         Check("Angle spread", o.AngleSpread, v => o.AngleSpread = v);
@@ -786,6 +788,13 @@ public sealed class ModelBuilder : UserControl
         Check("Backside reflection", o.BacksideReflection, v => o.BacksideReflection = v);
         Check("Fit depolarization", o.FitDepolarization, v => o.FitDepolarization = v);
         Check("Delta offset", o.DeltaOffset, v => o.DeltaOffset = v);
+        // as the angle offset: no option flag, on while in use; the wavelengths it applies to are set in code
+        // (model.Options.WavelengthShiftWavelengths)
+        Check("Wavelength shift", wavelengthShiftOn, v =>
+        {
+            _wavelengthShiftShown = v;
+            if (!v) model.SetParameter("WavelengthShift", 0, false); else Redraw();
+        });
 
         var button = new DropDownButton { Content = "Options", Flyout = new Flyout { Content = flyoutPanel } };
         var panel = new StackPanel { Spacing = 6, Children = { button } };
@@ -817,6 +826,7 @@ public sealed class ModelBuilder : UserControl
         if (angleOffsetOn) Card("Angle offset", () => { _angleOffsetShown = false; model.SetParameter("AngleOffset", 0, false); }, ("AngleOffset", "°"));
         if (o.BacksideReflection) Card("Backside reflection", () => o.BacksideReflection = false, ("BacksidePct", "%"));
         if (o.DeltaOffset) Card("Delta offset", () => o.DeltaOffset = false, ("DeltaOffset1", "1/λ"), ("DeltaOffset2", "1/λ²"));
+        if (wavelengthShiftOn) Card("Wavelength shift", () => { _wavelengthShiftShown = false; model.SetParameter("WavelengthShift", 0, false); }, ("WavelengthShift", "nm"));
         return panel;
     }
 }

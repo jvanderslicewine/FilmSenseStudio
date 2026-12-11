@@ -13,8 +13,17 @@ public class RefractiveIndexData
     /// <summary>Extraordinary (Z) extinction coefficient for uniaxial layers; null for isotropic layers.</summary>
     public double[] KZ { get; set; }
 
-    /// <summary>True when this layer is uniaxial and carries a separate extraordinary (Z) index.</summary>
+    /// <summary>True when this layer is anisotropic and carries a separate extraordinary (Z) index.</summary>
     public bool IsUniaxial => NZ != null;
+
+    /// <summary>A biaxial layer's y′ index, shown with the X (N, K) and Z values; null for any other layer.</summary>
+    public double[] NY { get; set; }
+
+    /// <summary>A biaxial layer's y′ extinction coefficient; null for any other layer.</summary>
+    public double[] KY { get; set; }
+
+    /// <summary>True when this layer is biaxial: N and K are its X values, with Y and Z beside them.</summary>
+    public bool IsBiaxial => NY != null;
 
     /// <summary>Display label for the layer this index belongs to (e.g. layer name).</summary>
     public string LayerLabel { get; set; }

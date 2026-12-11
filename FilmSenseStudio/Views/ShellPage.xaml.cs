@@ -355,6 +355,7 @@ public sealed partial class ShellPage : Page
     {
         "options" => typeof(OptionsPage),
         "plotstudio" => typeof(PlotStudioPage),
+        "dataexport" => typeof(DataExportPage),
         "factorysetup" => typeof(FactorySetupPage),
         "license" => typeof(LicensePage),
         _ => typeof(DashboardPage),

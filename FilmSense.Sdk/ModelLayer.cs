@@ -308,6 +308,7 @@ public sealed class ModelLayer
         EMAModel => "EMA",
         TabulatedModel => "Tabulated",
         BSplineModel => "B-Spline",
+        UniaxialModel { Biaxial: true } => "Biaxial",
         UniaxialModel => "Uniaxial",
         VoidModel => "Void",
         CoupledModel => "Coupled",

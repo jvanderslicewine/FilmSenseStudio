@@ -362,10 +362,10 @@ public sealed class SimulatedFsApiService : IFsApiService
         142, 143, 150, 151, 155, 156, 157, 160, 161, 162, 163, 164, 170, 171, 172, 173, 174 };
 
     private static readonly FsApiInfo SimApiInfo =
-        new(1, "4.00 (sim)", "260507", Capabilities: 1 | 2 | 4 | 8 | 16 | 64, MaxPayload: 99995, Gen2: 4, LedCount: 8,
+        new(1, "4.00 (sim)", "260507", Capabilities: 1 | 2 | 4 | 8 | 16 | 64 | 128 | 256, MaxPayload: 99995, Gen2: 4, LedCount: 8,
             CalPolarizerPositions: 8, Commands: SimCommands);
 
-    private static readonly FsApiInfo SimApiInfoWaveplate = SimApiInfo with { Capabilities = 1 | 2 | 4 | 8 | 16 | 32 | 64 };
+    private static readonly FsApiInfo SimApiInfoWaveplate = SimApiInfo with { Capabilities = 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256 };
 
     // ---- Control claim: supported, and this program always holds it while connected ----
 
@@ -423,6 +423,7 @@ public sealed class SimulatedFsApiService : IFsApiService
         await Task.Delay((int)Math.Min(4000, 150 + 12 * d), ct);
         _stageX = x;
         _stageY = y;
+        _simZAligned = false;
         return new(FsApiStatus.Ok, SimStage());
     }
 
@@ -435,6 +436,7 @@ public sealed class SimulatedFsApiService : IFsApiService
         if (SimBusyExceptAlign) return new(FsApiStatus.Busy, null);
         await Task.Delay((int)Math.Min(2000, 100 + 300 * Math.Abs(z - _stageZ)), ct);
         _stageZ = z;
+        _simZAligned = false;
         return new(FsApiStatus.Ok, SimStage());
     }
 
@@ -445,6 +447,7 @@ public sealed class SimulatedFsApiService : IFsApiService
         _simAlignStart = null;
         if (SimBusyExceptAlign) return new(FsApiStatus.Busy, null);
         await Task.Delay(what == FsStageHome.HomeZ ? 800 : 2000, ct);
+        _simZAligned = false;
         switch (what)
         {
             case FsStageHome.Load: _stageX = 0; _stageY = SimStageRMax; _stageHomed = true; break;
@@ -473,6 +476,7 @@ public sealed class SimulatedFsApiService : IFsApiService
         }
         _stageZ = SimSurfaceZ(_stageX, _stageY) + (_rng.NextDouble() - 0.5) * 0.002;
         _alignY = (_rng.NextDouble() - 0.5) * 0.008;
+        _simZAligned = true;
         return new(FsApiStatus.Ok, new FsStageAlignResult(0, (float)_alignY, (float)_aveInt, SimStage(), searched));
     }
 
@@ -622,9 +626,11 @@ public sealed class SimulatedFsApiService : IFsApiService
         => Task.FromResult(_state == FsConnectionState.Connected ? SimPolarizer() : null);
 
     // Simulated alignment: ~1 s polarizer home, then a reading every ~120 ms that starts off-center and
-    // settles toward zero over several seconds (so the ±0.02 gate can be seen working).
+    // settles toward zero over several seconds (so the ±0.02 gate can be seen working). After the stage's Z auto-align
+    // the sample is aligned already, and the reading starts where that left it.
     private DateTime? _simAlignStart;
     private double _simAlignX0, _simAlignY0;
+    private bool _simZAligned;   // the stage's Z auto-align left the sample aligned (until the stage moves)
 
     public Task<FsApiStatus> StartAlignAsync(CancellationToken ct = default)
     {
@@ -633,8 +639,8 @@ public sealed class SimulatedFsApiService : IFsApiService
         if (_simAlignStart is not null) return Task.FromResult(FsApiStatus.Ok);   // already aligning
         if (SimBusyExceptAlign) return Task.FromResult(FsApiStatus.Busy);
         _simAlignStart = DateTime.UtcNow;
-        _simAlignX0 = 0.06 + 0.08 * _rng.NextDouble();
-        _simAlignY0 = -(0.04 + 0.06 * _rng.NextDouble());
+        _simAlignX0 = _simZAligned ? _alignX : 0.06 + 0.08 * _rng.NextDouble();
+        _simAlignY0 = _simZAligned ? _alignY : -(0.04 + 0.06 * _rng.NextDouble());
         _polarizerAngle = 45;
         return Task.FromResult(FsApiStatus.Ok);
     }
@@ -657,10 +663,13 @@ public sealed class SimulatedFsApiService : IFsApiService
         _alignY = _simAlignY0 * decay + (_rng.NextDouble() - 0.5) * 0.004;
         // A Y-only angle detector (FrontX = 0) that follows the tilt a little.
         float frontY = (float)(0.8 * _alignY + 0.12 + (_rng.NextDouble() - 0.5) * 0.004);
+        // The angle of incidence the instrument works out from it (firmware 9.25): 65 degrees at the calibration's
+        // reading, 0.42 degrees per unit of the detector's reading (about fs17's).
+        float angle = (float)(65.0 + 0.42 * (frontY - 0.12));
         // Each LED's intensity: a typical FS-8 spread (weak UV and IR) around the average, which leaves the UV LED out.
         var leds = SimLedShape.Select(f => (float)(_aveInt * f * (1 + (_rng.NextDouble() - 0.5) * 0.01))).ToArray();
         return Task.FromResult<FsAlignReading?>(new FsAlignReading(true, seq, (float)_alignX, (float)_alignY,
-            (float)_aveInt, 0, frontY, (float)(25 + 0.05 * _rng.NextDouble()), 0, leds));
+            (float)_aveInt, 0, frontY, (float)(25 + 0.05 * _rng.NextDouble()), 0, leds, angle));
     }
 
     /// <summary>The simulated LEDs' intensities relative to the average (LEDs 2–8 average 1).</summary>
@@ -672,21 +681,32 @@ public sealed class SimulatedFsApiService : IFsApiService
     private DateTime? _simCalStart;
     private FsSystemCalState _simCalState = FsSystemCalState.None;
     private bool _simCalPlateMode;   // the System Calibration under way (or last run) is the source waveplate's
+    private bool _simCalThermal;     // ... its reference sample is the thermal oxide (firmware 9.26)
 
-    public async Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(CancellationToken ct = default)
+    public async Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(bool thermalOxideReference = false, CancellationToken ct = default)
     {
         if (_state != FsConnectionState.Connected) return new(FsApiStatus.NotAvailable, null);
         Advance();
         _simAlignStart = null;
         if (SimBusy) return new(FsApiStatus.Busy, null);
+        // The thermal oxide reference is the standard System Calibration's only (result 7, as firmware 9.26).
+        if (thermalOxideReference && _simWaveplate)
+            return new(FsApiStatus.Ok, new FsSystemCalStart(7, "The thermal oxide reference is not available with the automated source compensator installed.", 0, 0, 0));
         // With the rotator, the System Calibration is made with the plate: it needs the plate's calibration (its orientations).
         // Refused before the check measurement, as firmware 9.16 does (result 5).
         if (_simWaveplate && !SimPlateValid)
             return new(FsApiStatus.Ok, new FsSystemCalStart(5, "The source waveplate rotator is installed: the System Calibration runs in its " +
                 "plate mode, which needs a passed source waveplate calibration with its position known. Calibrate the waveplate first.", 0, 0, 0));
+        // The simulated instrument has a mapping stage. As the firmware's start does there: the stage goes to the center and
+        // Z is auto-aligned before the check measurement, and AlignX may be up to 0.2 (the stage's tilt can't be adjusted).
+        _stageX = 0;
+        _stageY = 0;
+        _stageZ = SimSurfaceZ(0, 0) + (_rng.NextDouble() - 0.5) * 0.002;
+        _alignY = (_rng.NextDouble() - 0.5) * 0.008;
+        _simZAligned = true;
         await Task.Delay(300, ct);   // the check measurement
         float x = (float)_alignX, y = (float)_alignY, intensity = (float)_aveInt;
-        var (result, message) = Math.Abs(x) > 0.026 ? (2, "AlignX exceeds spec (&plusmn0.02), System Calibration Cancelled")
+        var (result, message) = Math.Abs(x) > 0.2 ? (2, "AlignX exceeds spec (&plusmn0.2), System Calibration Cancelled")
             : Math.Abs(y) > 0.026 ? (3, "AlignY exceeds spec (&plusmn0.02), System Calibration Cancelled")
             : (0, "");
         if (result == 0)
@@ -694,6 +714,7 @@ public sealed class SimulatedFsApiService : IFsApiService
             _simCalStart = DateTime.UtcNow;
             _simCalState = FsSystemCalState.Running;
             _simCalPlateMode = _simWaveplate;
+            _simCalThermal = thermalOxideReference;
             if (_simCalPlateMode) _simPlateHeld = true;
             // Raw RMSEs around the production limit (0.0007), so both outcomes can be seen.
             _simSysCalFitDiff = (float)(0.00040 + 0.00035 * _rng.NextDouble());
@@ -736,7 +757,7 @@ public sealed class SimulatedFsApiService : IFsApiService
         }
         bool done = _simCalState is FsSystemCalState.Succeeded;
         return new FsSystemCalStatus(_simCalState, step, positions, stepText,
-            done ? $"Sys. Cal. RMSE.={_simSysCalFitDiff:0.0000}, System Calibration is SUCCESSFUL!" : "",
+            done ? $"Sys. Cal. RMSE.={_simSysCalFitDiff:0.0000}{(_simCalThermal ? " (thermal oxide reference)" : "")}, System Calibration is SUCCESSFUL!" : "",
             done ? $"Off-Samp. Cal. RMSE.={_simOffSampleFitDiff:0.0000}, SrcRot=-0.010, DetRot=-0.005<br/><font color=\"green\">Off-Sample Calibration is SUCCESSFUL!</font>" : "",
             done ? _simSysCalFitDiff : null, done ? _simOffSampleFitDiff : null);
     }

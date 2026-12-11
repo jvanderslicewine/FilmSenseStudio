@@ -123,6 +123,15 @@ public sealed partial class AnalysisSession
         return (n, k, null, null);
     }
 
+    /// <summary>A biaxial layer's y′ constants at <paramref name="wl"/> (nm), which <see cref="ComputeLayerOptical"/>'s
+    /// first pair (then its X values) and Z pair leave out; null for any other layer.</summary>
+    public static (double[] N, double[] K)? ComputeLayerOpticalY(ModelObject model, int idx, double[] wl)
+    {
+        if (model.Layers[idx].Material is not UniaxialModel { Biaxial: true } uni) return null;
+        var (n, k, _) = uni.CalculateYOpticalConstants(wl);
+        return (n, k);
+    }
+
     /// <summary>The wavelength grid (nm) the n/k plot uses, for every kind of layer: 2 nm over the measured range. A
     /// tabulated layer too: on the measured wavelengths alone an FS-8 plot of a 200-point file is 8 straight segments.</summary>
     public static double[] OpticalGrid(double[] measured) =>

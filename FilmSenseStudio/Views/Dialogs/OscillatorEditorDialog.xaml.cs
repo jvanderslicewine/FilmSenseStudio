@@ -35,6 +35,13 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     private const double PreferredWidth = 1572;
     private const double PreferredHeight = 640;
 
+    // The left side (the values and the oscillator list): by default wide enough for four values on a line. A width the
+    // user dragged the divider to is kept while the program runs, so the editor reopens the way it was left.
+    private const double PreferredLeftWidth = 600;
+    private const double SplitterWidth = 12, PlotsMinWidth = 360, LeftMinWidth = 300;
+    private static double _leftWidth = double.NaN;   // the user's own width; NaN = none yet (the default)
+    private double _leftWidthSet = double.NaN;       // the width this dialog last set, to tell a drag from its own sizing
+
     private DragKind _dragKind = DragKind.None;
     private FrameworkElement? _activeKnob;
 
@@ -45,6 +52,15 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     private Line? _bandGapLine;
     private Rectangle? _bandGapKnob;
     private Rectangle? _drudeShapeKnob;
+
+    // "Expand the x-axis": kept while the program runs, so the editor reopens the way it was left.
+    private static bool _expandAxis;
+
+    // Handles farther out than these are not brought into view (24.8 eV and 0.1 eV).
+    private const double ExpandFloorNm = 50, ExpandCeilingNm = 12400;
+
+    // The x-limits (nm) the model curves were last drawn over: the data's, or wider while the x-axis is expanded.
+    private double _plotMinNm = double.NaN, _plotMaxNm = double.NaN;
 
     // Absorbing-region edge (nm) to zoom to on open (the fit window then tracks the visible range). NaN = none.
     private readonly double _initialFitMaxNm;
@@ -57,10 +73,10 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     {
         InitializeComponent();
 
-        Title = createFresh ? "Create Dispersion (Oscillator)" : "Edit Dispersion (Oscillator)";
 
         _vm = new OscillatorEditorViewModel(layer.Material, wavelengths, createFresh);
         DataContext = _vm;
+        ExpandAxisCheck.IsChecked = _expandAxis;
 
         // The fit honors the VISIBLE (zoomed) wavelengths: drag-zoom on eps-2 to restrict the fit window,
         // double-click to fit the full range. On open, zoom to the absorbing region (shortest wl up to the
@@ -73,10 +89,8 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
             if (e.PropertyName == nameof(OscillatorEditorViewModel.SelectedOscillator))
                 PositionHandles();
         };
-        // Commit typed-but-uncommitted NumberBox text (param rows are TwoWay-bound) BEFORE the working
-        // material is captured — the primary button does not reliably move focus first.
-        PrimaryButtonClick += (_, _) => NumberBoxCommit.CommitAll(this);
         PrimaryButtonClick += (_, _) => ResultMaterial = _vm.Working;
+        Closing += (_, _) => RememberLeftWidth();
 
         // Keep eps-1/eps-2 zoom linked, and make the fit window track the visible (zoomed) range.
         PlotEps1.VisibleRangeChanged += (_, _) => { SyncPlotZoom(from: PlotEps1, to: PlotEps2); UpdateFitWindowFromZoom(); };
@@ -93,8 +107,11 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
             }
             RefreshPlots();
             double dataMin = _vm.Wavelengths.Count > 0 ? _vm.Wavelengths.Min() : double.NaN;
+            // With the x-axis expanded the view starts at the plotted limit, so handles below the data show; the fit
+            // window is the visible part of the data either way.
+            double viewMin = double.IsFinite(_plotMinNm) ? Math.Min(_plotMinNm, dataMin) : dataMin;
             if (double.IsFinite(_initialFitMaxNm) && double.IsFinite(dataMin) && _initialFitMaxNm > dataMin)
-                PlotEps2.SetVisibleXRange(dataMin, _initialFitMaxNm); // zoom to absorbing region -> drives the fit window
+                PlotEps2.SetVisibleXRange(viewMin, _initialFitMaxNm); // zoom to absorbing region -> drives the fit window
             else
             {
                 PlotEps1.ZoomExtents();
@@ -126,6 +143,28 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         // Never go below the content's own minimum (column MinWidths + splitter); otherwise let it shrink.
         RootGrid.Width = System.Math.Max(700, width);
         RootGrid.Height = System.Math.Max(360, height);
+        ApplyLeftWidth();
+    }
+
+    /// <summary>Notes a width the user dragged the left side to: the divider sets the column's width, which then differs
+    /// from the one last set here.</summary>
+    private void RememberLeftWidth()
+    {
+        if (!LeftColumn.Width.IsAbsolute || !double.IsFinite(_leftWidthSet)) return;
+        double now = LeftColumn.Width.Value;
+        if (Math.Abs(now - _leftWidthSet) > 1) _leftWidth = now;
+    }
+
+    /// <summary>The left side's width: the user's own, else the default, and never so wide that the plots lose their
+    /// minimum (a small window).</summary>
+    private void ApplyLeftWidth()
+    {
+        RememberLeftWidth();
+        double room = RootGrid.Width - SplitterWidth - PlotsMinWidth;
+        double wanted = double.IsFinite(_leftWidth) ? _leftWidth : PreferredLeftWidth;
+        double left = Math.Max(LeftMinWidth, Math.Min(wanted, room));
+        LeftColumn.Width = new GridLength(left);
+        _leftWidthSet = left;
     }
 
     /// <summary>The fit honors the currently-visible (zoomed) wavelengths: push the eps-2 plot's visible X
@@ -168,23 +207,134 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
 
     private void Reset_Click(object sender, RoutedEventArgs e) => _vm.Reset();
 
-    private void FitCheck_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    private void FitAll_Click(object sender, RoutedEventArgs e) => _vm.SetOscillatorFitFlags(true);
+
+    private void UnfitAll_Click(object sender, RoutedEventArgs e) => _vm.SetOscillatorFitFlags(false);
+
+    private void RemoveAll_Click(object sender, RoutedEventArgs e) => _vm.RemoveAllOscillators();
+
+    private void OscillatorDelete_Click(object sender, RoutedEventArgs e)
     {
-        var menu = new MenuFlyout();
-        var enable = new MenuFlyoutItem { Text = "Fit all parameters" };
-        enable.Click += (_, _) => _vm.SetAllFitFlags(true);
-        var disable = new MenuFlyoutItem { Text = "Fix all parameters" };
-        disable.Click += (_, _) => _vm.SetAllFitFlags(false);
-        menu.Items.Add(enable);
-        menu.Items.Add(disable);
+        if ((sender as FrameworkElement)?.DataContext is OscEditorRow row) _vm.RemoveOscillator(row);
+    }
 
-        if (sender is FrameworkElement fe)
-        {
-            if (args.TryGetPosition(fe, out var pos)) menu.ShowAt(fe, pos);
-            else menu.ShowAt(fe);
-        }
+    private void ExpandAxis_Click(object sender, RoutedEventArgs e)
+    {
+        _expandAxis = ExpandAxisCheck.IsChecked == true;
+        RefreshPlots();
+        PositionHandles();
+    }
 
+    // ---- the values as text, as the model window lists them ----
+
+    /// <summary>The parameter a cell shows: its Tag (an ItemsRepeater does not set a cell's DataContext to the item).</summary>
+    private static ParamRowViewModel? CellRow(object sender) => (sender as FrameworkElement)?.Tag as ParamRowViewModel;
+
+    /// <summary>A cell's tooltip: the value in full, and what the mouse does with it.</summary>
+    public static string CellTip(string name, double value) =>
+        $"{name} = {value.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}\n" +
+        "Click: type a value.  Right-click: fit on / off.  Shift+wheel: nudge.";
+
+    private void ParamCell_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement cell || CellRow(cell) is not { } row) return;
+        e.Handled = true;   // the list then does not select the oscillator, so it is selected here
+        foreach (var osc in _vm.Oscillators)
+            if (osc.Params.Contains(row)) { _vm.SelectedOscillator = osc; break; }
+        ShowValueBox(cell, row);
+    }
+
+    private void ParamCell_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
         args.Handled = true;
+        if (CellRow(sender) is { } row) row.Fit = !row.Fit;
+    }
+
+    // A value is a plain tapped area: it lights up under the pointer, as a button would.
+    private void ParamCell_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Border b) b.Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+    }
+
+    private void ParamCell_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Border b) b.Background = new SolidColorBrush(Colors.Transparent);
+    }
+
+    private PointerEventHandler? _cellWheelHandler;
+
+    private void ParamCell_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement cell) return;
+        _cellWheelHandler ??= ParamCell_PointerWheelChanged;
+        cell.RemoveHandler(PointerWheelChangedEvent, _cellWheelHandler);
+        cell.AddHandler(PointerWheelChangedEvent, _cellWheelHandler, handledEventsToo: true);
+    }
+
+    /// <summary>Shift+wheel over a value nudges it (Ctrl+Shift finer, Alt+Shift coarser), in the model window's steps;
+    /// without Shift the wheel scrolls the list.</summary>
+    private void ParamCell_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement cell || CellRow(cell) is not { } row) return;
+        var mods = e.KeyModifiers;
+        if ((mods & VirtualKeyModifiers.Shift) == 0) return;
+        int delta = e.GetCurrentPoint(cell).Properties.MouseWheelDelta;
+        if (delta == 0) return;
+        double steps = (mods & VirtualKeyModifiers.Control) != 0 ? 1.0 : (mods & VirtualKeyModifiers.Menu) != 0 ? 100.0 : 10.0;
+        row.Value += Math.Sign(delta) * steps * row.SmallStep * row.Param.Adjustment;
+        e.Handled = true;
+    }
+
+    private Flyout? _valueFlyout;
+    private TextBox? _valueBox;
+    private CheckBox? _valueFit;
+    private ParamRowViewModel? _valueRow;
+    private bool _valueCancelled;
+
+    /// <summary>
+    /// The box a value is typed in, opened at its cell (this dialog cannot open the model window's parameter dialog:
+    /// one dialog at a time). Enter or clicking away takes the typed value, Esc leaves the old one.
+    /// </summary>
+    private void ShowValueBox(FrameworkElement cell, ParamRowViewModel row)
+    {
+        if (_valueFlyout is null)
+        {
+            _valueBox = new TextBox { Width = 170 };
+            _valueBox.KeyDown += ValueBox_KeyDown;
+            _valueFit = new CheckBox { Content = "Fit", MinWidth = 0, VerticalAlignment = VerticalAlignment.Bottom };
+            _valueFit.Click += (_, _) => { if (_valueRow is { } shown) shown.Fit = _valueFit.IsChecked == true; };
+            var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            panel.Children.Add(_valueBox);
+            panel.Children.Add(_valueFit);
+            _valueFlyout = new Flyout { Content = panel, Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+            _valueFlyout.Opened += (_, _) => { _valueBox.Focus(FocusState.Programmatic); _valueBox.SelectAll(); };
+            _valueFlyout.Closed += (_, _) => { if (!_valueCancelled) TakeTypedValue(); _valueRow = null; };
+        }
+        _valueRow = row;
+        _valueCancelled = false;
+        _valueBox!.Header = row.Name;
+        _valueBox.Text = row.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+        _valueFit!.IsChecked = row.Fit;
+        _valueFlyout.ShowAt(cell);
+    }
+
+    private void ValueBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key is not (VirtualKey.Enter or VirtualKey.Escape)) return;
+        _valueCancelled = e.Key == VirtualKey.Escape;
+        e.Handled = true;
+        _valueFlyout?.Hide();
+    }
+
+    private void TakeTypedValue()
+    {
+        if (_valueRow is not { } row || _valueBox is null) return;
+        string text = _valueBox.Text.Trim();
+        var number = System.Globalization.NumberStyles.Float;
+        if ((double.TryParse(text, number, System.Globalization.CultureInfo.InvariantCulture, out double value)
+                || double.TryParse(text, number, System.Globalization.CultureInfo.CurrentCulture, out value))
+            && double.IsFinite(value))
+            row.Value = value;
     }
 
     private void PlotEps2Host_SizeChanged(object sender, SizeChangedEventArgs e) => PositionHandles();
@@ -251,16 +401,36 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     {
         var wl = new double[_vm.Wavelengths.Count];
         for (int i = 0; i < wl.Length; i++) wl[i] = _vm.Wavelengths[i];
+        double dataMin = wl.Length > 0 ? wl.Min() : double.NaN, dataMax = wl.Length > 0 ? wl.Max() : double.NaN;
 
-        var (e1, e2) = _vm.ComputeEps(_vm.Working);
+        // The plotted limits stand still while a knob is dragged (an axis that grew under the pointer would run
+        // away); releasing the knob redraws with the new ones.
+        var (oldMin, oldMax) = (_plotMinNm, _plotMaxNm);
+        if (_dragKind == DragKind.None || !double.IsFinite(_plotMinNm))
+            (_plotMinNm, _plotMaxNm) = PlottedLimits(dataMin, dataMax);
+        bool below = _plotMinNm < dataMin, above = _plotMaxNm > dataMax;
+
+        // The model is drawn over the plotted limits; the reference exists only on the data wavelengths.
+        double[] modelWl = wl;
+        double[] e1, e2;
+        if (below || above)
+        {
+            modelWl = ExpandedGrid(wl, dataMin, dataMax, _plotMinNm, _plotMaxNm);
+            (e1, e2) = _vm.ComputeWorkingEpsOn(modelWl);
+            HideRunawayEps1(modelWl, e1, e2, dataMin, dataMax);
+        }
+        else
+        {
+            (e1, e2) = _vm.ComputeEps(_vm.Working);
+        }
 
         var eps1Series = new List<PlotSeries>
         {
-            new() { X = wl, Y = e1, Name = "eps-1 (model)", Color = Colors.DeepSkyBlue, Thickness = 2.2 },
+            new() { X = modelWl, Y = e1, Name = "eps-1 (model)", Color = Colors.DeepSkyBlue, Thickness = 2.2 },
         };
         var eps2Series = new List<PlotSeries>
         {
-            new() { X = wl, Y = e2, Name = "eps-2 (model)", Color = Colors.DeepSkyBlue, Thickness = 2.2 },
+            new() { X = modelWl, Y = e2, Name = "eps-2 (model)", Color = Colors.DeepSkyBlue, Thickness = 2.2 },
         };
 
         if (_vm.HasReference)
@@ -270,9 +440,94 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
             eps2Series.Add(new PlotSeries { X = wl, Y = r2, Name = "reference", Color = Colors.Orange, Thickness = 2.0, IsDashed = true });
         }
 
+        foreach (var plot in new[] { PlotEps1, PlotEps2 })
+        {
+            plot.XReferenceLines.Clear();
+            if (below) plot.XReferenceLines.Add((dataMin, "data limit", null));
+            if (above) plot.XReferenceLines.Add((dataMax, "data limit", null));
+        }
+
         PlotEps1.SetSeriesAndRedraw(eps1Series, "Wavelength [nm]", "eps-1");
         PlotEps2.SetSeriesAndRedraw(eps2Series, "Wavelength [nm]", "eps-2");
+        FollowPlottedLimits(oldMin, oldMax);
         SyncPlotZoom(from: PlotEps1, to: PlotEps2);
+    }
+
+    /// <summary>The x-limits (nm) the model curves are drawn over: the data's, widened to every oscillator's handles
+    /// plus 5 % of the span while "Expand the x-axis" is on.</summary>
+    private (double Min, double Max) PlottedLimits(double dataMin, double dataMax)
+    {
+        if (!_expandAxis || !double.IsFinite(dataMin) || !double.IsFinite(dataMax)
+            || !_vm.TryGetOscillatorHandleSpan(ExpandFloorNm, ExpandCeilingNm, out double handleMin, out double handleMax))
+            return (dataMin, dataMax);
+
+        double lo = Math.Min(dataMin, handleMin), hi = Math.Max(dataMax, handleMax);
+        double margin = 0.05 * (hi - lo);
+        return (handleMin < dataMin ? Math.Max(ExpandFloorNm, lo - margin) : lo,
+                handleMax > dataMax ? Math.Min(ExpandCeilingNm, hi + margin) : hi);
+    }
+
+    /// <summary>The data wavelengths plus, on each widened side, points evenly spaced in photon energy (an oscillator
+    /// is smooth in energy; at most 0.005 eV apart) out to the plotted limit. Ascending.</summary>
+    private static double[] ExpandedGrid(double[] dataWl, double dataMin, double dataMax, double minNm, double maxNm)
+    {
+        var grid = new List<double>(dataWl);
+        void Extend(double fromNm, double toNm)
+        {
+            double e0 = 1240.0 / fromNm, e1 = 1240.0 / toNm;
+            int steps = (int)Math.Clamp(Math.Ceiling(Math.Abs(e1 - e0) / 0.005), 50, 4000);
+            for (int i = 1; i <= steps; i++) grid.Add(1240.0 / (e0 + (e1 - e0) * i / steps));
+        }
+
+        if (minNm < dataMin) Extend(dataMin, minNm);
+        if (maxNm > dataMax) Extend(dataMax, maxNm);
+        grid.Sort();
+        return grid.ToArray();
+    }
+
+    /// <summary>
+    /// Beyond the data eps-1 runs off to infinity at a background pole (UVEn, or the far infrared). Those points are
+    /// left out of the curve so they don't flatten everything else. Kept is what stays within the eps-1 range over
+    /// the data, widened by 1 + twice the largest eps-2 (an oscillator swings eps-1 by less than its eps-2 peak).
+    /// </summary>
+    private static void HideRunawayEps1(double[] wl, double[] e1, double[] e2, double dataMin, double dataMax)
+    {
+        double lo = double.PositiveInfinity, hi = double.NegativeInfinity, e2Max = 0;
+        for (int i = 0; i < wl.Length; i++)
+        {
+            if (double.IsFinite(e2[i]) && e2[i] > e2Max) e2Max = e2[i];
+            if (wl[i] < dataMin || wl[i] > dataMax || !double.IsFinite(e1[i])) continue;
+            lo = Math.Min(lo, e1[i]);
+            hi = Math.Max(hi, e1[i]);
+        }
+
+        if (hi < lo) return;
+        double room = 1 + 2 * e2Max;
+        for (int i = 0; i < wl.Length; i++)
+        {
+            if ((wl[i] < dataMin || wl[i] > dataMax) && (e1[i] < lo - room || e1[i] > hi + room)) e1[i] = double.NaN;
+        }
+    }
+
+    /// <summary>
+    /// After the plotted limits changed (the option, or an oscillator beyond the data moved): a view edge that
+    /// reached the old limit goes to the new one, and no edge is left outside the curves. The visible part of the
+    /// data, and with it the fit window, stays what it was.
+    /// </summary>
+    private void FollowPlottedLimits(double oldMin, double oldMax)
+    {
+        if (!double.IsFinite(oldMin) || !double.IsFinite(oldMax) || !double.IsFinite(_plotMinNm) || !double.IsFinite(_plotMaxNm)) return;
+        if (oldMin == _plotMinNm && oldMax == _plotMaxNm) return;
+
+        var (lo, hi) = PlotEps1.VisibleXRange;
+        if (!double.IsFinite(lo) || !double.IsFinite(hi)) return;
+
+        double slack = 1e-6 * (oldMax - oldMin);
+        bool toMin = lo <= oldMin + slack || lo < _plotMinNm, toMax = hi >= oldMax - slack || hi > _plotMaxNm;
+        if (toMin) lo = _plotMinNm;
+        if (toMax) hi = _plotMaxNm;
+        if ((toMin && toMax) || hi <= lo) PlotEps1.ZoomExtents();
+        else PlotEps1.SetVisibleXRange(lo, hi);
     }
 
     /// <summary>Keeps eps-1 and eps-2 x-axis zoom linked (drag-zoom, double-click extents).</summary>
@@ -335,6 +590,12 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         _bandGapLine = null;
         _bandGapKnob = null;
         _drudeShapeKnob = null;
+
+        // Handles off the plotted wavelengths stay hidden (they would land on the axis labels or the parameter
+        // list); "Expand the x-axis" brings them into view. A knob on the frame's edge still shows whole.
+        HandleOverlay.Clip = PlotEps2.TryGetPlotBoundsInControl(out Rect frame)
+            ? new RectangleGeometry { Rect = new Rect(frame.Left - KnobSize / 2 - 1, -1e4, frame.Width + KnobSize + 2, 2e4) }
+            : null;
 
         // The bandgap line/knob first, then the FWHM/peak/shape knobs.
         PositionBandGap();
@@ -454,9 +715,9 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     private static double Clamp(double v, double lo, double hi) => Math.Max(lo, Math.Min(hi, v));
 
     /// <summary>
-    /// Prompts (via a flyout - a ContentDialog can't open another one) for the oscillator resolution
-    /// (eV), then auto-places Gaussian oscillators within the draggable fit-range window. The resolution
-    /// is the inter-oscillator spacing, the Gaussian broadening, and twice the onset-search slide step.
+    /// Prompts (via a flyout - a ContentDialog can't open another one) for the resolution (eV), then builds
+    /// the oscillators from nothing to reproduce the reference on every data wavelength. The resolution is
+    /// the narrowest oscillator allowed.
     /// </summary>
     private void AutoOscillator_Click(object sender, RoutedEventArgs e)
     {
@@ -478,7 +739,7 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         var panel = new StackPanel { Spacing = 8, MinWidth = 180 };
         panel.Children.Add(new TextBlock
         {
-            Text = "Spacing between oscillators and their broadening.",
+            Text = "The narrowest oscillator allowed. Replaces the oscillators there now.",
             FontSize = 11,
             TextWrapping = TextWrapping.Wrap,
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
@@ -492,8 +753,10 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
             double res = double.IsFinite(box.Value) && box.Value > 0 ? box.Value : _lastAutoOscResolutionEv;
             _lastAutoOscResolutionEv = res;
             flyout.Hide();
-            // AutoPlaceOscillatorsInFitRange raises Changed -> OnVmChanged refreshes plots + the window.
-            _vm.AutoPlaceOscillatorsInFitRange(res);
+            // Auto Osc uses every data wavelength: the whole range is shown, so the RMSE and the next Fit cover it too.
+            PlotEps2.ZoomExtents();
+            // AutoPlaceOscillators raises Changed -> OnVmChanged refreshes plots + the window.
+            _vm.AutoPlaceOscillators(res);
         };
 
         flyout.ShowAt(anchor);
@@ -609,6 +872,7 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         }
 
         _dragKind = DragKind.None;
+        if (_expandAxis) RefreshPlots();   // the plotted limits stood still during the drag
         PositionHandles();
         e.Handled = true;
     }

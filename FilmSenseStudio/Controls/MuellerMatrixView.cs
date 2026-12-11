@@ -23,9 +23,9 @@ namespace FilmSenseStudio.Controls;
 /// The Graphs panel's Mueller tab: the measured Mueller matrix (<see cref="AnalysisSession.CurrentMueller"/>), normalized to
 /// M11, as a 4×4 grid of small plots of each element against wavelength, one marker per LED in its colour, on −1…1 or each on
 /// its own scale (Auto scale: the plotted values' own minimum to maximum); m11 is 1 (the normalization). The header's Model
-/// picks what the measurement is compared with (<see cref="AnalysisSession.MuellerModel"/>): the isotropic matrix of the layer
-/// model generated for a reflection measurement's N, C, S, or a polarizer or a waveplate fitted to the matrix (Fit results
-/// lists it; the waveplate's also offers its axis dispersion, a refit). The
+/// picks what the measurement is compared with (<see cref="AnalysisSession.MuellerModel"/>): the layer model's matrix (the
+/// 4×4 model's with Mueller matrix modeling; with standard modeling the isotropic matrix of its N, C, S), or a polarizer or
+/// a waveplate fitted to the matrix (Fit results lists it; the waveplate's also offers its axis dispersion, a refit). The
 /// model's elements are drawn as a dashed curve as the measurement would read them: the source polarizer's light has a small
 /// circular part, the same at every position, so in a 12-element measurement the sample's response to it lands in the first
 /// three columns (<see cref="MuellerData.FoldIn"/>), and the model's curves include that the same way. The measured values are
@@ -42,7 +42,7 @@ public sealed partial class MuellerMatrixView : UserControl
     private readonly Button _resetZoom = new() { Content = "Reset zoom", Visibility = Visibility.Collapsed };
     // Short choices (their tooltips say more), at the longest one's width so the header doesn't shift with the choice.
     private readonly ComboBox _model = new() { MinWidth = 112, VerticalAlignment = VerticalAlignment.Center };
-    private readonly ComboBoxItem _isotropicItem = new() { Content = "Isotropic" };
+    private readonly ComboBoxItem _isotropicItem = new() { Content = "Layer model" };
 
     // The Analysis window's retarder or polarizer model (MuellerModelKind.Element): enabled while the model is one.
     private readonly ComboBoxItem _elementItem = new() { Content = "Analysis model" };
@@ -91,12 +91,13 @@ public sealed partial class MuellerMatrixView : UserControl
         ToolTipService.SetToolTip(_elementItem, "The Analysis window's retarder or polarizer model (Model menu): at the LEDs averaged over each band, "
             + "and its smooth curve what an LED centred at each wavelength would read (fringes faster than a band wash out)");
         _autoScale.IsChecked = s_autoScale;
-        ToolTipService.SetToolTip(_model, "What the measurement is compared with: None; Isotropic, the matrix of the layer model's N, C, S "
-            + "(reflection: the fit is to N, C, S); Polarizer, a linear diattenuating retarder fitted to the matrix: one axis θ, and a "
+        ToolTipService.SetToolTip(_model, "What the measurement is compared with: None; Layer model, the Analysis window's layer model "
+            + "(what Fit fits); Polarizer, a linear diattenuating retarder fitted to the matrix: one axis θ, and a "
             + "diattenuation and a retardance per LED; Waveplate, a linear retarder fitted to the matrix: one fast axis θ, and per LED "
             + "a retardance, an optical rotation and a dephasing");
         ToolTipService.SetToolTip(noneItem, "The measurement alone");
-        ToolTipService.SetToolTip(_isotropicItem, "The layer model: the matrix of its N, C, S (needs a reflection measurement: its N, C, S are what the fit uses)");
+        ToolTipService.SetToolTip(_isotropicItem, "The Analysis window's layer model: its Mueller matrix with Mueller matrix modeling (the fit is to "
+            + "the elements); with standard modeling, the isotropic matrix of its N, C, S (the fit is to N, C, S)");
         ToolTipService.SetToolTip(polarizerItem, "A polarizer fitted to the matrix: a linear diattenuating retarder, one axis θ for every LED, and a diattenuation and a retardance per LED");
         ToolTipService.SetToolTip(waveplateItem, "A waveplate fitted to the matrix: a linear retarder with its fast axis θ (one for every LED), plus per LED "
             + "an optical rotation and a dephasing (a spread of the retardance across the beam)");
@@ -195,10 +196,10 @@ public sealed partial class MuellerMatrixView : UserControl
     /// <summary>The user turned Difference mode on or off with this view's own button.</summary>
     public event EventHandler? DifferenceModeChanged;
 
-    // A new measurement shows every wavelength.
+    // A new measurement shows every wavelength; another sample of a set of Mueller matrix files keeps the zoom.
     private void OnMuellerChanged(object? sender, EventArgs e) => DispatcherQueue.TryEnqueue(() =>
     {
-        _zoomLo = _zoomHi = null;
+        if (e is not MuellerSampleShownEventArgs) _zoomLo = _zoomHi = null;
         Redraw();
     });
 
@@ -319,9 +320,9 @@ public sealed partial class MuellerMatrixView : UserControl
             MuellerModelKind.Polarizer => "polarizer model",
             MuellerModelKind.Waveplate => "waveplate model",
             MuellerModelKind.Element => (session.Element?.Name.ToLowerInvariant() ?? "element") + " model",
-            _ => "isotropic model (from its N, C, S)",
+            _ => session.FitsMuellerElements ? "layer model" : "layer model (isotropic, from its N, C, S)",
         };
-        if (kind == MuellerModelKind.Isotropic && !model) parts.Add("isotropic model: none generated yet");
+        if (kind == MuellerModelKind.Isotropic && !model) parts.Add("layer model: none generated yet");
         if (difference) parts.Add("difference: measured − model (the model is the dashed 0 line)");
         else if (model) parts.Add($"dashed: the {name} as the instrument would read it");
         return string.Join("  ·  ", parts);

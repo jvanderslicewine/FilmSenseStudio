@@ -129,7 +129,8 @@
                         ValueChanged="Number_ValueChanged" />
                 </Grid>
 
-                <!--  Square, rectangular and polar grids: by spacing (the instrument's way) or by the number of points.  -->
+                <!--  Square, rectangular and polar grids: by spacing (the instrument's way) or by the number of points.
+                      The sunflower is always set by its number of points: the box alone, moved to the left.  -->
                 <Grid x:Name="GridByRow" ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -148,6 +149,30 @@
                         Minimum="1"
                         SmallChange="1"
                         SpinButtonPlacementMode="Compact"
+                        ValueChanged="Number_ValueChanged" />
+                </Grid>
+
+                <!--  Sunflower: the ring of points on the edge exclusion, and the pattern's rotation.  -->
+                <Grid x:Name="SunflowerRow" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <NumberBox
+                        x:Name="EdgeRingBox"
+                        Header="Edge ring (α)"
+                        Minimum="0"
+                        SmallChange="0.5"
+                        SpinButtonPlacementMode="Compact"
+                        ToolTipService.ToolTip="Puts a ring of points exactly on the edge exclusion: this number × √(number of points) of them, and the others close up to it. 0 = none, the plain sunflower, whose outermost points step in a little one after the other. About 2 gives an even edge."
+                        ValueChanged="Number_ValueChanged" />
+                    <NumberBox
+                        x:Name="RotationBox"
+                        Grid.Column="1"
+                        Header="Rotation (°)"
+                        SmallChange="5"
+                        SpinButtonPlacementMode="Compact"
+                        ToolTipService.ToolTip="Turns the whole pattern counterclockwise by this angle"
                         ValueChanged="Number_ValueChanged" />
                 </Grid>
 

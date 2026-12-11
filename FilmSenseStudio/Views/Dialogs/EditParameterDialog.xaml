@@ -133,7 +133,7 @@
             Foreground="{ThemeResource SystemFillColorCriticalBrush}"
             Visibility="Collapsed" />
 
-        <!--  Parameter adjustment: how much Value/Min/Max move per mouse-wheel notch (or arrow key).  -->
+        <!--  Parameter adjustment: how much this parameter moves per nudge (its own setting, stored with Apply).  -->
         <StackPanel Spacing="2">
             <TextBlock
                 x:Name="ScrollStepLabel"
@@ -148,7 +148,7 @@
                 StepFrequency="1"
                 TickFrequency="1"
                 TickPlacement="Outside"
-                ToolTipService.ToolTip="How much Value / Min / Max change per mouse-wheel notch (or Up/Down arrow) — slide left for fine steps, right for coarse."
+                ToolTipService.ToolTip="How much this parameter changes per Shift+wheel notch, and per wheel notch or Up/Down arrow in the boxes above: left for fine steps, right for coarse. Each parameter keeps its own setting."
                 ValueChanged="ScrollStepSlider_ValueChanged" />
         </StackPanel>
 

@@ -20,6 +20,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     private readonly AnalysisSession _session = AppServices.Analysis;
     private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherQueueTimer _generateTimer;
+    private readonly DispatcherQueueTimer _fitCancelTimer;
     private bool _rebuilding;
 
     // Stack position (index into Model.Layers) of the selected layer, preserved across sample
@@ -69,13 +70,31 @@ public sealed partial class LayerStackViewModel : ObservableObject
 
         // Ctrl+F runs the same Fit as the button (no-op while a fit is already running).
         AppShortcuts.FitRequested = () => { if (FitCommand.CanExecute(null)) FitCommand.Execute(null); };
+        // Esc cancels the running fit (and is left to whatever else uses it when none runs).
+        AppShortcuts.CancelFitRequested = CancelFitByKey;
+        // The Fit button offers Cancel once a fit has run for half a second: a quick fit doesn't flash it, and the second
+        // click of a double-click on Fit doesn't cancel the fit the first one started.
+        _fitCancelTimer = _dispatcher.CreateTimer();
+        _fitCancelTimer.Interval = TimeSpan.FromMilliseconds(500);
+        _fitCancelTimer.IsRepeating = false;
+        _fitCancelTimer.Tick += (_, _) => IsFitCancellable = _session.CanCancelFit || IsElementFitting;
         AppShortcuts.OpenModelRequested = OpenModel;
 
         _session.ModelChanged += (_, _) => RunOnUi(Rebuild);
+        _session.NewModelLoaded += (_, _) => RunOnUi(ResetWavelengthShiftShown);
         _session.MeasuredChanged += (_, _) => RunOnUi(() =>
         {
             // Opening data sets the LED-bandwidth default from the data kind (FS on, spectroscopic off).
             OnPropertyChanged(nameof(LedCorrection));
+            // And the modeling (a Mueller matrix measurement: Mueller matrix modeling) and the geometry (a
+            // straight-through one is modeled in transmission, through the substrate).
+            OnPropertyChanged(nameof(MuellerModeling));
+            OnPropertyChanged(nameof(StandardModeling));
+            OnPropertyChanged(nameof(BacksideReflection));
+            OnPropertyChanged(nameof(TransmissionEllipsometry));
+            OnPropertyChanged(nameof(BacksidePercent));
+            OnPropertyChanged(nameof(BacksidePercentFit));
+            RefreshBacksideSuppression();
             // The active model changes on a sample switch; keep the toggle + substrate thickness in sync.
             OnPropertyChanged(nameof(EnableIntensityFit));
             OnPropertyChanged(nameof(ShowIntensityFitWeight));
@@ -83,6 +102,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
             OnPropertyChanged(nameof(AngleOffset));
             OnPropertyChanged(nameof(FitAngleOffset));
             OnPropertyChanged(nameof(AngleOffsetIsMSA));
+            RefreshWavelengthShift();   // and its chips: the wavelengths of the now-active data
             OnPropertyChanged(nameof(NonUniformityPercent));
             OnPropertyChanged(nameof(NonUniformityFit));
             OnPropertyChanged(nameof(NonUniformityIsMSA));
@@ -106,18 +126,31 @@ public sealed partial class LayerStackViewModel : ObservableObject
             OnPropertyChanged(nameof(ShowIntensityFitWeight));
             OnPropertyChanged(nameof(ShowMsa));   // MSA toggles appear/disappear with the sample count
             OnPropertyChanged(nameof(AngleOffsetIsMSA));
+            OnPropertyChanged(nameof(WavelengthShiftIsMSA));
             OnPropertyChanged(nameof(NonUniformityIsMSA));
             OnPropertyChanged(nameof(DeltaOffset1IsMSA));
             OnPropertyChanged(nameof(DeltaOffset2IsMSA));
             foreach (var r in AllRows) r.RefreshThicknessVisibility();
         });
+        _session.ModelingChanged += (_, _) => RunOnUi(() =>
+        {
+            OnPropertyChanged(nameof(MuellerModeling));
+            OnPropertyChanged(nameof(StandardModeling));
+        });
         _session.FitCompleted += (_, outcome) => RunOnUi(() =>
             FitStatus = outcome.Succeeded ? $"Fit complete. RMSE = {Services.UnitConverter.Format(outcome.Mse)}" : "Fit failed.");
+        // A cancelled fit (Cancel, Esc), whoever started it: the model is as it was, and the status says so with its RMSE.
+        _session.FitCancelled += (_, outcome) => RunOnUi(() =>
+            FitStatus = $"Fit cancelled; the model is unchanged. RMSE = {Services.UnitConverter.Format(outcome.Mse)}");
+        _session.CanCancelFitChanged += (_, _) => RunOnUi(OnCancellableFitChanged);
+        // A long starting-value grid search says how far it is, from the fit's worker (dropped once the fit has ended).
+        _session.FitProgress = new Progress<string>(text => RunOnUi(() => { if (_session.IsBusy) FitStatus = text; }));
         // A fit started elsewhere (Auto-Fit, the report's Refit, Auto MSA): Fit waits for it, the status says so, and
         // a run that ends without a result gives the previous status back.
         _session.BusyChanged += (_, _) => RunOnUi(() =>
         {
             FitCommand.NotifyCanExecuteChanged();
+            FitOrCancelCommand.NotifyCanExecuteChanged();
             if (IsBusy) return;   // this panel's own run keeps its status
             if (_session.IsBusy) { _statusBeforeBusy = FitStatus; FitStatus = FittingText; }
             else if (FitStatus == FittingText && _statusBeforeBusy != null) FitStatus = _statusBeforeBusy;
@@ -181,6 +214,44 @@ public sealed partial class LayerStackViewModel : ObservableObject
                 ScheduleGenerate();
             }
         }
+    }
+
+    /// <summary>
+    /// Mueller matrix modeling: the sample is computed with the 4×4 model, and a Mueller matrix measurement is fitted
+    /// element by element. Off is standard modeling: the fit is to N, C and S (a layer with in-plane anisotropy is
+    /// still computed with the 4×4 model). The data set the default when they load (a Mueller matrix measurement: on;
+    /// standard data: off); a choice made here stays for data of that kind.
+    /// </summary>
+    public bool MuellerModeling
+    {
+        get => _session.Model?.MuellerModeling ?? false;
+        set
+        {
+            if (_session.Model == null || _session.Model.MuellerModeling == value) return;
+            if (RefuseWhileBusy())
+            {
+                _dispatcher.TryEnqueue(RaiseModeling);   // the choice flips back
+                return;
+            }
+
+            _session.SetMuellerModeling(value);
+            RaiseModeling();
+            ScheduleGenerate();
+
+            void RaiseModeling()
+            {
+                OnPropertyChanged(nameof(MuellerModeling));
+                OnPropertyChanged(nameof(StandardModeling));
+            }
+        }
+    }
+
+    /// <summary>Standard modeling: <see cref="MuellerModeling"/> off. The two are one choice (two radio buttons: the
+    /// one that is cleared writes false here, which is the other's news to tell).</summary>
+    public bool StandardModeling
+    {
+        get => !MuellerModeling;
+        set { if (value) MuellerModeling = false; }
     }
 
     /// <summary>
@@ -670,12 +741,15 @@ public sealed partial class LayerStackViewModel : ObservableObject
         }
     }
 
-    // The angle-offset card's visibility derives from the offset value and its Fit flag.
+    // The angle-offset card's visibility derives from the offset value and its Fit flag; the wavelength-shift card's
+    // from the shift and its Fit flag.
     protected override void OnPropertyChanged(System.ComponentModel.PropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
         if (e.PropertyName is nameof(AngleOffset) or nameof(FitAngleOffset))
             base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(AngleOffsetEnabled)));
+        if (e.PropertyName is nameof(WavelengthShift) or nameof(FitWavelengthShift))
+            base.OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs(nameof(WavelengthShiftEnabled)));
     }
 
     /// <summary>MSA (per-sample) designation is only meaningful when multiple samples are loaded.</summary>
@@ -874,8 +948,9 @@ public sealed partial class LayerStackViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Toggles uniaxial anisotropy on a layer: adding wraps the current material
-    /// as the ordinary (XY) arm with a deep-cloned extraordinary (Z) arm; removing restores XY.
+    /// "Convert to anisotropic" / "Convert to isotropic": converting wraps the layer's material as the ordinary (XY)
+    /// arm of an anisotropic one with a deep-cloned extraordinary (Z) arm: uniaxial, its optic axis along the surface
+    /// normal (the layer editor makes it biaxial and turns its axes); converting back restores XY.
     /// </summary>
     public void ToggleAnisotropy(LayerRowViewModel row)
     {
@@ -888,7 +963,9 @@ public sealed partial class LayerStackViewModel : ObservableObject
             if (remove && l.Material is UniaxialModel uni)
                 l.Material = uni.MaterialXY ?? uni.MaterialZ ?? l.Material;
             else if (!remove && l.Material is not UniaxialModel)
+            {
                 l.Material = new UniaxialModel(l.Material, l.Material.DeepClone());
+            }
         });
 
         _session.NotifyModelChanged();
@@ -990,17 +1067,18 @@ public sealed partial class LayerStackViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Sets the material for one direction (ordinary XY or extraordinary Z) of a uniaxial layer,
-    /// allowing each arm of the anisotropic "package" to use a different file/model.
+    /// Sets the material for one direction of an anisotropic layer (ordinary XY or extraordinary Z; a biaxial
+    /// layer's X, Y or Z), allowing each arm of the anisotropic "package" to use a different file/model.
     /// </summary>
-    public void SetUniaxialDirectionMaterial(LayerRowViewModel row, IMaterialModel material, bool isZ)
+    public void SetUniaxialDirectionMaterial(LayerRowViewModel row, IMaterialModel material, OpticalAxis arm)
     {
         if (row?.Layer?.Material is not UniaxialModel || material == null || RefuseWhileBusy()) return;
         _session.EditLayerInEverySample(row.Layer, l =>   // every sample's copy gets its own copy of the material
         {
             if (l.Material is not UniaxialModel uni) return;
             var mat = ReferenceEquals(l, row.Layer) ? material : material.DeepClone();
-            if (isZ) uni.MaterialZ = mat;
+            if (arm == OpticalAxis.Z) uni.MaterialZ = mat;
+            else if (arm == OpticalAxis.Y) uni.MaterialY = mat;
             else uni.MaterialXY = mat;
         });
         _session.NotifyModelChanged();
@@ -1543,7 +1621,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
             var outcome = await _session.FitAsync(_session.VisibleRangeMin, _session.VisibleRangeMax);
             // A retarder or polarizer model says how its fit went (or why it couldn't run: no Mueller measurement).
             if (_session.IsElementMode && _session.ElementFitMessage is { Length: > 0 } message) FitStatus = message;
-            else if (outcome is { Succeeded: false, Message: { Length: > 0 } why }) FitStatus = why;   // why nothing was fitted
+            else if (outcome is { Succeeded: false, Cancelled: false, Message: { Length: > 0 } why }) FitStatus = why;   // why nothing was fitted
         }
         catch (Exception ex)
         {
@@ -1628,7 +1706,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     [ObservableProperty]
     private bool _isDynamicFitting;
 
-    partial void OnIsDynamicFittingChanged(bool value) => OnPropertyChanged(nameof(IsCancellable));
+    partial void OnIsDynamicFittingChanged(bool value) => OnCancelKindChanged();
 
     /// <summary>
     /// Sequential dynamic-series fit: fits every time point in order (or reverse when
@@ -1670,31 +1748,104 @@ public sealed partial class LayerStackViewModel : ObservableObject
         }
     }
 
-    /// <summary>True while a cancellable long operation (map/dynamic fit or extraction) is running.</summary>
-    public bool IsCancellable => IsMapFitting || IsExtracting || IsDynamicFitting || IsElementFitting;
+    /// <summary>True while a cancellable long operation (a fit that has run for a moment, a map/dynamic fit or an
+    /// extraction) is running: the status row shows its Cancel.</summary>
+    public bool IsCancellable => IsMapFitting || IsExtracting || IsDynamicFitting || IsElementFitting || IsFitCancellable;
 
     /// <summary>A retarder or polarizer fit is running (its Peaks search can take seconds): Cancel stops it.</summary>
     [ObservableProperty]
     private bool _isElementFitting;
 
-    partial void OnIsElementFittingChanged(bool value) => OnPropertyChanged(nameof(IsCancellable));
+    partial void OnIsElementFittingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsCancellable));
+        OnCancellableFitChanged();
+    }
 
-    partial void OnIsMapFittingChanged(bool value) => OnPropertyChanged(nameof(IsCancellable));
+    partial void OnIsMapFittingChanged(bool value) => OnCancelKindChanged();
 
-    partial void OnIsExtractingChanged(bool value) => OnPropertyChanged(nameof(IsCancellable));
+    partial void OnIsExtractingChanged(bool value) => OnCancelKindChanged();
 
-    /// <summary>Cancels a running map fit or optical-constant extraction (keeps results so far).</summary>
+    private void OnCancelKindChanged()
+    {
+        OnPropertyChanged(nameof(IsCancellable));
+        OnPropertyChanged(nameof(CancelToolTip));
+    }
+
+    /// <summary>
+    /// A fit that Cancel stops (the session's own: the Fit button, Auto-Fit after a measurement, the report's Refit; or an
+    /// element fit) has run for half a second: the Fit button is its Cancel until it ends, and the status row shows Cancel.
+    /// </summary>
+    [ObservableProperty]
+    private bool _isFitCancellable;
+
+    partial void OnIsFitCancellableChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsCancellable));
+        OnPropertyChanged(nameof(FitButtonGlyph));
+        OnPropertyChanged(nameof(FitButtonToolTip));
+        OnPropertyChanged(nameof(CancelToolTip));
+        FitOrCancelCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>A fit that Cancel stops has started or ended: half a second into it the Fit button offers Cancel.</summary>
+    private void OnCancellableFitChanged()
+    {
+        _fitCancelTimer.Stop();
+        if (_session.CanCancelFit || IsElementFitting) _fitCancelTimer.Start();
+        else IsFitCancellable = false;
+    }
+
+    /// <summary>The Fit button's icon: Fit, or Stop while it is the running fit's Cancel.</summary>
+    public string FitButtonGlyph => IsFitCancellable ? "" : "";
+
+    public string FitButtonToolTip => IsFitCancellable
+        ? "Cancel the fit (Esc). The model goes back to what it was before the fit."
+        : "Fit model to data. Right-click for map fitting.";
+
+    /// <summary>The status row's Cancel: a map fit, a dynamic fit and an extraction keep what they have done; a fit keeps nothing.</summary>
+    public string CancelToolTip => IsMapFitting || IsExtracting || IsDynamicFitting
+        ? "Stop the running operation (results so far are kept)"
+        : "Cancel the fit (Esc). The model goes back to what it was before the fit.";
+
+    /// <summary>Cancels the running fit (the model goes back to what it was before it), map or dynamic fit or
+    /// optical-constant extraction (these keep the results so far).</summary>
     [RelayCommand]
     private void Cancel()
     {
         _mapFitCts?.Cancel();
         _extractCts?.Cancel();
+        _session.CancelFit();
         _session.CancelElementFit();
     }
 
+    /// <summary>Esc: cancels the running fit and takes the key; false (the key is not ours) when no fit runs that Cancel stops.</summary>
+    private bool CancelFitByKey()
+    {
+        if (!_session.CanCancelFit && !IsElementFitting) return false;
+        _session.CancelFit();
+        _session.CancelElementFit();
+        return true;
+    }
+
+    /// <summary>The Fit button: Fit, and while a fit runs that it can cancel (<see cref="IsFitCancellable"/>), that fit's
+    /// Cancel. One button, so Cancel is where the pointer already is.</summary>
+    [RelayCommand(CanExecute = nameof(CanFitOrCancel))]
+    private void FitOrCancel()
+    {
+        if (IsFitCancellable) Cancel();
+        else if (FitCommand.CanExecute(null)) FitCommand.Execute(null);
+    }
+
+    private bool CanFitOrCancel() => IsFitCancellable || CanFit();
+
     private bool CanFit() => !IsBusy && !_session.IsBusy;
 
-    partial void OnIsBusyChanged(bool value) => FitCommand.NotifyCanExecuteChanged();
+    partial void OnIsBusyChanged(bool value)
+    {
+        FitCommand.NotifyCanExecuteChanged();
+        FitOrCancelCommand.NotifyCanExecuteChanged();
+    }
 
     private const string FittingText = "Fitting...";
     private string? _statusBeforeBusy;
@@ -1741,15 +1892,16 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>Clears all n/k comparison overlays.</summary>
     public void ClearNkComparison() => _session.ClearNkComparisons();
 
-    /// <summary>Graphs the optical properties of a single direction (XY or Z) of a uniaxial layer.</summary>
-    public void GraphDirectionOpticalProperties(LayerRowViewModel row, bool isZ)
+    /// <summary>Graphs the optical properties of a single direction of an anisotropic layer (XY or Z; a biaxial
+    /// layer's X, Y or Z).</summary>
+    public void GraphDirectionOpticalProperties(LayerRowViewModel row, OpticalAxis arm)
     {
         if (row?.Layer == null || _session.Model == null) return;
         int idx = _session.Model.Layers.IndexOf(row.Layer);
         if (idx < 0) return;
 
         _session.OpticalPropertiesLayerIndex = idx;
-        _session.OpticalPropertiesAxis = isZ ? OpticalAxis.Z : OpticalAxis.XY;
+        _session.OpticalPropertiesAxis = arm == OpticalAxis.Both ? OpticalAxis.XY : arm;
         _session.RefreshOpticalProperties();
     }
 
@@ -1892,6 +2044,8 @@ public sealed partial class LayerStackViewModel : ObservableObject
         _rebuilding = false;
 
         OnPropertyChanged(nameof(LedCorrection));
+        OnPropertyChanged(nameof(MuellerModeling));
+        OnPropertyChanged(nameof(StandardModeling));
         OnPropertyChanged(nameof(BacksideReflection));
         OnPropertyChanged(nameof(TransmissionEllipsometry));
         OnPropertyChanged(nameof(BacksidePercent));
@@ -1907,6 +2061,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
         OnPropertyChanged(nameof(HasSubstrate));
         OnPropertyChanged(nameof(AngleOffset));
         OnPropertyChanged(nameof(FitAngleOffset));
+        RefreshWavelengthShift();
         // Delta offsets: a fit writes their values straight into the model (and raises ModelChanged), so the
         // boxes must re-read them here too, or they keep showing the pre-fit value.
         OnPropertyChanged(nameof(DeltaOffsetEnabled));

@@ -31,10 +31,11 @@ internal static class DataWriter
         var s = d.S.Count > 0 ? d.S[0] : new double[nw];
         var depol = d.Depolarization.Count > 0 ? d.Depolarization[0] : new double[nw];
 
+        // a zone-averaged measurement's angle is written negative, as the instrument writes it
         var sb = new StringBuilder();
         sb.AppendLine("Film_Sense_Data");
         sb.Append(nw.ToString(Inv)).Append('\t').Append('1').Append('\t')
-          .Append(aoi.ToString("0.0##", Inv)).AppendLine();
+          .Append((d.ZoneAveraged == true ? -aoi : aoi).ToString("0.0##", Inv)).AppendLine();
 
         bool hasLs = d.LedLineshapes != null && d.LedLineshapes.Count == nw;
         for (int i = 0; i < nw; i++)
@@ -88,7 +89,7 @@ internal static class DataWriter
         var sb = new StringBuilder();
         sb.Append("Film_Sense_Dyn_Data").Append('\n');
         sb.Append(nw.ToString(Inv)).Append('\t').Append(npts.ToString(Inv)).Append('\t')
-          .Append(F(aoi)).Append('\t').Append(nParms.ToString(Inv)).Append('\n');
+          .Append(F(d.ZoneAveraged == true ? -aoi : aoi)).Append('\t').Append(nParms.ToString(Inv)).Append('\n');
 
         // LED-lineshape rows (7 cols): P W E_L E_R E_L2 E_R2 S. Fallback: peak-nm + zeros (like ToFilmSenseData).
         bool hasLs = d.LedLineshapes != null && d.LedLineshapes.Count == nw;

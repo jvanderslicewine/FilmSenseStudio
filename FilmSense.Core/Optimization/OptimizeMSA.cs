@@ -89,7 +89,39 @@ public sealed class OptimizeMSA
     /// <param name="gridSearchStart">Run the starting-value grid search first. Multi-pass fits pass false after the first
     /// pass (as <see cref="Optimize.RunFit"/>): a later pass refines the previous solution instead of resetting the searched
     /// parameters to the best grid point with the other parameters where the last pass left them.</param>
-    public Tuple<Dictionary<string, double>, double> RunFit(bool gridSearchStart = true)
+    /// <param name="ct">Cancels the fit, as <see cref="Optimize.RunFit"/>'s: looked at between model evaluations (the
+    /// starting-value search, every iteration, the Jacobian's columns, the error bars). A cancelled fit throws
+    /// <see cref="OperationCanceledException"/> and leaves every value of every sample's model as it was when the fit
+    /// started.</param>
+    public Tuple<Dictionary<string, double>, double> RunFit(bool gridSearchStart = true, CancellationToken ct = default)
+    {
+        if (!ct.CanBeCanceled) return RunFitCore(gridSearchStart);
+
+        var before = new Dictionary<Parameter, double>(ReferenceEqualityComparer.Instance);
+        foreach (var m in _models)
+        {
+            if (m == null) continue;
+            foreach (var fp in Optimize.CollectAllParamsForModel(m).Values) before[fp.Ref] = fp.Ref.Value;
+        }
+        _cancel = ct;
+        try
+        {
+            return RunFitCore(gridSearchStart);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            foreach (var kv in before) kv.Key.SetValueSilently(kv.Value);
+            throw;
+        }
+        finally
+        {
+            _cancel = default;
+        }
+    }
+
+    private CancellationToken _cancel;   // the running RunFit's (none outside one)
+
+    private Tuple<Dictionary<string, double>, double> RunFitCore(bool gridSearchStart)
     {
         _hasCross = HasCrossSampleCouplings();
 
@@ -156,8 +188,18 @@ public sealed class OptimizeMSA
 
         int nVars = vars.Count;
 
-        // Grid search: choose starting values for any fit variable with a positive search Increment.
-        if (gridSearchStart) GridSearchStart(vars, datasets, totalRows);
+        // Grid search: choose starting values for any fit variable with a positive search Increment. The values the
+        // models have now are kept (as in Optimize.RunFit): when the search starts the fit somewhere else, the fit is
+        // also run from them, and the better of the two results is the fit's, so a search can only help.
+        double[] here = null;
+        if (gridSearchStart)
+        {
+            var before = new double[nVars];
+            for (int k = 0; k < nVars; k++) before[k] = vars[k].Value;
+            GridSearchStart(vars, resultNames, datasets, totalRows);
+            for (int k = 0; k < nVars; k++)
+                if (vars[k].Value != before[k]) { here = before; break; }
+        }
 
         var r0 = new double[totalRows];
         FillAll(datasets, r0);
@@ -168,57 +210,81 @@ public sealed class OptimizeMSA
 
         var rPert = new double[totalRows];
         var J = new double[totalRows, nVars];
-        double lambda = 1e-3;
         const double lambdaMax = 1e12;
 
-
-        for (int iter = 0; iter < _maxIter; iter++)
+        // Levenberg-Marquardt from the variables' present values (r0 and chi0 are theirs, and follow the fit).
+        void Refine()
         {
-
-
-            // ---- Numeric Jacobian of the modeled data: Jcalc = d(calc)/d(p) ----
-            FillJacobian(vars, datasets, r0, rPert, J);
-
-            // ---- Normal equations: alpha = Jt J, beta = Jt r0 ----
-            var alpha = new double[nVars, nVars];
-            var beta = new double[nVars];
-            for (int i = 0; i < nVars; i++)
+            double lambda = 1e-3;
+            for (int iter = 0; iter < _maxIter; iter++)
             {
-                double bi = 0.0;
-                for (int row = 0; row < totalRows; row++) bi += r0[row] * J[row, i];
-                beta[i] = bi;
+                _cancel.ThrowIfCancellationRequested();
 
-                for (int j = i; j < nVars; j++)
+                // ---- Numeric Jacobian of the modeled data: Jcalc = d(calc)/d(p) ----
+                FillJacobian(vars, datasets, r0, rPert, J);
+
+                // ---- Normal equations: alpha = Jt J, beta = Jt r0 ----
+                var alpha = new double[nVars, nVars];
+                var beta = new double[nVars];
+                for (int i = 0; i < nVars; i++)
                 {
-                    double a = 0.0;
-                    for (int row = 0; row < totalRows; row++) a += J[row, i] * J[row, j];
-                    alpha[i, j] = a;
-                    alpha[j, i] = a;
+                    double bi = 0.0;
+                    for (int row = 0; row < totalRows; row++) bi += r0[row] * J[row, i];
+                    beta[i] = bi;
+
+                    for (int j = i; j < nVars; j++)
+                    {
+                        double a = 0.0;
+                        for (int row = 0; row < totalRows; row++) a += J[row, i] * J[row, j];
+                        alpha[i, j] = a;
+                        alpha[j, i] = a;
+                    }
+                }
+
+                var delta = SolveDamped(alpha, beta, lambda, nVars);
+
+                _cancel.ThrowIfCancellationRequested();   // before the trial evaluation (RunFit puts every value back)
+                var saved = new double[nVars];
+                for (int k = 0; k < nVars; k++) saved[k] = vars[k].Value;
+                for (int k = 0; k < nVars; k++) vars[k].Set(saved[k] + delta[k]);
+
+                FillAll(datasets, rPert);
+                double chi1 = Dot(rPert, totalRows);
+
+                if (double.IsFinite(chi1) && chi1 < chi0)
+                {
+                    double rel = (chi0 - chi1) / Math.Max(1e-30, chi0);
+                    lambda = Math.Max(lambda / 3.0, 1e-9);
+                    Array.Copy(rPert, r0, totalRows);
+                    chi0 = chi1;
+                    if (rel < 1e-7) break;
+                }
+                else
+                {
+                    for (int k = 0; k < nVars; k++) vars[k].Set(saved[k]);   // rejected: undo, damp harder
+                    lambda = Math.Min(lambda * 5.0, lambdaMax);
+                    if (lambda >= lambdaMax) break;   // at the ceiling nothing more can be accepted
                 }
             }
+        }
 
-            var delta = SolveDamped(alpha, beta, lambda, nVars);
+        Refine();
+        if (here != null)
+        {
+            var found = new double[nVars];
+            for (int k = 0; k < nVars; k++) found[k] = vars[k].Value;
+            var rFound = (double[])r0.Clone();
+            double chiFound = chi0;
 
-            var saved = new double[nVars];
-            for (int k = 0; k < nVars; k++) saved[k] = vars[k].Value;
-            for (int k = 0; k < nVars; k++) vars[k].Set(saved[k] + delta[k]);
-
-            FillAll(datasets, rPert);
-            double chi1 = Dot(rPert, totalRows);
-
-            if (double.IsFinite(chi1) && chi1 < chi0)
+            for (int k = 0; k < nVars; k++) vars[k].Set(here[k]);
+            FillAll(datasets, r0);
+            chi0 = Dot(r0, totalRows);
+            Refine();
+            if (!(chi0 < chiFound))
             {
-                double rel = (chi0 - chi1) / Math.Max(1e-30, chi0);
-                lambda = Math.Max(lambda / 3.0, 1e-9);
-                Array.Copy(rPert, r0, totalRows);
-                chi0 = chi1;
-                if (rel < 1e-7) break;
-            }
-            else
-            {
-                for (int k = 0; k < nVars; k++) vars[k].Set(saved[k]);   // rejected: undo, damp harder
-                lambda = Math.Min(lambda * 5.0, lambdaMax);
-                if (lambda >= lambdaMax) break;   // at the ceiling nothing more can be accepted
+                for (int k = 0; k < nVars; k++) vars[k].Set(found[k]);
+                Array.Copy(rFound, r0, totalRows);
+                chi0 = chiFound;
             }
         }
 
@@ -376,6 +442,10 @@ public sealed class OptimizeMSA
                     errors[resultNames[k]] = Optimize.Confidence90 * Math.Sqrt(variance);
             }
         }
+        catch (OperationCanceledException) when (_cancel.IsCancellationRequested)
+        {
+            throw;   // cancelled in the Jacobian: the fit is cancelled (RunFit), not finished without error bars
+        }
         catch
         {
             // Uncertainties are diagnostics; never let them fail the fit.
@@ -421,6 +491,7 @@ public sealed class OptimizeMSA
         Array.Clear(J, 0, J.Length);
         for (int k = 0; k < vars.Count; k++)
         {
+            _cancel.ThrowIfCancellationRequested();
             var v = vars[k];
             double x = v.Value;
             double h = Math.Max(1e-7, Math.Abs(x) * 1e-4);
@@ -512,7 +583,8 @@ public sealed class OptimizeMSA
         var x0 = vars.Select(v => v.Value).ToArray();
         Array.Clear(J, 0, J.Length);
 
-        Parallel.For(0, vars.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, vars.Count) }, k =>
+        // A cancelled fit starts no further column (the ones under way finish) and the loop throws OperationCanceledException.
+        Parallel.For(0, vars.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, vars.Count), CancellationToken = _cancel }, k =>
         {
             var w = workers.Value;
             if (w.Epoch != epoch)
@@ -602,11 +674,20 @@ public sealed class OptimizeMSA
     /// refines. Variables with Increment &lt;= 0 keep their current value. Bounds always clamp via
     /// FitVar.Set. No-op when the grid would exceed the evaluation cap.
     /// </summary>
-    private void GridSearchStart(List<FitVar> vars, List<Dataset> datasets, int totalRows)
+    private void GridSearchStart(List<FitVar> vars, List<string> resultNames, List<Dataset> datasets, int totalRows)
     {
+        LastSearchedNames = Array.Empty<string>();
         var searched = new List<FitVar>();
-        foreach (var v in vars)
-            if (v.Params.Count > 0 && v.Params[0].Increment > 0 && v.Max > v.Min) searched.Add(v);
+        var searchedNames = new List<string>();
+        for (int k = 0; k < vars.Count; k++)
+        {
+            var v = vars[k];
+            if (v.Params.Count > 0 && v.Params[0].Increment > 0 && v.Max > v.Min)
+            {
+                searched.Add(v);
+                searchedNames.Add(resultNames[k]);
+            }
+        }
         if (searched.Count == 0) return;
 
         const long MaxCombos = 20000;
@@ -638,8 +719,13 @@ public sealed class OptimizeMSA
         for (int i = 0; i < searched.Count; i++) bestVals[i] = searched[i].Value;
         double bestChi = double.PositiveInfinity;
 
+        LastSearchedNames = searchedNames;
+        long nextReport = Environment.TickCount64 + SearchReportMs;
+        bool reported = false;
+
         for (long c = 0; c < total; c++)
         {
+            _cancel.ThrowIfCancellationRequested();   // one evaluation of every sample per combination
             for (int i = 0; i < searched.Count; i++) searched[i].Set(axes[i][idx[i]]);
             FillAll(datasets, buf);
             double chi = Dot(buf, totalRows);
@@ -654,10 +740,29 @@ public sealed class OptimizeMSA
                 if (++idx[i] < axes[i].Length) break;
                 idx[i] = 0;
             }
+
+            if (SearchReport != null && Environment.TickCount64 >= nextReport)
+            {
+                SearchReport(c + 1, total);
+                nextReport = Environment.TickCount64 + SearchReportMs;
+                reported = true;
+            }
         }
 
+        if (reported) SearchReport(total, total);
         for (int i = 0; i < searched.Count; i++) searched[i].Set(bestVals[i]);
     }
+
+    private const int SearchReportMs = 250;
+
+    /// <summary>Called during the starting-value search with (combinations tried, combinations in all), as
+    /// <see cref="Optimize.SearchReport"/>: from a quarter of a second into the search, at most four times a second, and
+    /// once more when a search that reported has ended. For a progress display; it never changes the fit.</summary>
+    public Action<long, long> SearchReport { get; set; }
+
+    /// <summary>The fit variables the most recent starting-value search covered (those with a search increment), named
+    /// as in the result dictionary; empty when there was no search.</summary>
+    public IReadOnlyList<string> LastSearchedNames { get; private set; } = Array.Empty<string>();
 
     /// <summary>Combined weighted MSE of the current models against the data (no fitting).</summary>
     public double CurrentMse()
@@ -1045,6 +1150,9 @@ public sealed class OptimizeMSA
             mdl => mdl.DeltaOffset1, sharedGroups, msaParamsBySample);
         CollectModelLevelParam(primary.DeltaOffsetEnabled, primary.DeltaOffset2, "DeltaOffset2",
             mdl => mdl.DeltaOffset2, sharedGroups, msaParamsBySample);
+        // Wavelength shift: always active when present, as the angle offset.
+        CollectModelLevelParam(primary.WavelengthShiftNm != null, primary.WavelengthShiftNm, "WavelengthShift",
+            mdl => mdl.WavelengthShiftNm, sharedGroups, msaParamsBySample);
 
         for (int li = 0; li < primary.Layers.Count; li++)
         {
@@ -1313,6 +1421,20 @@ public sealed class OptimizeMSA
             }
             else if (pu.MaterialZ != null)
                 CollectMaterialParams(li, pu.MaterialZ, AppendPrefix(prefix, "Z"), sharedGroups, msaParamsBySample);
+            if (pu.Biaxial)
+            {
+                if (pu.DifferenceMode)
+                {
+                    Handle(m => (m as UniaxialModel)?.DiffYA, "dAy");
+                    Handle(m => (m as UniaxialModel)?.DiffYB, "dBy");
+                    Handle(m => (m as UniaxialModel)?.DiffYC, "dCy");
+                }
+                else if (pu.MaterialY != null)
+                    CollectMaterialParams(li, pu.MaterialY, AppendPrefix(prefix, "Y"), sharedGroups, msaParamsBySample);
+            }
+            Handle(m => (m as UniaxialModel)?.Phi, "Phi");
+            Handle(m => (m as UniaxialModel)?.Theta, "Theta");
+            if (pu.Biaxial) Handle(m => (m as UniaxialModel)?.Psi, "Psi");
         }
         else if (primaryMat is EMAModel pe && !pe.IsRoughness)
         {

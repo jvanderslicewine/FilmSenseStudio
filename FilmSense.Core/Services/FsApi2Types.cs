@@ -49,6 +49,11 @@ public sealed record FsApiInfo(
     public bool HasMappingStage => (Capabilities & 2) != 0;
     /// <summary>The angle (front-align) detector (firmware 9.02+; older firmware: cmd 60 bit 14).</summary>
     public bool HasAngleDetector => (Capabilities & 4) != 0;
+    /// <summary>GetAlign (cmd 142) gives the angle of incidence with each reading (capability bit 7, firmware 9.25).</summary>
+    public bool ReportsAlignAngle => (Capabilities & 128) != 0;
+    /// <summary>StartSystemCal (cmd 150) takes the reference sample (capability bit 8, firmware 9.26): the calibration
+    /// wafer's native oxide, or a thermal oxide on silicon (25 nm nominal, thickness fitted).</summary>
+    public bool SystemCalTakesReference => (Capabilities & 256) != 0;
     public bool Supports(int command) => Commands.Contains(command);
 
     /// <summary>The mapping-stage commands (firmware 9.02+): move, Z move, position, home, Z auto-align, signals.</summary>
@@ -264,7 +269,11 @@ public enum FsStateFlags
 /// "GetAlign" (cmd 142): the latest alignment reading. <see cref="Sequence"/> counts readings since
 /// StartAlign (0 = none yet), so a new reading is one with a higher number. <see cref="LedIntensities"/> (firmware
 /// 9.08) is each LED's intensity in the instrument's LED order, on the same scale as <see cref="Intensity"/>; null
-/// from older firmware.
+/// from older firmware. <see cref="AngleOfIncidence"/> (firmware 9.25) is the angle of incidence, in degrees, that a
+/// measurement taken at this reading reports in its data: the calibrated angle, plus on a unit with the Y-only angle
+/// detector its correction from this reading's <see cref="FrontY"/> and <see cref="AlignY"/>. That correction covers
+/// tilt in the plane of incidence only, and the value means nothing without a signal (<see cref="MeasureResult"/> 2
+/// or 3); null from older firmware.
 /// </summary>
 public sealed record FsAlignReading(
     bool Aligning,
@@ -276,7 +285,8 @@ public sealed record FsAlignReading(
     float FrontY,
     float Temperature,
     int MeasureResult,
-    float[]? LedIntensities = null);
+    float[]? LedIntensities = null,
+    float? AngleOfIncidence = null);
 
 /// <summary>"StartSystemCal" (cmd 150): whether the calibration started, and the check measurement it was judged on.</summary>
 public sealed record FsSystemCalStart(int Result, string Message, float AlignX, float AlignY, float Intensity)

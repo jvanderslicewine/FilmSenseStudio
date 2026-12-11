@@ -24,22 +24,36 @@
         Loaded="LayerEditor_Loaded">
         <Grid>
         <StackPanel Spacing="6">
-            <!-- Uniaxial anisotropy controls -->
+            <!-- Anisotropy controls: uniaxial or biaxial, and difference mode -->
             <StackPanel
                 Spacing="2"
                 Visibility="{Binding ShowDifferenceMode, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Text="Anisotropy" />
+                    <ComboBox
+                        MinWidth="110"
+                        FontSize="12"
+                        SelectedIndex="{Binding AnisotropyIndex, Mode=TwoWay}"
+                        ToolTipService.ToolTip="Uniaxial: one optic axis (Z); X and Y share the ordinary index. Biaxial: X, Y and Z each have their own index. The Orientation angles below turn the axes: at 0, X and Y lie in the sample surface (X in the plane of incidence, Y across it) and Z along the surface normal; Theta tilts Z away from the normal, Phi turns the tilted material about the normal, Psi turns a biaxial material about its own Z axis.">
+                        <ComboBoxItem Content="Uniaxial" />
+                        <ComboBoxItem Content="Biaxial" />
+                    </ComboBox>
+                </StackPanel>
                 <CheckBox
                     MinHeight="0"
                     Margin="0,2,0,0"
                     Content="Difference mode (dA, dB, dC)"
                     FontSize="12"
                     IsChecked="{Binding DifferenceMode, Mode=TwoWay}"
-                    ToolTipService.ToolTip="Extraordinary (Z) index = ordinary (XY) index + Cauchy-form offset. Uses a single material." />
+                    ToolTipService.ToolTip="Extraordinary (Z) index = ordinary (XY) index + Cauchy-form offset (dA, dB, dC). A biaxial layer's Y index is its X index + its own offset (dAy, dBy, dCy). Uses a single material." />
                 <TextBlock
                     Margin="0,0,0,2"
                     FontSize="11"
                     Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                    Text="Right-click the layer to set a different material for the XY / Z direction."
+                    Text="{Binding DirectionHint}"
                     TextWrapping="Wrap" />
             </StackPanel>
 
@@ -202,7 +216,7 @@
                                 Background="Transparent"
                                 BorderThickness="0"
                                 Click="EditOscillators_Click"
-                                ToolTipService.ToolTip="Edit dispersion: the oscillators, with their curves"
+                                ToolTipService.ToolTip="Oscillator Model Editor: the oscillators, with their curves"
                                 Visibility="{x:Bind IsEps2Header, Converter={StaticResource BoolToVisibilityConverter}}">
                                 <FontIcon FontSize="13" Glyph="&#xE713;" />
                             </Button>

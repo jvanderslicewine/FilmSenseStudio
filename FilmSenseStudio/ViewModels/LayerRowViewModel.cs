@@ -130,15 +130,24 @@ public sealed class LayerRowViewModel : ObservableObject
 
         if (Layer.Material is UniaxialModel u)
         {
-            // Ordinary (XY) arm.
-            var xy = new ParamGroupViewModel($"{MaterialKindLabel(u.MaterialXY)} XY") { Owner = this, IsMaterialArm = true, IsZ = false };
+            // Ordinary (XY) arm; a biaxial layer's X arm.
+            var xy = new ParamGroupViewModel($"{MaterialKindLabel(u.MaterialXY)} {(u.Biaxial ? "X" : "XY")}") { Owner = this, IsMaterialArm = true, IsZ = false };
             foreach (var p in LayerFactory.GetEditableParameters(u.MaterialXY))
                 xy.Parameters.Add(MakeRow(p, p.Name, StartsLine(u.MaterialXY, p)));
             ParameterGroups.Add(xy);
 
             if (u.DifferenceMode)
             {
-                // Difference offsets define the extraordinary index from the ordinary one.
+                // Difference offsets define the other indices from the first one.
+                if (u.Biaxial)
+                {
+                    var dy = new ParamGroupViewModel("Difference Y (dAy, dBy, dCy)") { Owner = this };
+                    dy.Parameters.Add(MakeRow(u.DiffYA, "dAy"));
+                    dy.Parameters.Add(MakeRow(u.DiffYB, "dBy"));
+                    dy.Parameters.Add(MakeRow(u.DiffYC, "dCy"));
+                    ParameterGroups.Add(dy);
+                }
+
                 var dz = new ParamGroupViewModel("Difference Z (dA, dB, dC)") { Owner = this };
                 dz.Parameters.Add(MakeRow(u.DiffA, "dA"));
                 dz.Parameters.Add(MakeRow(u.DiffB, "dB"));
@@ -147,12 +156,28 @@ public sealed class LayerRowViewModel : ObservableObject
             }
             else
             {
+                if (u.Biaxial && u.MaterialY != null)
+                {
+                    var y = new ParamGroupViewModel($"{MaterialKindLabel(u.MaterialY)} Y") { Owner = this, IsMaterialArm = true, IsY = true };
+                    foreach (var p in LayerFactory.GetEditableParameters(u.MaterialY))
+                        y.Parameters.Add(MakeRow(p, p.Name, StartsLine(u.MaterialY, p)));
+                    ParameterGroups.Add(y);
+                }
+
                 // Extraordinary (Z) arm.
                 var z = new ParamGroupViewModel($"{MaterialKindLabel(u.MaterialZ)} Z") { Owner = this, IsMaterialArm = true, IsZ = true };
                 foreach (var p in LayerFactory.GetEditableParameters(u.MaterialZ))
                     z.Parameters.Add(MakeRow(p, p.Name, StartsLine(u.MaterialZ, p)));
                 ParameterGroups.Add(z);
             }
+
+            // Where the axes point (Euler angles): Theta tilts Z away from the surface normal, Phi turns the tilted
+            // material about the normal, Psi turns a biaxial material about its own Z axis.
+            var orientation = new ParamGroupViewModel("Orientation (deg)") { Owner = this };
+            orientation.Parameters.Add(MakeRow(u.Phi, "Phi"));
+            orientation.Parameters.Add(MakeRow(u.Theta, "Theta"));
+            if (u.Biaxial) orientation.Parameters.Add(MakeRow(u.Psi, "Psi"));
+            ParameterGroups.Add(orientation);
         }
         else if (Layer.Material is OscillatorModel gen)
         {
@@ -329,7 +354,8 @@ public sealed class LayerRowViewModel : ObservableObject
 
     internal static string ProfileLabel(GradeProfile p) => GradeProfileNames.Label(p);
 
-    private static string MaterialKindLabel(IMaterialModel material) => material is EMAModel { IsInterfacialLayer: true } ? "Interfacial" : material?.MaterialType switch
+    private static string MaterialKindLabel(IMaterialModel material) => material is EMAModel { IsInterfacialLayer: true } ? "Interfacial"
+        : material is UniaxialModel { Biaxial: true } ? "Biaxial" : material?.MaterialType switch
     {
         MaterialType.Cauchy => "Cauchy",
         MaterialType.CauchyFS => "Cauchy FS",
@@ -380,8 +406,45 @@ public sealed class LayerRowViewModel : ObservableObject
 
     public string MissingMaterialText => $"Layer file not found: {Layer.MissingMaterial}";
 
-    /// <summary>True when this layer's material is uniaxial (anisotropic).</summary>
+    /// <summary>True when this layer's material is anisotropic (uniaxial or biaxial).</summary>
     public bool IsUniaxial => Layer.Material is UniaxialModel;
+
+    /// <summary>True when this layer's material is biaxial: X, Y and Z each have their own index.</summary>
+    public bool IsBiaxial => Layer.Material is UniaxialModel { Biaxial: true };
+
+    /// <summary>
+    /// The anisotropic layer's kind in the layer editor's selector: 0 = uniaxial (one optic axis, Z; X and Y share an
+    /// index), 1 = biaxial (X, Y and Z each have their own). Going biaxial gives the layer a Y material of its own,
+    /// starting as a copy of the X one (difference mode uses the Y offsets instead); going back keeps it for next time.
+    /// </summary>
+    public int AnisotropyIndex
+    {
+        get => IsBiaxial ? 1 : 0;
+        set
+        {
+            if (value < 0 || Layer.Material is not UniaxialModel u || u.Biaxial == (value == 1)) return;
+            bool biaxial = value == 1;
+            // every sample's copy of the layer (multi-sample: one structure)
+            Services.AppServices.Analysis.EditLayerInEverySample(Layer, l =>
+            {
+                if (l.Material is not UniaxialModel ul) return;
+                ul.Biaxial = biaxial;
+                if (biaxial && ul.MaterialY == null && ul.MaterialXY != null) ul.MaterialY = ul.MaterialXY.DeepClone();
+            });
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsBiaxial));
+            OnPropertyChanged(nameof(DirectionHint));
+            RebuildParameters();
+            OnPropertyChanged(nameof(MaterialName));
+            Edited?.Invoke();
+        }
+    }
+
+    /// <summary>The layer editor's line under the anisotropy controls: how to give a direction its own material.</summary>
+    public string DirectionHint => Layer.Material is not UniaxialModel u ? string.Empty
+        : u.DifferenceMode ? "Click the material's name below to change it. The other directions are it plus their offsets."
+        : u.Biaxial ? "Click a direction's name below (or right-click the layer) to set a different material for X, Y or Z."
+        : "Click a direction's name below (or right-click the layer) to set a different material for XY or Z.";
 
     /// <summary>True for a user-built effective-medium film (not the auto roughness EMA).</summary>
     public bool IsEmaFilm => Layer.Material is EMAModel { IsRoughness: false, IsInterfacialLayer: false };
@@ -427,6 +490,7 @@ public sealed class LayerRowViewModel : ObservableObject
                 // every sample's copy of the layer (multi-sample: one structure)
                 Services.AppServices.Analysis.EditLayerInEverySample(Layer, l => { if (l.Material is UniaxialModel ul) ul.DifferenceMode = value; });
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(DirectionHint));
                 RebuildParameters();
                 OnPropertyChanged(nameof(MaterialName));
                 Edited?.Invoke();

@@ -46,7 +46,7 @@ public sealed partial class MainWindow : Window
 
         // App-wide shortcuts. Undo/redo skip when a text box has focus (it keeps its NATIVE
         // Ctrl+Z / Ctrl+Y text editing); the others fire everywhere.
-        //   Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+G generate · Ctrl+F fit ·
+        //   Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+G generate · Ctrl+F fit · Esc cancel the running fit ·
         //   Ctrl+P Psi ⇄ both · Ctrl+D Delta ⇄ both · Ctrl+Y double-Y toggle ·
         //   Ctrl+W nm ⇄ eV · Ctrl+O n,k ⇄ e1,e2
         // Flush any pending (debounced) model edit into its own undo entry first, so Ctrl+Z
@@ -62,6 +62,8 @@ public sealed partial class MainWindow : Window
             () => AppServices.Analysis.IsBusy || UndoService.Instance.Redo(), skipWhenTyping: true);
         AddAccelerator(VirtualKey.G, VirtualKeyModifiers.Control, () => { _ = AppServices.Analysis.GenerateAsync(); return true; });
         AddAccelerator(VirtualKey.F, VirtualKeyModifiers.Control, () => Run(AppShortcuts.FitRequested));
+        // Esc cancels the running fit. Taken only while one runs; never from a text box (Esc ends its edit).
+        AddAccelerator(VirtualKey.Escape, VirtualKeyModifiers.None, () => AppShortcuts.CancelFitRequested?.Invoke() == true, skipWhenTyping: true);
         AddAccelerator(VirtualKey.P, VirtualKeyModifiers.Control, () =>
         {
             AppShortcuts.ShowSpectralTab?.Invoke();

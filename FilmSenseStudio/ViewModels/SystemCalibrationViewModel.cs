@@ -21,8 +21,9 @@ public enum SystemCalStep
 /// <summary>
 /// Guided System Calibration (FS-API v2, firmware 9.x and later):
 /// 1. load a clean calibration wafer (warning only); 2. forced live alignment, and Continue only once AlignX and
-/// AlignY are both within ±<see cref="AlignTolerance"/> (on a mapping stage the instrument aligns and checks it itself:
-/// <see cref="StageAlignText"/>); 3. the instrument's System Calibration with
+/// AlignY are both within ±<see cref="AlignTolerance"/> (on a mapping stage the instrument aligns the sample when the
+/// step opens, <see cref="StageAlignAsync"/>, and the live display then shows the result with its angle of
+/// incidence); 3. the instrument's System Calibration with
 /// progress (Cancel aborts it; <see cref="SystemCalRunner"/>); 4. pass/fail. Alignment uses the measurement
 /// panel's live align through the shared <see cref="AlignmentGateViewModel"/> (the same bullseye and
 /// ±0.02 gate as the pre-measurement alignment pop-up). A success clears "Calibration Required" (not one with the source
@@ -38,18 +39,26 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
     private readonly IFsApiService _fs = AppServices.FsApi;
     private readonly MeasurementViewModel _meas;
     private CancellationTokenSource? _calCts;
+    private readonly bool _stageDrive;   // a mapping stage FS Studio can drive: the align step aligns the sample itself
+    private bool _closed;
 
     public SystemCalibrationViewModel(MeasurementViewModel meas, DispatcherQueue dispatcher)
     {
         _meas = meas;
         PlateMode = SystemCalRunner.CalibratesWithWaveplate(_fs.Api2Info);
-        // On a mapping stage (its tilt can't be adjusted) the instrument's own start check is the gate: it centers the stage,
-        // aligns Z and checks the alignment to its limits (AlignX ±0.2), and a refusal comes back here with the reason. The
-        // reading before that (perhaps at the load position) says nothing.
+        CanChooseReference = !PlateMode && _fs.Api2Info?.SystemCalTakesReference == true;
+        // On a mapping stage (its tilt can't be adjusted) the instrument aligns the sample: the stage to the center, then Z.
+        // Its own calibration start does that too and checks the alignment to its limits (AlignX ±0.2); a refusal comes back
+        // here with the reason. Where FS Studio can drive the stage, the align step does it when it opens (StageAlignAsync),
+        // so the display shows the sample as the calibration will see it; a reading before that (perhaps at the load
+        // position, or at another sample's height) says nothing.
         bool stage = _fs.Api2Info?.HasMappingStage == true;
+        _stageDrive = _fs.Api2Info?.SupportsStage == true;
         Gate = new AlignmentGateViewModel(meas, "Aligned. Press Continue to start the calibration.", stage ? StageAlignText : null);
         Gate.Changed += (_, _) => OnPropertyChanged(nameof(CanPrimary));
-        AlignInstruction = stage
+        AlignInstruction = _stageDrive
+            ? "The instrument aligns the sample: the stage moves to the center and Z is aligned. The display then shows the result."
+            : stage
             ? "Live alignment is on."
             : "Live alignment is on. Adjust the sample stage until the dot sits inside the outer ring (AlignX and AlignY both within ±0.02).";
     }
@@ -57,10 +66,23 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
     /// <summary>The align step's instruction (a mapping stage is aligned by the instrument itself: <see cref="StageAlignText"/>).</summary>
     public string AlignInstruction { get; }
 
-    /// <summary>The align step's status on a mapping stage.</summary>
+    /// <summary>The align step's status on a mapping stage FS Studio can't drive.</summary>
     private const string StageAlignText =
         "The instrument moves the stage to the center, aligns Z and checks the alignment itself when the calibration starts. " +
         "Press Continue.";
+
+    // The align step's status on a mapping stage FS Studio drives: while the instrument aligns, once it has, and when it could not.
+    private const string StageAligningText = "Moving the stage to the center and aligning Z…";
+    private const string StageAlignedText = "Aligned by the instrument. Press Continue to start the calibration.";
+    private const string StageNotAlignedText = "The sample is not aligned. Check that it sits flat under the beam, then press Align again.";
+
+    /// <summary>First step, on a mapping stage FS Studio drives: what Continue does (the stage moves); empty otherwise.</summary>
+    public string LoadStageNote => _stageDrive ? "Continue moves the stage to the center and aligns the sample." : "";
+
+    /// <summary>The align step has its Align again button (a mapping stage FS Studio drives).</summary>
+    public bool ShowAlignAgain => _stageDrive;
+
+    public bool CanAlignAgain => !Busy;
 
     /// <summary>True when the connected instrument can run System Calibration from FS Studio.</summary>
     public static bool IsAvailable(IFsApiService fs) => SystemCalRunner.IsAvailable(fs);
@@ -76,7 +98,32 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
 
     public string CalibratingText => PlateMode
         ? "Calibrating with the source waveplate (it turns through its 8 calibrated orientations). Don't touch the instrument or the wafer until it finishes."
+        : ThermalOxide ? "Calibrating on the thermal oxide reference. Don't touch the instrument or the sample until it finishes."
         : "Calibrating. Don't touch the instrument or the wafer until it finishes.";
+
+    /// <summary>The instrument lets the reference sample be chosen (firmware 9.26, a test; not with the source waveplate).</summary>
+    public bool CanChooseReference { get; }
+
+    /// <summary>The reference sample (first step, the "Reference sample" drop-down): 0 the calibration wafer's native oxide,
+    /// 1 a 25 nm thermal oxide on silicon. Every dialog starts on the native oxide.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ThermalOxide), nameof(LoadTitle), nameof(LoadText), nameof(CalibratingText))]
+    private int _referenceIndex;
+
+    /// <summary>This run's reference sample is the thermal oxide: the instrument fits it with Herzinger Si, its 1 nm interface
+    /// and Herzinger thermal SiO2 (thickness fitted, 5 to 50 nm accepted) in place of the native oxide model.</summary>
+    public bool ThermalOxide => CanChooseReference && ReferenceIndex == 1;
+
+    /// <summary>The first step's warning: which sample to load.</summary>
+    public string LoadTitle => ThermalOxide ? "A clean 25 nm oxide sample must be loaded" : "A clean calibration wafer must be loaded";
+
+    public string LoadText => ThermalOxide
+        ? "Load a clean 25 nm thermal oxide on silicon sample (5 to 50 nm is accepted) on the sample stage. Every " +
+          "measurement made afterwards uses this calibration. To go back, run the System Calibration again on the " +
+          "calibration wafer with Native oxide on Si."
+        : "Load the clean calibration wafer (native oxide on silicon, the reference wafer supplied with the instrument) on the " +
+          "sample stage. A dirty, scratched or wrong wafer gives a bad calibration and degrades the accuracy of every " +
+          "measurement made afterwards.";
 
     /// <summary>Why the calibration can't start yet (first step; e.g. the source waveplate isn't calibrated); empty = none.</summary>
     [ObservableProperty] private string _loadMessage = "";
@@ -93,7 +140,7 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
     [ObservableProperty] private bool _succeeded;
     [ObservableProperty] private string _resultTitle = "";
     [ObservableProperty] private string _resultDetail = "";
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(CanPrimary), nameof(CloseText))]
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(CanPrimary), nameof(CloseText), nameof(CanAlignAgain))]
     private bool _busy;
 
     public bool IsLoadStep => Step == SystemCalStep.LoadWafer;
@@ -146,13 +193,68 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
                 LoadMessage = "";
                 Step = SystemCalStep.Align;
                 AlignMessage = "";
-                _meas.IsAligning = true;   // live alignment (homes the polarizer first)
+                if (_stageDrive) _ = StageAlignAsync();   // the instrument aligns the sample; the live display follows
+                else _meas.IsAligning = true;   // live alignment (homes the polarizer first)
                 return false;
             case SystemCalStep.Align:
                 _ = CalibrateAsync();
                 return false;
             default:
                 return true;
+        }
+    }
+
+    /// <summary>
+    /// On a mapping stage the instrument aligns the sample, as its own calibration start does: the stage goes to the center
+    /// and Z is auto-aligned from the Nominal Sample Thickness. Live alignment then shows the result (with the angle of
+    /// incidence at this sample's tilt, where the instrument reports it) and Continue opens. A failure says why and leaves
+    /// Align again. Also the Align again button.
+    /// </summary>
+    public async Task StageAlignAsync()
+    {
+        if (!_stageDrive || Busy || Step != SystemCalStep.Align) return;
+        Busy = true;
+        AlignMessage = "";
+        Gate.SetInstrumentStatus(StageAligningText, ok: false);
+        try
+        {
+            string? failure;
+            try
+            {
+                await _meas.StopAlignmentIfActiveAsync();
+                var move = await _fs.StageMoveToAsync(0, 0);
+                if (!move.Ok) failure = "The stage did not go to the center. " + MapMeasurementViewModel.Describe(move.Status);
+                else
+                {
+                    var z = await _fs.StageAutoAlignAsync(fromNominal: true);
+                    failure = !z.Ok ? "Z was not aligned. " + MapMeasurementViewModel.Describe(z.Status)
+                        : z.Value!.Aligned ? null
+                        : z.Value.Result == 2 ? "Z align was cancelled."
+                        : "Z align failed: check that the sample is on the stage under the beam, and that the Nominal Sample Thickness is right for it.";
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("System Calibration: aligning the sample on the stage failed", ex);
+                failure = ex.Message;
+            }
+            if (_closed || Step != SystemCalStep.Align) return;   // closed, or moved on, meanwhile
+            if (failure == null)
+            {
+                Gate.SetInstrumentStatus(StageAlignedText, ok: true);
+                AppLog.Info("System Calibration: the stage is at the center and Z is aligned.");
+            }
+            else
+            {
+                AlignMessage = failure;
+                Gate.SetInstrumentStatus(StageNotAlignedText, ok: false);
+                AppLog.Warn($"System Calibration: the sample was not aligned on the stage: {failure}");
+            }
+            _meas.IsAligning = true;   // the live display: the sample as it sits now
+        }
+        finally
+        {
+            Busy = false;
         }
     }
 
@@ -197,7 +299,8 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
                 ProgressText = p.Text;
                 Busy = false;   // started: Cancel now aborts it
             });
-            var outcome = await SystemCalRunner.RunAsync(_fs, progress, cts.Token);
+            bool thermal = ThermalOxide;   // this run's reference sample, as chosen on the first step
+            var outcome = await SystemCalRunner.RunAsync(_fs, progress, cts.Token, thermal);
             if (outcome.Started) AppServices.Measurement.ForgetInstrumentGrid();   // Real Time measures its grid again
             if (!outcome.Started)
             {
@@ -215,7 +318,7 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
                 _meas.IsAligning = true;
                 return;
             }
-            ShowResults(outcome);
+            ShowResults(outcome, thermal);
         }
         catch (Exception ex)
         {
@@ -235,7 +338,9 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
     /// Calibration RMSE (×1000); the instrument's messages and calibration values go to the production screens (Factory
     /// Setup ▸ Instrument via <see cref="SystemCalibrationRecord"/>; in Factory Setup mode, the production history) and the log.
     /// </summary>
-    private void ShowResults(SystemCalOutcome o)
+    /// <param name="thermal">The run's reference sample was the thermal oxide (a test: its report is shown in full, and it
+    /// stays out of the production history and leaves "Calibration Required" as it was).</param>
+    private void ShowResults(SystemCalOutcome o, bool thermal)
     {
         Succeeded = o.Succeeded;
         string outcome = o.ContactLost ? "Interrupted" : o.State switch
@@ -259,19 +364,23 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
         ResultDetail = o.ContactLost ? SystemCalRunner.ContactLostText
             : o.State == FsSystemCalState.Cancelled ? cancelled
             : (o.SystemFitDiff is { } fitDiff ? $"Calibration RMSE: {fitDiff * 1000:0.00}" : "")
-              + (plate && o.Succeeded ? "\nSaved separately from the normal System Calibration, which is unchanged." : "");
+              + (plate && o.Succeeded ? "\nSaved separately from the normal System Calibration, which is unchanged." : "")
+              // The thermal oxide test: the instrument's own report, with the fitted oxide thickness and angle.
+              + (thermal ? "\nThermal oxide reference (test)\n\n" + o.Report : "");
 
         string message = o.ContactLost ? SystemCalRunner.ContactLostText
             : o.State == FsSystemCalState.Cancelled ? "The calibration was cancelled. " + cancelled
             : o.Report;
-        SystemCalibrationRecord.Record(new SystemCalibrationRun(DateTime.Now, plate ? $"{outcome} (with the source waveplate)" : outcome, message));
+        SystemCalibrationRecord.Record(new SystemCalibrationRun(DateTime.Now,
+            plate ? $"{outcome} (with the source waveplate)" : thermal ? $"{outcome} (thermal oxide reference)" : outcome, message));
 
         bool simulated = AppServices.Instrument.UseSimulation;
         // Not one with the source waveplate: saved apart, it leaves the normal calibration (measured without the rotator) as it was.
-        if (o.Succeeded && !o.PlateMode && !simulated) CalibrationRequired.Clear(ConnectedUnit.Name, "System Calibration succeeded");
+        // Nor one on the thermal oxide reference: a test, which does not stand in for the standard calibration.
+        if (o.Succeeded && !o.PlateMode && !thermal && !simulated) CalibrationRequired.Clear(ConnectedUnit.Name, "System Calibration succeeded");
         // A System Calibration with the source waveplate is R&D work: never in the production history (user, 2026-11-25).
-        // Nor is one whose outcome is unknown (contact lost).
-        if (FactorySetupSettings.Current.ModeEnabled && o.State != FsSystemCalState.Cancelled && !o.ContactLost && !o.PlateMode)
+        // Nor is one whose outcome is unknown (contact lost), nor one on the thermal oxide reference (R&D as well).
+        if (FactorySetupSettings.Current.ModeEnabled && o.State != FsSystemCalState.Cancelled && !o.ContactLost && !o.PlateMode && !thermal)
             LogProduction(o);
         Step = SystemCalStep.Results;
     }
@@ -324,6 +433,7 @@ public sealed partial class SystemCalibrationViewModel : ObservableObject
     /// <summary>Leaves the instrument idle: alignment off.</summary>
     public async Task CloseAsync()
     {
+        _closed = true;
         _calCts?.Cancel();
         Gate.Detach();
         await _meas.StopAlignmentIfActiveAsync();

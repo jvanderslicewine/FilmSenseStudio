@@ -5,10 +5,12 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:FilmSenseStudio.Controls"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:FilmSenseStudio.Views.Dialogs"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:panels="using:FilmSenseStudio.Views.Panels"
     xmlns:tk="using:CommunityToolkit.WinUI.Controls"
     xmlns:vm="using:FilmSenseStudio.ViewModels"
-    Title="Edit Dispersion (Oscillator)"
+    Title="Oscillator Model Editor"
     CloseButtonText="Cancel"
     DefaultButton="None"
     PrimaryButtonText="Replace Layer Material"
@@ -16,6 +18,48 @@
 
     <ContentDialog.Resources>
         <x:Double x:Key="ContentDialogMaxWidth">2200</x:Double>
+        <!-- The default (756) is less than the title, the 640 px content and the buttons need: it cut off the
+             eps-2 plot's axis title. -->
+        <x:Double x:Key="ContentDialogMaxHeight">900</x:Double>
+
+        <!-- A parameter as the model window lists it: the fit star, the name, then the value, as text. A click
+             types a value in, a right-click turns its fit on or off, Shift+wheel nudges it. -->
+        <DataTemplate x:Key="ParamCellTemplate" x:DataType="vm:ParamRowViewModel">
+            <Border
+                Padding="4,3"
+                Background="Transparent"
+                ContextRequested="ParamCell_ContextRequested"
+                CornerRadius="4"
+                Loaded="ParamCell_Loaded"
+                PointerEntered="ParamCell_PointerEntered"
+                PointerExited="ParamCell_PointerExited"
+                Tag="{x:Bind}"
+                Tapped="ParamCell_Tapped"
+                ToolTipService.ToolTip="{x:Bind local:OscillatorEditorDialog.CellTip(Name, Value), Mode=OneWay}">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <Path
+                        Width="9"
+                        Height="9"
+                        VerticalAlignment="Center"
+                        Data="M5 0 C5.35 3.15 6.85 4.65 10 5 C6.85 5.35 5.35 6.85 5 10 C4.65 6.85 3.15 5.35 0 5 C3.15 4.65 4.65 3.15 5 0 Z"
+                        Fill="{ThemeResource FsAccentBrush}"
+                        Opacity="{x:Bind panels:LayerLook.Dot(Fit), Mode=OneWay}"
+                        Stretch="Uniform" />
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontSize="13"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{x:Bind NameLabel}" />
+                    <TextBlock
+                        VerticalAlignment="Center"
+                        FontFamily="{StaticResource FsMonoFontFamily}"
+                        FontSize="13"
+                        FontWeight="{x:Bind panels:LayerLook.Weight(Fit), Mode=OneWay}"
+                        Foreground="{x:Bind panels:LayerLook.Value(Fit), Mode=OneWay}"
+                        Text="{x:Bind ValueText, Mode=OneWay}" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
     </ContentDialog.Resources>
 
     <!-- Width/Height are the PREFERRED size on a large display; code-behind (ApplyResponsiveSize) clamps
@@ -27,7 +71,9 @@
         Height="640"
         ColumnSpacing="0">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="432" MinWidth="300" />
+            <!-- Wide enough for four values on a line (a Tauc-Lorentz, the background); code-behind (ApplyLeftWidth)
+                 narrows it in a small window and keeps a width the user dragged to. -->
+            <ColumnDefinition x:Name="LeftColumn" Width="600" MinWidth="300" />
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" MinWidth="360" />
         </Grid.ColumnDefinitions>
@@ -39,50 +85,53 @@
                     FontSize="13"
                     FontWeight="SemiBold"
                     Text="Background (eps-1)" />
-                <ItemsControl ItemsSource="{Binding Background}">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="vm:ParamRowViewModel">
-                            <Grid Margin="0,2" ColumnSpacing="6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="64" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock
-                                    Grid.Column="0"
-                                    VerticalAlignment="Center"
-                                    FontSize="12"
-                                    Text="{x:Bind Name}" />
-                                <NumberBox
-                                    Grid.Column="1"
-                                    SmallChange="0.1"
-                                    Value="{x:Bind Value, Mode=TwoWay}" />
-                                <CheckBox
-                                    Grid.Column="2"
-                                    MinWidth="0"
-                                    Content="Fit"
-                                    ContextRequested="FitCheck_ContextRequested"
-                                    IsChecked="{x:Bind Fit, Mode=TwoWay}"
-                                    ToolTipService.ToolTip="Include this parameter in the fit" />
-                            </Grid>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                <ItemsRepeater ItemTemplate="{StaticResource ParamCellTemplate}" ItemsSource="{Binding Background}">
+                    <ItemsRepeater.Layout>
+                        <UniformGridLayout
+                            ItemsStretch="Fill"
+                            MaximumRowsOrColumns="5"
+                            MinColumnSpacing="4"
+                            MinItemWidth="120" />
+                    </ItemsRepeater.Layout>
+                </ItemsRepeater>
 
                 <TextBlock
                     FontSize="13"
                     FontWeight="SemiBold"
-                    Text="Oscillators" />
+                    Text="Oscillators (eps-2)" />
                 <StackPanel Orientation="Horizontal" Spacing="6">
-                    <Button Click="AddTaucLorentz_Click" Content="+ Tauc-Lorentz" />
-                    <Button Click="AddGaussian_Click" Content="+ Gaussian" />
-                    <Button Click="AddLorentz_Click" Content="+ Lorentz" />
-                    <Button Click="AddDrude_Click" Content="+ Drude" />
-                    <Button Command="{Binding RemoveSelectedCommand}" Content="Remove" />
+                    <DropDownButton ToolTipService.ToolTip="Add an oscillator (it starts at the middle of the plotted range)">
+                        <DropDownButton.Content>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon FontSize="12" Glyph="&#xE710;" />
+                                <TextBlock Text="Add oscillator" />
+                            </StackPanel>
+                        </DropDownButton.Content>
+                        <DropDownButton.Flyout>
+                            <MenuFlyout Placement="Bottom">
+                                <MenuFlyoutItem Click="AddGaussian_Click" Text="Gaussian" />
+                                <MenuFlyoutItem Click="AddTaucLorentz_Click" Text="Tauc-Lorentz" />
+                                <MenuFlyoutItem Click="AddLorentz_Click" Text="Lorentz" />
+                                <MenuFlyoutItem Click="AddDrude_Click" Text="Drude (free carriers)" />
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                    <Button
+                        Click="FitAll_Click"
+                        Content="Fit All"
+                        ToolTipService.ToolTip="Turn Fit on for every oscillator parameter" />
+                    <Button
+                        Click="UnfitAll_Click"
+                        Content="Unfit All"
+                        ToolTipService.ToolTip="Turn Fit off for every oscillator parameter" />
+                    <Button
+                        Click="RemoveAll_Click"
+                        Content="Remove All"
+                        ToolTipService.ToolTip="Remove every oscillator (the undo button brings them back)" />
                 </StackPanel>
 
                 <ListView
-                    MaxHeight="280"
+                    MaxHeight="360"
                     ItemsSource="{Binding Oscillators}"
                     SelectedItem="{Binding SelectedOscillator, Mode=TwoWay}"
                     SelectionMode="Single">
@@ -95,45 +144,49 @@
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="vm:OscEditorRow">
                             <StackPanel Spacing="2">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
                                     <CheckBox
+                                        Grid.Column="0"
                                         MinWidth="0"
                                         Content=""
                                         IsChecked="{x:Bind Enabled, Mode=TwoWay}" />
                                     <TextBlock
+                                        Grid.Column="1"
                                         VerticalAlignment="Center"
                                         FontWeight="SemiBold"
                                         Text="{x:Bind TypeLabel}" />
-                                </StackPanel>
-                                <ItemsControl ItemsSource="{x:Bind Params}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:ParamRowViewModel">
-                                            <Grid Margin="20,1,0,1" ColumnSpacing="6">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="48" />
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock
-                                                    Grid.Column="0"
-                                                    VerticalAlignment="Center"
-                                                    FontSize="12"
-                                                    Text="{x:Bind Name}" />
-                                                <NumberBox
-                                                    Grid.Column="1"
-                                                    SmallChange="0.1"
-                                                    Value="{x:Bind Value, Mode=TwoWay}" />
-                                                <CheckBox
-                                                    Grid.Column="2"
-                                                    MinWidth="0"
-                                                    Content="Fit"
-                                                    ContextRequested="FitCheck_ContextRequested"
-                                                    IsChecked="{x:Bind Fit, Mode=TwoWay}"
-                                                    ToolTipService.ToolTip="Include this parameter in the fit" />
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+                                    <Button
+                                        Grid.Column="2"
+                                        Width="26"
+                                        Height="26"
+                                        Padding="0"
+                                        VerticalAlignment="Center"
+                                        AutomationProperties.Name="Delete oscillator"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Click="OscillatorDelete_Click"
+                                        ToolTipService.ToolTip="Delete this oscillator (the undo button brings it back)">
+                                        <FontIcon FontSize="13" Glyph="&#xE74D;" />
+                                    </Button>
+                                </Grid>
+                                <!-- The oscillator's values side by side on one line (a fourth wraps when the column is narrow). -->
+                                <ItemsRepeater
+                                    Margin="8,0,0,0"
+                                    ItemTemplate="{StaticResource ParamCellTemplate}"
+                                    ItemsSource="{x:Bind Params}">
+                                    <ItemsRepeater.Layout>
+                                        <UniformGridLayout
+                                            ItemsStretch="Fill"
+                                            MaximumRowsOrColumns="5"
+                                            MinColumnSpacing="4"
+                                            MinItemWidth="118" />
+                                    </ItemsRepeater.Layout>
+                                </ItemsRepeater>
                             </StackPanel>
                         </DataTemplate>
                     </ListView.ItemTemplate>
@@ -154,13 +207,13 @@
                         ToolTipService.ToolTip="Fit to reference dispersion">
                         <FontIcon FontSize="15" Glyph="&#xEB05;" />
                     </Button>
-                    <Button Click="Reset_Click" ToolTipService.ToolTip="Reset to original dispersion">
+                    <Button Click="Reset_Click" ToolTipService.ToolTip="Undo the last step (a fit, Auto Osc, removed oscillators). With nothing left to undo: back to the original dispersion.">
                         <FontIcon FontSize="15" Glyph="&#xE81C;" />
                     </Button>
                     <Button
                         Click="AutoOscillator_Click"
                         Content="Auto Osc"
-                        ToolTipService.ToolTip="Auto-place Gaussian oscillators within the currently-visible (zoomed) wavelengths, marching toward the UV" />
+                        ToolTipService.ToolTip="Builds the oscillators from nothing to match the reference, eps-1 and eps-2 together, on every data wavelength: the background first, then one oscillator at a time (Gaussian, Tauc-Lorentz, free carriers). Replaces the oscillators there now." />
                     <TextBlock
                         VerticalAlignment="Center"
                         FontSize="12"
@@ -169,7 +222,7 @@
                 <TextBlock
                     FontSize="11"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="Tip: drag on eps-2 to ZOOM; the fit / RMSE honor only the visible (zoomed) wavelengths. Double-click to zoom to extents (fit everything). Drag handles — center sets energy/amplitude, side handles set broadening (0.3 eV default). After the first oscillator, Shift+click eps-2 to drop one matched to the reference; then adjust only via handles or parameters."
+                    Text="Values: click one to type it in, right-click to turn its fit on or off (a star marks a fitted value), Shift+wheel to nudge. Drag on eps-2 to ZOOM; the fit / RMSE honor only the visible (zoomed) wavelengths (Auto Osc uses all of them and zooms out). Double-click to zoom to extents (fit everything). Drag handles — center sets energy/amplitude, side handles set broadening (0.3 eV default). After the first oscillator, Shift+click eps-2 to drop one matched to the reference; then adjust only via handles or parameters."
                     TextWrapping="Wrap" />
             </StackPanel>
         </ScrollViewer>
@@ -183,9 +236,10 @@
             ResizeDirection="Columns" />
 
         <!-- Plots -->
-        <Grid Grid.Column="2" RowSpacing="8">
+        <Grid Grid.Column="2" RowSpacing="4">
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
             <controls:ScatterPlot
@@ -194,9 +248,18 @@
                 DataTitle="eps-1"
                 ShowLegend="True"
                 XAxisTitle="Wavelength [nm]" />
+            <CheckBox
+                x:Name="ExpandAxisCheck"
+                Grid.Row="1"
+                MinHeight="0"
+                Margin="8,0,0,0"
+                Click="ExpandAxis_Click"
+                Content="Expand the x-axis to show the oscillator handles"
+                FontSize="12"
+                ToolTipService.ToolTip="Draws both plots out to every oscillator's handles, also beyond the measured wavelengths (dashed lines mark the data limits). The fit and the RMSE still use only the measured wavelengths." />
             <Grid
                 x:Name="PlotEps2Host"
-                Grid.Row="1"
+                Grid.Row="2"
                 SizeChanged="PlotEps2Host_SizeChanged">
                 <controls:ScatterPlot
                     x:Name="PlotEps2"

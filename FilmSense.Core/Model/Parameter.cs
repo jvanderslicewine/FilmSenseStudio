@@ -11,7 +11,7 @@ namespace FilmSenseStudio.Model;
 /// </summary>
 public sealed class Parameter : INotifyPropertyChanged
 {
-    private double _value, _min, _max, _increment;
+    private double _value, _min, _max, _increment, _adjustment = 1.0;
     private bool _fit, _isMSA;
     private string _unit, _coupledTo, _couplingExpression;
 
@@ -72,6 +72,19 @@ public sealed class Parameter : INotifyPropertyChanged
     /// Evaluated by CouplingMath; an invalid formula falls back to equality.</summary>
     public string CouplingExpression { get => _couplingExpression; set => Assign(ref _couplingExpression, value); }
 
+    /// <summary>
+    /// Parameter adjustment: this parameter's own multiplier on the step of a wheel or arrow-key nudge (the slider in its
+    /// settings); 1 is the standard step. It is how the value is edited and has no part in the calculation.
+    /// </summary>
+    public double Adjustment
+    {
+        get => _adjustment;
+        set => Assign(ref _adjustment, value > 0 && double.IsFinite(value) ? value : 1.0);
+    }
+
+    /// <summary>A saved model holds the adjustment only where it is not the standard step (Json.NET asks this).</summary>
+    public bool ShouldSerializeAdjustment() => _adjustment != 1.0;
+
     public void SetValueSilently(double v) => _value = v;
 
     public void OnPropertyChanged(string n) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
@@ -85,6 +98,7 @@ public sealed class Parameter : INotifyPropertyChanged
         IsMSA = IsMSA,
         CoupledTo = CoupledTo,
         CouplingExpression = CouplingExpression,
+        Adjustment = Adjustment,
     };
 
     // Notify only on a real change (a NaN never compares equal, so assigning NaN always notifies).

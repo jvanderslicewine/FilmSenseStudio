@@ -8,8 +8,8 @@ namespace FilmSenseStudio.ViewModels;
 /// The "aligned enough to proceed" gate shared by every alignment pop-up (before a measurement, and
 /// System Calibration's align step): AlignX and AlignY both within ±<see cref="Tolerance"/> with a
 /// usable signal, read from the measurement panel's live alignment. Where the instrument aligns and checks
-/// the sample itself (System Calibration on a mapping stage) the gate is open and says so. Call <see cref="Detach"/>
-/// when the pop-up closes.
+/// the sample itself (System Calibration on a mapping stage) the gate shows that status and is open or closed as
+/// <see cref="SetInstrumentStatus"/> says. Call <see cref="Detach"/> when the pop-up closes.
 /// </summary>
 public sealed partial class AlignmentGateViewModel : ObservableObject
 {
@@ -17,11 +17,13 @@ public sealed partial class AlignmentGateViewModel : ObservableObject
 
     private readonly MeasurementViewModel _meas;
     private readonly string _readyText;
-    private readonly string? _instrumentText;
+    private string? _instrumentText;
+    private bool _instrumentOk = true;
 
     /// <param name="readyText">Status shown once aligned, e.g. "Aligned. Press Measure to continue."</param>
-    /// <param name="instrumentText">The instrument aligns and checks the sample itself when the action starts (and says why when
-    /// it refuses): the gate is open and this is its status. Null: the ±<see cref="Tolerance"/> gate.</param>
+    /// <param name="instrumentText">The instrument aligns and checks the sample itself (and says why when it refuses): the
+    /// gate is open and this is its status, until <see cref="SetInstrumentStatus"/> changes either. Null: the
+    /// ±<see cref="Tolerance"/> gate.</param>
     public AlignmentGateViewModel(MeasurementViewModel meas, string readyText, string? instrumentText = null)
     {
         _meas = meas;
@@ -36,7 +38,16 @@ public sealed partial class AlignmentGateViewModel : ObservableObject
     public bool XWithin => AlignReady && Math.Abs(_meas.AlignX) <= Tolerance;
     public bool YWithin => AlignReady && Math.Abs(_meas.AlignY) <= Tolerance;
     public bool SignalOk => AlignReady && _meas.AveIntensity >= 1;
-    public bool AlignmentOk => _instrumentText != null || XWithin && YWithin && SignalOk;
+    public bool AlignmentOk => _instrumentText != null ? _instrumentOk : XWithin && YWithin && SignalOk;
+
+    /// <summary>Where the instrument aligns the sample itself: its status line, and whether the action may go ahead (not
+    /// while it is aligning, nor when it could not).</summary>
+    public void SetInstrumentStatus(string text, bool ok)
+    {
+        _instrumentText = text;
+        _instrumentOk = ok;
+        Raise();
+    }
 
     public string StatusText =>
         !string.IsNullOrEmpty(_meas.AlignError) ? _meas.AlignError

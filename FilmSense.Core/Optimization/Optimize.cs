@@ -48,6 +48,10 @@ public partial class Optimize
     private int[] ledGridStart;
     private readonly LedQuadratureDensity? ledQuadratureOverride;   // null: the app setting
 
+    // False: the data are a wavelength grid for drawing the model between measured wavelengths of which only some have
+    // the model's wavelength shift (the smooth curve), so the shift is left out (ModelWavelengths).
+    private readonly bool applyWavelengthShift;
+
     private bool NCSfit = true;
 
     // Depolarization as a 4th residual channel (model depolarization from non-uniformity, backside light and LED
@@ -60,6 +64,22 @@ public partial class Optimize
 
     /// <summary>Residual channels per wavelength: N/C/S (3), N/C/S + depolarization (4), Psi/Delta (2), Psi-only (1).</summary>
     private int Comps => psiOnly ? 1 : NCSfit ? (includeDepol ? 4 : 3) : 2;
+
+    // A Mueller matrix measurement fitted element by element (the model's Mueller matrix modeling, on data that carry
+    // their matrix): per fitted wavelength the 16 measured elements normalized to m11 (NaN where not measured) and the
+    // LED's fold-in (null: none). The residual rows are then the measured elements (m11 left out), wavelength by
+    // wavelength: muellerRowW/muellerRowE give each row's wavelength and element (row-major index).
+    private bool fitMueller;
+    private double[][] measMueller;
+    private double[][] muellerFoldIn;
+    private int[] muellerRowW, muellerRowE;
+
+    /// <summary>Residual rows per angle.</summary>
+    private int RowsPerAngle => fitMueller ? muellerRowW.Length : Comps * wavelengths.Length;
+
+    // The instrument averaged the measurement's two zones (source polarizer at +45° and −45°): only a sample with
+    // in-plane anisotropy reads differently without (ReduceToNcs).
+    private readonly bool zoneAverage;
 
     private const int WAVELENGTH_PARALLEL_THRESHOLD = 256;
 
@@ -79,12 +99,15 @@ public partial class Optimize
     /// FS-1's own); null = the app setting.</param>
     /// <param name="forwardOnly">Only ComputeModel/ComputeMSE will be called: the fit parameters are not collected (the
     /// forward model never reads them, and naming them is most of a construction).</param>
+    /// <param name="wavelengthShift">False leaves the model's wavelength shift out: for data that are a wavelength grid
+    /// for drawing the model between measured wavelengths of which only some have the shift (the smooth curve).</param>
     public Optimize(EllipsometryData data, ModelObject model, int maxIter = 100, bool useRangeFilter = false,
-        LedQuadratureDensity? ledQuadrature = null, bool forwardOnly = false)
+        LedQuadratureDensity? ledQuadrature = null, bool forwardOnly = false, bool wavelengthShift = true)
     {
         this.data = data;
         this.model = model;
         this.forwardOnly = forwardOnly;
+        applyWavelengthShift = wavelengthShift;
         maxIterations = maxIter;
         ledQuadratureOverride = ledQuadrature;
         psiOnly = data?.HasDelta == false;
@@ -102,10 +125,105 @@ public partial class Optimize
         ledLineshapes = keep != null && data.LedLineshapes != null && data.LedLineshapes.Count == data.Wavelengths.Length
             ? keep.Select(i => data.LedLineshapes[i]).ToList()
             : data.LedLineshapes;
+        zoneAverage = data.ZoneAveraged ?? true;
+        BuildMuellerTarget(keep);
 
         BuildLedQuadratureCache();
         CollectParameters();
         ResetLinearSystem(fitParams.Count);
+    }
+
+    /// <summary>
+    /// Sets up the element-by-element fit (<see cref="fitMueller"/>) when the model asks for Mueller matrix modeling and
+    /// the data carry their Mueller matrix measurement: every measured element of every fitted LED, normalized to m11
+    /// (15 where the LED was solved for all 16, 11 where the fourth column is not measured), is a residual row.
+    /// </summary>
+    private void BuildMuellerTarget(int[] keep)
+    {
+        fitMueller = false;
+        var mm = data.Mueller;
+        var leds = data.MuellerLeds;
+        if (mm == null || leds == null || leds.Length != data.Wavelengths.Length || psiOnly
+            || model?.MuellerModeling != true || angles.Count != 1) return;
+
+        int numWvl = wavelengths.Length;
+        measMueller = new double[numWvl][];
+        muellerFoldIn = new double[numWvl][];
+        var rowW = new List<int>();
+        var rowE = new List<int>();
+        for (int w = 0; w < numWvl; w++)
+        {
+            var el = new double[16];
+            Array.Fill(el, double.NaN);
+            measMueller[w] = el;
+
+            int led = leds[keep == null ? w : keep[w]];
+            if (led < 0 || led >= mm.Matrix.Length) continue;
+            var matrix = mm.Matrix[led];
+            double m11 = matrix[0, 0];
+            if (!(m11 > 0) || !double.IsFinite(m11)) continue;
+            int cols = matrix.GetLength(1);
+            if (cols < 4)
+            {
+                // the fourth column folds a little into the three measured ones (MuellerData.FoldIn)
+                var c = mm.FoldInOf(led);
+                if (!(double.IsFinite(c[0]) && double.IsFinite(c[1]) && double.IsFinite(c[2]))) continue;
+                if (c[0] != 0 || c[1] != 0 || c[2] != 0) muellerFoldIn[w] = c;
+            }
+
+            for (int e = 1; e < 16; e++)
+            {
+                int row = e >> 2, col = e & 3;
+                if (col >= cols) continue;
+                double v = matrix[row, col] / m11;
+                if (!double.IsFinite(v)) continue;
+                el[e] = v;
+                rowW.Add(w);
+                rowE.Add(e);
+            }
+        }
+
+        if (rowW.Count == 0) return;
+        muellerRowW = rowW.ToArray();
+        muellerRowE = rowE.ToArray();
+        fitMueller = true;
+    }
+
+
+    /// <summary>The fit is to the measured Mueller matrix elements (not to N, C, S).</summary>
+    public bool FitsMuellerElements => fitMueller;
+
+    /// <summary>Element <paramref name="e"/> (row-major) of a model matrix normalized to m11 as the measurement shows it
+    /// at fitted wavelength <paramref name="w"/>: its own, or at an LED solved for 12 elements with the model's fourth
+    /// column folded in as the measurement's solve folds the sample's (<see cref="MuellerData.FoldedElement"/>).</summary>
+    private double ModelElement(double[] el, int w, int e)
+    {
+        var c = muellerFoldIn[w];
+        if (c == null) return el[e];
+        int row = e >> 2, col = e & 3;   // col < 3: a folded LED has no fourth column measured
+        return (el[e] + el[row * 4 + 3] * c[col]) / (el[0] + el[3] * c[0]);
+    }
+
+    /// <summary>Measured − model for every residual row of an element-by-element fit (0 where the result carries no
+    /// matrix for the angle).</summary>
+    private double[] MuellerResiduals(
+        Dictionary<double, (double[] psi, double[] delta, double[] Nmod, double[] Cmod, double[] Smod, double[] Dmod)> calc)
+    {
+        int rows = muellerRowW.Length;
+        var r = new double[angles.Count * rows];
+        var elements = MuellerElements(calc);
+        int o = 0;
+        foreach (var angle in angles)
+        {
+            if (elements != null && elements.TryGetValue(angle, out var el))
+                for (int k = 0; k < rows; k++)
+                {
+                    int w = muellerRowW[k], e = muellerRowE[k];
+                    r[o + k] = Sanitize(measMueller[w][e] - ModelElement(el[w], w, e));
+                }
+            o += rows;
+        }
+        return r;
     }
 
     /// <summary>Indices of the wavelengths inside the selected range, or null when the range is unset or keeps every
@@ -371,6 +489,7 @@ public partial class Optimize
     /// </summary>
     private void GridSearchStartingValues()
     {
+        LastSearchedNames = Array.Empty<string>();
         var searched = new List<FitParameter>();
         foreach (var fp in fitParams)
             if (fp.Ref.Increment > 0 && fp.Max > fp.Min) searched.Add(fp);
@@ -427,8 +546,14 @@ public partial class Optimize
         for (int i = 0; i < searched.Count; i++) bestVals[i] = searched[i].Value;
         double bestMse = double.PositiveInfinity;
 
+        LastSearchedNames = searched.Select(p => p.Name).ToArray();
+        long nextReport = Environment.TickCount64 + SearchReportMs;
+        bool reported = false;
+
         for (long c = 0; c < total; c++)
         {
+            // One model evaluation per combination, so a large search (two million of them is minutes) stops at once.
+            cancel.ThrowIfCancellationRequested();
             for (int i = 0; i < searched.Count; i++) searched[i].Value = axes[i][idx[i]];
             double mse = ComputeMSE(ComputeModel(this.model, parallelWavelengths: true));
             if (double.IsFinite(mse) && mse < bestMse)
@@ -442,10 +567,29 @@ public partial class Optimize
                 if (++idx[i] < axes[i].Length) break;
                 idx[i] = 0;
             }
+
+            if (SearchReport != null && Environment.TickCount64 >= nextReport)
+            {
+                SearchReport(c + 1, total);
+                nextReport = Environment.TickCount64 + SearchReportMs;
+                reported = true;
+            }
         }
 
+        if (reported) SearchReport(total, total);
         for (int i = 0; i < searched.Count; i++) searched[i].Value = bestVals[i];
     }
+
+    private const int SearchReportMs = 250;
+
+    /// <summary>Called during the starting-value search with (combinations tried, combinations in all): first a quarter
+    /// of a second into the search, then at most four times a second, and once more when a search that reported has
+    /// ended. A search shorter than that reports nothing. For a progress display; it never changes the fit.</summary>
+    public Action<long, long> SearchReport { get; set; }
+
+    /// <summary>The fit parameters the most recent starting-value search covered (those with a search increment), named
+    /// as in the result dictionary; empty when there was no search.</summary>
+    public IReadOnlyList<string> LastSearchedNames { get; private set; } = Array.Empty<string>();
 
     /// <summary>
     /// Per-parameter 90% confidence limits from the most recent <see cref="RunFit"/>, keyed like its
@@ -501,7 +645,8 @@ public partial class Optimize
     public int LastFitDegreesOfFreedom { get; private set; }
 
     /// <summary>Why the most recent fit stopped: "converged" (steps and gain became negligible), "no further improvement" (no
-    /// step could lower the RMSE: at a minimum) or "iteration limit" (stopped early).</summary>
+    /// step could lower the RMSE: at a minimum), "iteration limit" (stopped early) or "cancelled" (RunFit's token: the
+    /// values are those from before the fit).</summary>
     public string LastStopReason { get; private set; } = "";
 
     /// <summary>Called after each fit iteration with (iteration, RMSE after it, whether the step was accepted); for a
@@ -576,6 +721,10 @@ public partial class Optimize
             LastFitRows = rows;
             LastFitDegreesOfFreedom = dof;
         }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            throw;   // cancelled in the Jacobian: the fit is cancelled (RunFit), not finished without error bars
+        }
         catch
         {
             // Uncertainties are diagnostics; never let them fail the fit.
@@ -606,6 +755,41 @@ public partial class Optimize
     internal bool DoLedCorrection(ModelObject m) =>
         m.LedCorrectionEnabled && ledLineshapes != null && ledLineshapes.Count == wavelengths.Length && quadWls != null;
 
+    /// <summary>The wavelengths one evaluation of the model is computed at (<see cref="ModelWavelengths"/>): one per
+    /// fitted data wavelength, each LED's band nodes, all the nodes as one grid, and how far each data wavelength was
+    /// moved (null: none was).</summary>
+    internal readonly record struct WavelengthSet(double[] Main, double[][] Quad, double[] Grid, double[] Moved);
+
+    /// <summary>
+    /// The one place where a data wavelength becomes the wavelength the model is computed at. Without a wavelength shift
+    /// (<see cref="ModelObject.WavelengthShiftNm"/> at 0, or left out by the caller) these are the dataset's own
+    /// arrays. With one, each data wavelength it applies to (<see cref="ModelObject.WavelengthShiftAppliesTo"/>) is
+    /// moved by it, and that LED's band nodes with it (the whole band moves with the LED); the others stay as they are.
+    /// </summary>
+    private WavelengthSet ModelWavelengths(ModelObject m)
+    {
+        double shift = applyWavelengthShift ? m.WavelengthShiftNm?.Value ?? 0.0 : 0.0;
+        if (shift == 0.0 || !double.IsFinite(shift)) return new WavelengthSet(wavelengths, quadWls, ledGrid, null);
+
+        int numWvl = wavelengths.Length, inData = data.Wavelengths.Length;
+        var main = (double[])wavelengths.Clone();
+        var quad = (double[][])quadWls?.Clone();
+        var grid = (double[])ledGrid?.Clone();
+        var moved = new double[numWvl];
+        for (int w = 0; w < numWvl; w++)
+        {
+            if (!m.WavelengthShiftAppliesTo(wavelengths[w], inData)) continue;
+            moved[w] = shift;
+            main[w] += shift;
+            if (quad?[w] is not { } nodes) continue;
+            var band = new double[nodes.Length];
+            for (int q = 0; q < nodes.Length; q++) band[q] = nodes[q] + shift;
+            quad[w] = band;
+            Array.Copy(band, 0, grid, ledGridStart[w], band.Length);
+        }
+        return new WavelengthSet(main, quad, grid, moved);
+    }
+
     /// <summary>
     /// Backside films are computed AFTER the front stack in every optical-constant array, so front
     /// indices (couplings, EMA constituents, the Jacobian layer cache) are unaffected: combined
@@ -618,13 +802,14 @@ public partial class Optimize
 
     /// <summary>
     /// Computes every layer's complex optical constants on the measurement grid (and, when LED correction
-    /// is active, the LED-quadrature grid), reusing the cached arrays for layers below
+    /// is active, the LED-quadrature grid), both as <paramref name="at"/> gives them for this evaluation
+    /// (<see cref="ModelWavelengths"/>), reusing the cached arrays for layers below
     /// <paramref name="recomputeFrom"/>. Each layer's dispersion may read any other layer's constants through the
     /// shared <see cref="LayerChain"/> (which computes them first). Reusing the cache below the perturbed layer is
     /// exact only when no layer reads a later one: callers pass 0 otherwise (<see cref="HasForwardLayerReferences"/>).
     /// </summary>
     internal (Complex[][] n, Complex[][] ne, Complex[][] nQuad, Complex[][] neQuad) ComputeLayerConstants(
-        ModelObject m, bool doLedCorrection,
+        ModelObject m, WavelengthSet at, bool doLedCorrection,
         Complex[][] cachedN, Complex[][] cachedNe, Complex[][] cachedNQuad, Complex[][] cachedNeQuad, int recomputeFrom)
     {
         int reusable = Math.Min(recomputeFrom, TotalLayerCount(m));
@@ -636,10 +821,10 @@ public partial class Optimize
             return chain.ComputeAll();
         }
 
-        var main = Evaluate(wavelengths, cachedN, cachedNe);
+        var main = Evaluate(at.Main, cachedN, cachedNe);
         // LED averaging: every layer's dispersion over the whole concatenated sub-wavelength grid in one call per layer
         // (one call per sub-wavelength dominated the fit time)
-        var led = doLedCorrection && ledGrid != null ? Evaluate(ledGrid, cachedNQuad, cachedNeQuad) : null;
+        var led = doLedCorrection && at.Grid != null ? Evaluate(at.Grid, cachedNQuad, cachedNeQuad) : null;
         return (main.N, main.Ne, led?.N, led?.Ne);
     }
 
@@ -715,11 +900,24 @@ public partial class Optimize
         double dOffB = m.DeltaOffsetEnabled ? (m.DeltaOffset2?.Value ?? 0.0) : 0.0;
         bool doDeltaOffset = Math.Abs(dOffA) > 1e-12 || Math.Abs(dOffB) > 1e-12;
 
-        var modelDataByAngle =
-            new Dictionary<double, (double[] psi, double[] delta, double[] Nmod, double[] Cmod, double[] Smod, double[] Dmod)>(angles.Count);
+        // the wavelengths this evaluation is computed at: the data's, moved by the model's wavelength shift where it applies
+        var at = ModelWavelengths(m);
 
         var (n, nExtraordinary, nQuad, neQuad) =
-            ComputeLayerConstants(m, doLedCorrection, cachedN, cachedNe, cachedNQuad, cachedNeQuad, recomputeFrom);
+            ComputeLayerConstants(m, at, doLedCorrection, cachedN, cachedNe, cachedNQuad, cachedNeQuad, recomputeFrom);
+
+        // The 4×4 model (Optimize.FullMatrix.cs): for a layer with in-plane anisotropy, for Mueller matrix modeling, and
+        // always when this fit is to the measured Mueller matrix elements (their model values come from it). Also for
+        // an LED's band over a thick substrate with an extraordinary index when light that crosses it is collected:
+        // the phase between its two waves can turn faster across the band than the quadrature nodes follow, which
+        // only the 4×4 model's band treatment allows for (while it turns slowly both models give the same numbers).
+        bool bandOverPlate = doLedCorrection && doBackside && noOfLayers > 0 && m.Layers[0].IsSubstrate
+            && nExtraordinary[0] != null;
+        FullMatrixSetup full = fitMueller || m.MuellerModeling || bandOverPlate || NeedsFullMatrix(m)
+            ? BuildFullMatrixSetup(m, at, n, nExtraordinary, nQuad, neQuad) : null;
+        var muellerResult = full != null ? new MuellerResult(angles.Count) : null;
+        var modelDataByAngle = muellerResult
+            ?? new Dictionary<double, (double[] psi, double[] delta, double[] Nmod, double[] Cmod, double[] Smod, double[] Dmod)>(angles.Count);
 
         foreach (var currentAngle in angles)
         {
@@ -729,6 +927,7 @@ public partial class Optimize
             var Cmod = new double[numWvl];
             var Smod = new double[numWvl];
             var Dmod = new double[numWvl];
+            var elements = full != null ? new double[numWvl][] : null;
 
             double thetaL = AmbientAngle(m, currentAngle);
             double sinThetaL = Math.Sin(thetaL);
@@ -800,7 +999,7 @@ public partial class Optimize
 
             void Work(int w)
             {
-                double wvl = wavelengths[w];
+                double wvl = at.Main[w];
 
                 if (!doLedCorrection || ledLineshapes[w].W <= 0)
                 {
@@ -831,7 +1030,7 @@ public partial class Optimize
                 }
                 else
                 {
-                    var subWls = quadWls[w];
+                    var subWls = at.Quad[w];
                     var weights = quadWeights[w];
                     int gridOffset = ledGridStart[w];
 
@@ -905,7 +1104,135 @@ public partial class Optimize
                 (psi[w], delta[w]) = PsiDeltaDegrees(Nmod[w], Cmod[w], Smod[w]);
             }
 
-            if (!doParallelW)
+            // The same wavelength through the 4×4 model: the sample's Mueller matrix, averaged as the 2×2 sums are
+            // (LED spectrum, angle spread, thickness non-uniformity, backside light), then N, C, S and depolarization as
+            // the instrument reduces a measurement of that sample.
+            void WorkFull(int w, FullMatrixWork wk)
+            {
+                double wvl = at.Main[w];
+                var f = wk.F;
+                Array.Clear(f);
+
+                // one wavelength (LED quadrature node q, or the wavelength itself: q < 0) with its weight; left out
+                // where the stack can't be solved, as the 2×2 path leaves out a node that isn't finite
+                void AddNode(double wvlQ, int q, double weight)
+                {
+                    var node = wk.Node;
+                    Array.Clear(node);
+                    int scales = doTnu ? tnuScales.Length : 1;
+                    for (int j = 0; j < spreadCount; j++)
+                    {
+                        // the node's weight, unless the band's shares for this angle hold it already
+                        double[] share = q >= 0 && wk.Band.On[j] ? wk.Band.Share[j] : null;
+                        double wj = (doAngleSpread ? spreadWeights[j] : 1.0) * (share == null ? weight : 1.0);
+                        for (int k = 0; k < scales; k++)
+                        {
+                            if (!AddFullMatrixCoherency(m, full, wk, noOfLayers, spreadSin[j], wvlQ, wk.LayerN, wk.LayerNe, wk.LayerNy,
+                                    transmission, doBackside, doTnu ? tnuScales[k] : 1.0, share, q * (PhaseGrid * PhaseGrid), node,
+                                    doTnu ? wj * tnuWeights[k] : wj))
+                                return;
+                        }
+                    }
+
+                    for (int i = 0; i < 16; i++)
+                        if (!double.IsFinite(node[i].Real) || !double.IsFinite(node[i].Imaginary)) return;
+                    for (int i = 0; i < 16; i++) f[i] += node[i];
+                }
+
+                if (!doLedCorrection || ledLineshapes[w].W <= 0)
+                {
+                    for (int l = 0; l < totalLayers; l++)
+                    {
+                        wk.LayerN[l] = n[l][w];
+                        wk.LayerNe[l] = nExtraordinary[l] != null ? nExtraordinary[l][w] : Complex.Zero;
+                        wk.LayerNy[l] = full.Ny[l] != null ? full.Ny[l][w] : Complex.Zero;
+                    }
+
+                    AddNode(wvl, -1, 1.0);
+                }
+                else
+                {
+                    var subWls = at.Quad[w];
+                    var weights = quadWeights[w];
+                    int gridOffset = ledGridStart[w];
+
+                    // A thick anisotropic substrate's phases can turn too fast across the band for the nodes to
+                    // follow: each node's part of the average then comes as shares of the plate at turned phases
+                    // (per angle of the spread; the substrate is layer 0).
+                    bool banded = false;
+                    wk.Band.Angles(spreadCount);
+                    for (int j = 0; j < spreadCount; j++)
+                        banded |= wk.Band.On[j] = BuildBandShares(m, full, wk, spreadSin[j], subWls, weights, ledLineshapes[w],
+                            at.Moved?[w] ?? 0.0, nQuad[0], neQuad[0], full.NyQuad[0], gridOffset, transmission, doBackside,
+                            ref wk.Band.Share[j]);
+
+                    for (int q = 0; q < subWls.Length; q++)
+                    {
+                        // FilmSense weights can be slightly negative; a node without weight still has shares
+                        if (!banded && Math.Abs(weights[q]) < 1e-12) continue;
+
+                        int g = gridOffset + q;
+                        for (int l = 0; l < totalLayers; l++)
+                        {
+                            wk.LayerN[l] = nQuad[l][g];
+                            wk.LayerNe[l] = neQuad[l] != null ? neQuad[l][g] : Complex.Zero;
+                            wk.LayerNy[l] = full.NyQuad[l] != null ? full.NyQuad[l][g] : Complex.Zero;
+                        }
+
+                        AddNode(subWls[q], q, weights[q]);
+                    }
+                }
+
+                var mu = new double[16];
+                Berreman.ToMueller(f, mu);
+                double m11 = mu[0];
+                if (m11 > 0 && double.IsFinite(m11))
+                {
+                    for (int i = 0; i < 16; i++) mu[i] /= m11;
+
+                    // Delta offset: a retardance δΔ between p and s after the sample, which turns Mueller rows 3 and 4
+                    // into each other (for an isotropic sample exactly the 2×2 path's rotation of C and S).
+                    if (doDeltaOffset)
+                    {
+                        double r = ModelObject.DeltaOffsetRefNm / wvl;
+                        (double sn, double cs) = Math.SinCos((dOffA * r + dOffB * r * r) * DegToRad);
+                        for (int c = 0; c < 4; c++)
+                        {
+                            double row3 = mu[8 + c], row4 = mu[12 + c];
+                            mu[8 + c] = cs * row3 + sn * row4;
+                            mu[12 + c] = cs * row4 - sn * row3;
+                        }
+                    }
+
+                    ReduceToNcs(mu, zoneAverage, out Nmod[w], out Cmod[w], out Smod[w], out Dmod[w]);
+                }
+                else
+                {
+                    // nothing could be computed: N = C = S = 0 and full depolarization, as the 2×2 path reports it
+                    Array.Clear(mu);
+                    mu[0] = 1.0;
+                    Dmod[w] = 1.0;
+                }
+
+                elements[w] = mu;
+                (psi[w], delta[w]) = PsiDeltaDegrees(Nmod[w], Cmod[w], Smod[w]);
+            }
+
+            if (full != null)
+            {
+                // each wavelength costs far more here than in the 2×2 path: worth splitting from a few wavelengths on
+                if (parallelWavelengths && numWvl >= 4)
+                    Parallel.For(0, numWvl, () => new FullMatrixWork(full.MaxSlabs, totalLayers),
+                        (w, _, wk) => { WorkFull(w, wk); return wk; }, _ => { });
+                else
+                {
+                    var wk = new FullMatrixWork(full.MaxSlabs, totalLayers);
+                    for (int w = 0; w < numWvl; w++) WorkFull(w, wk);
+                }
+
+                muellerResult.Elements[currentAngle] = elements;
+            }
+            else if (!doParallelW)
                 for (int w = 0; w < numWvl; w++) Work(w);
             else
                 Parallel.For(0, numWvl, Work);
@@ -1228,13 +1555,16 @@ public partial class Optimize
         // bookkeeping is unchanged), but it also carries the p-s BIREFRINGENT RETARDATION: for a
         // uniaxial (e.g. c-cut) substrate the p wave travels with q_p = n_o*cosSubP and the s wave
         // with q_s = n_o*cosSubS, so a round trip leaves a relative phase 2*(2*pi*d/lambda)*(q_p-q_s).
+        // A wave advances as e^(−iβ) here (N = n − ik), so p·conj(s) picks up e^(−i·retardation): the
+        // sign a coherent film of the same material shows (checked against the plate as a thick film
+        // averaged over thickness; e^(+i·…) had S of the backside light reversed).
         // That retardation is the anisotropy interference the backside introduces; using the real
         // aP*aS alone (valid only when q_p==q_s) discards it. The absolute substrate phase stays
         // absent (thick substrate → incoherent front×backside), and the rapidly-varying retardation
         // is damped correctly by the LED-bandwidth quadrature averaging in the caller. Isotropic:
         // cosSubP==cosSubS → retardation 0 → gPS == aP*aS and every term below is unchanged.
         double roundTripRetardation = 2.0 * (2.0 * Math.PI * dSub / wvl) * (nSub * (cosSubP - cosSubS)).Real;
-        Complex gPS = (aP * aS) * Complex.Exp(Complex.ImaginaryOne * roundTripRetardation);
+        Complex gPS = (aP * aS) * Complex.Exp(-Complex.ImaginaryOne * roundTripRetardation);
 
         // k-th backside beam amplitude: t * (r' * rb)^(k-1) * rb * t' (k substrate round trips).
         Complex fwdP = Tp * TpRev * rbP;
@@ -1667,8 +1997,9 @@ public partial class Optimize
         return Math.Sqrt(sum / nPoints) * 1000.0;
     }
 
-    /// <summary>Number of residual rows this dataset contributes (components x wavelengths x angles).</summary>
-    public int ResidualCount => Comps * wavelengths.Length * angles.Count;
+    /// <summary>Number of residual rows this dataset contributes (components x wavelengths x angles; for a fit to
+    /// Mueller matrix elements, the measured elements of the fitted LEDs).</summary>
+    public int ResidualCount => RowsPerAngle * angles.Count;
 
     // ---- Layer-constant cache for the MSA Jacobian ------------------------------------------
     // Baseline optical constants of this dataset's model, refreshed by OptimizeMSA once per LM
@@ -1682,7 +2013,7 @@ public partial class Optimize
     {
         ApplyCouplings(model);
         (_extCachedN, _extCachedNe, _extCachedNQuad, _extCachedNeQuad) =
-            ComputeLayerConstants(model, DoLedCorrection(model), null, null, null, null, 0);
+            ComputeLayerConstants(model, ModelWavelengths(model), DoLedCorrection(model), null, null, null, null, 0);
     }
 
     /// <summary>
@@ -1712,6 +2043,8 @@ public partial class Optimize
     private double[] FlattenResiduals(
         Dictionary<double, (double[] psi, double[] delta, double[] Nmod, double[] Cmod, double[] Smod, double[] Dmod)> calc)
     {
+        if (fitMueller) return MuellerResiduals(calc);
+
         int numWvl = wavelengths.Length;
         int comps = Comps;
         var r = new double[comps * numWvl * angles.Count];
@@ -1756,6 +2089,14 @@ public partial class Optimize
     {
         double sumSq = 0;
         int count = 0;
+        if (fitMueller)
+        {
+            // every measured Mueller matrix element (normalized to m11) of every fitted LED
+            var r = MuellerResiduals(calc);
+            foreach (double v in r) sumSq += v * v;
+            return Math.Sqrt(sumSq / Math.Max(1, r.Length)) * 1000.0;
+        }
+
         foreach (var angle in angles)
         {
             var fit = calc[angle];

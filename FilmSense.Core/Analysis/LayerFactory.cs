@@ -202,25 +202,40 @@ public static class LayerFactory
     }
 
     /// <summary>
-    /// Returns the editable parameters with display labels. For uniaxial layers, the XY (ordinary)
-    /// and Z (extraordinary) sub-material parameters are returned with "XY"/"Z" prefixes.
+    /// Returns the editable parameters with display labels. For anisotropic layers, the XY (ordinary)
+    /// and Z (extraordinary) sub-material parameters are returned with "XY"/"Z" prefixes (a biaxial layer's with
+    /// "X"/"Y"/"Z"), then the orientation angles.
     /// </summary>
     public static IReadOnlyList<(Parameter Param, string Label)> GetEditableParameterRows(IMaterialModel material)
     {
         var rows = new List<(Parameter, string)>();
         if (material is UniaxialModel u)
         {
-            foreach (var p in GetEditableParameters(u.MaterialXY)) rows.Add((p, $"XY {p.Name}"));
+            string first = u.Biaxial ? "X" : "XY";   // a uniaxial material's ordinary index serves both x′ and y′
+            foreach (var p in GetEditableParameters(u.MaterialXY)) rows.Add((p, $"{first} {p.Name}"));
             if (u.DifferenceMode)
             {
+                if (u.Biaxial)
+                {
+                    rows.Add((u.DiffYA, "dAy"));
+                    rows.Add((u.DiffYB, "dBy"));
+                    rows.Add((u.DiffYC, "dCy"));
+                }
+
                 rows.Add((u.DiffA, "dA"));
                 rows.Add((u.DiffB, "dB"));
                 rows.Add((u.DiffC, "dC"));
             }
             else
             {
+                if (u.Biaxial && u.MaterialY != null)
+                    foreach (var p in GetEditableParameters(u.MaterialY)) rows.Add((p, $"Y {p.Name}"));
                 foreach (var p in GetEditableParameters(u.MaterialZ)) rows.Add((p, $"Z {p.Name}"));
             }
+
+            rows.Add((u.Phi, "Phi"));
+            rows.Add((u.Theta, "Theta"));
+            if (u.Biaxial) rows.Add((u.Psi, "Psi"));   // turns the material about its own z′ axis: nothing to see when uniaxial
         }
         else if (material is GradedModel g)
         {
@@ -327,8 +342,19 @@ public static class LayerFactory
                     foreach (var p in bs.Params.Eps1Nodes) list.Add(p);
                 break;
             case UniaxialModel u:
+                // every arm and knob, the ones not in use too (as for a graded layer below), so DisableFits covers them
                 list.AddRange(GetEditableParameters(u.MaterialXY));
+                list.AddRange(GetEditableParameters(u.MaterialY));
                 list.AddRange(GetEditableParameters(u.MaterialZ));
+                list.Add(u.DiffA);
+                list.Add(u.DiffB);
+                list.Add(u.DiffC);
+                list.Add(u.DiffYA);
+                list.Add(u.DiffYB);
+                list.Add(u.DiffYC);
+                list.Add(u.Phi);
+                list.Add(u.Theta);
+                list.Add(u.Psi);
                 break;
             case GradedModel g:
                 // BOTH grade types' knobs, so DisableFits and coupling sweeps cover the

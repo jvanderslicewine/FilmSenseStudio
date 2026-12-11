@@ -1,6 +1,8 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using Newtonsoft.Json;
 
 namespace FilmSenseStudio.Model;
@@ -118,6 +120,65 @@ public class ModelObject
     public const double DeltaOffsetRefNm = 500.0;
 
     /// <summary>
+    /// A wavelength shift (nm) for a source whose wavelength is not the one its data carry: at the data wavelengths it
+    /// applies to (<see cref="WavelengthShiftAppliesTo"/>) the ellipsometric model is computed at wavelength + shift
+    /// wherever the wavelength enters (the layers' optical constants, the phase thickness, the backside path, the Delta
+    /// offset, and an LED's whole band with the LED bandwidth correction): Optimize.ModelWavelengths. Default 0 (no
+    /// effect). Fittable. Reflectance and transmittance data are computed without it; the smooth model curve between the
+    /// data wavelengths has it when every data wavelength does (<see cref="WavelengthShiftIsForAll"/>).
+    /// </summary>
+    [JsonProperty]
+    public Parameter WavelengthShiftNm { get; set; } = NewWavelengthShift();
+
+    /// <summary>
+    /// The data wavelengths (nm, as the data name them) that get <see cref="WavelengthShiftNm"/>; empty: all of them.
+    /// See <see cref="WavelengthShiftAppliesTo"/>.
+    /// </summary>
+    [JsonProperty]
+    public List<double> WavelengthShiftWavelengths { get; set; } = new();
+
+    /// <summary>How close (nm) a data wavelength is to one of <see cref="WavelengthShiftWavelengths"/> to be that one.</summary>
+    public const double WavelengthShiftMatchNm = 2.0;
+
+    /// <summary>The most data wavelengths some of which can be chosen for the shift (LEDs); data with more (a spectrum)
+    /// get it at every wavelength.</summary>
+    public const int WavelengthShiftMaxChoices = 12;
+
+    /// <summary>
+    /// The wavelength shift applies to the data wavelength <paramref name="dataWavelengthNm"/> of data with
+    /// <paramref name="dataWavelengthCount"/> wavelengths in all: to every wavelength when none is chosen or the data
+    /// have more than <see cref="WavelengthShiftMaxChoices"/>, otherwise to those within
+    /// <see cref="WavelengthShiftMatchNm"/> of a chosen one.
+    /// </summary>
+    public bool WavelengthShiftAppliesTo(double dataWavelengthNm, int dataWavelengthCount)
+    {
+        if (WavelengthShiftIsForAll(dataWavelengthCount)) return true;
+        foreach (double w in WavelengthShiftWavelengths)
+            if (Math.Abs(w - dataWavelengthNm) <= WavelengthShiftMatchNm) return true;
+        return false;
+    }
+
+    /// <summary>Every wavelength of data with <paramref name="dataWavelengthCount"/> wavelengths gets the shift: none is
+    /// chosen, or the data have more than <see cref="WavelengthShiftMaxChoices"/>.</summary>
+    public bool WavelengthShiftIsForAll(int dataWavelengthCount) =>
+        WavelengthShiftWavelengths is not { Count: > 0 } || dataWavelengthCount > WavelengthShiftMaxChoices;
+
+    /// <summary>The chosen wavelengths as text, rounded to the nm ("368, 445"); null when none is chosen (the shift
+    /// applies to every wavelength).</summary>
+    public string WavelengthShiftChoiceText() => WavelengthShiftWavelengths is { Count: > 0 } chosen
+        ? string.Join(", ", chosen.OrderBy(w => w).Select(w => Math.Round(w).ToString("0", CultureInfo.InvariantCulture)))
+        : null;
+
+    /// <summary>The wavelength shift back to its default: 0, not fitted, at every wavelength.</summary>
+    public void ResetWavelengthShift()
+    {
+        WavelengthShiftNm = NewWavelengthShift();
+        WavelengthShiftWavelengths = new List<double>();
+    }
+
+    private static Parameter NewWavelengthShift() => new("Wavelength shift", 0.0, false, -50.0, 50.0, 0, "nm");
+
+    /// <summary>
     /// When enabled, the fit residual includes the model depolarization (compared against measured
     /// depolarization) alongside N, C, S. The model depolarization arises from depolarizing
     /// features (thickness non-uniformity, angle spread, backside reflection, LED bandwidth), so enabling this is
@@ -133,6 +194,16 @@ public class ModelObject
     /// </summary>
     [JsonProperty]
     public bool IntensityFitEnabled { get; set; } = false;
+
+    /// <summary>
+    /// Mueller matrix modeling: the sample's whole Mueller matrix is calculated with the 4×4 method
+    /// (Optimize.FullMatrix.cs) and, on a Mueller matrix measurement, the fit is to every measured element instead of
+    /// the N, C, S an isotropic sample has. Off: standard modeling, the 2×2 calculation fitted to N, C, S (a layer with
+    /// in-plane anisotropy is calculated with the 4×4 method either way: nothing else can). The Analysis window sets
+    /// it by the kind of data loaded, on for a Mueller matrix measurement, and its Options list changes it.
+    /// </summary>
+    [JsonProperty]
+    public bool MuellerModeling { get; set; } = false;
 
     /// <summary>
     /// Films on the BACK surface of the substrate, ordered from the substrate outward

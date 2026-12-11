@@ -285,8 +285,12 @@ public interface IFsApiService
 
     /// <summary>"StartSystemCal" (v2 cmd 150): starts System Calibration on the loaded, aligned calibration wafer. With the source
     /// waveplate rotator and the plate-mode model (firmware 9.16) it is made with the plate (saved separately from the normal
-    /// one); result 5 (with the instrument's message) when that can't run (no passed plate calibration with its position known).</summary>
-    Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(CancellationToken cancellationToken = default);
+    /// one); result 5 (with the instrument's message) when that can't run (no passed plate calibration with its position known).
+    /// <paramref name="thermalOxideReference"/> (firmware 9.26, a test; only where <see cref="FsApiInfo.SystemCalTakesReference"/>):
+    /// the sample is a thermal oxide on silicon of about 21 nm in place of the calibration wafer's native oxide, fitted with
+    /// Herzinger Si, its 1 nm interface and Herzinger thermal SiO2; result 7 when the instrument can't use it (the source
+    /// waveplate rotator is installed, or a layer file is missing).</summary>
+    Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(bool thermalOxideReference = false, CancellationToken cancellationToken = default);
 
     /// <summary>"GetSystemCal" (v2 cmd 151): System Calibration progress and outcome (firmware 9.16: whether it is the source
     /// waveplate's, <see cref="FsSystemCalStatus.PlateMode"/>); null if unavailable.</summary>

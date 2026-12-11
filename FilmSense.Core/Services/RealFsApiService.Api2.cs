@@ -161,7 +161,8 @@ public sealed partial class RealFsApiService
                 leds = new float[r.U8()];
                 for (int i = 0; i < leds.Length; i++) leds[i] = r.F32();
             }
-            return new FsAlignReading(aligning, seq, x, y, intensity, fx, fy, temp, result, leds);
+            float? angle = r.HasMore ? r.F32() : null;   // 9.25: this reading's angle of incidence
+            return new FsAlignReading(aligning, seq, x, y, intensity, fx, fy, temp, result, leds, angle);
         }
         catch (EndOfStreamException ex)
         {
@@ -171,9 +172,10 @@ public sealed partial class RealFsApiService
     }
 
     /// <summary>Runs the check measurement inline (and a stage auto-align on mapping units), so allow time.</summary>
-    public async Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(CancellationToken ct = default)
+    public async Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(bool thermalOxideReference = false, CancellationToken ct = default)
     {
-        var (status, payload) = await V2Async(150, null, ct, MeasurementTimeoutMs);
+        // The reference sample (firmware 9.26): one byte, 1 = the thermal oxide. None for the native oxide, as before.
+        var (status, payload) = await V2Async(150, thermalOxideReference ? new byte[] { 1 } : null, ct, MeasurementTimeoutMs);
         if (status != FsApiStatus.Ok) return new(status, null);
         try
         {

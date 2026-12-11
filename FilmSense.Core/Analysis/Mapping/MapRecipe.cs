@@ -12,7 +12,11 @@ public enum MapSubstrate
     Rectangle = 1,
 }
 
-/// <summary>Scan pattern types, numbered as the instrument's Edit Scan Pattern dialog (and its pattern files).</summary>
+/// <summary>
+/// Scan pattern types, numbered as the instrument's Edit Scan Pattern dialog (and its pattern files) up to
+/// <see cref="DiscretePoints"/>. <see cref="Sunflower"/> is FS Studio's own: the instrument does not know it, so
+/// its pattern files and map files carry it as discrete points (<see cref="ScanPatternGenerator.InstrumentPattern"/>).
+/// </summary>
 public enum MapPatternType
 {
     SquareGrid = 0,
@@ -28,6 +32,12 @@ public enum MapPatternType
     Points169 = 10,
     Points225 = 11,
     DiscretePoints = 12,
+
+    /// <summary>
+    /// Evenly spread points on a golden-angle (Vogel) spiral, set by their number
+    /// (<see cref="MapRecipe.TotalPoints"/>): see <see cref="ScanPatternGenerator"/>.
+    /// </summary>
+    Sunflower = 13,
 }
 
 /// <summary>Where the pattern sits (the instrument's Pattern Offset, minus Deskew).</summary>
@@ -125,9 +135,19 @@ public sealed class MapRecipe
     /// <summary>
     /// Square, rectangular and polar grids: about how many points, instead of spacings; null = the spacings set the
     /// grid. The spacing is then the same in X and Y, and a polar grid's points sit about one ring spacing apart
-    /// (<see cref="ScanPatternGenerator.SolveTotal"/>).
+    /// (<see cref="ScanPatternGenerator.SolveTotal"/>). The sunflower is always set by this number.
     /// </summary>
     public int? TotalPoints { get; set; }
+
+    /// <summary>
+    /// Sunflower: the ring of points on the edge exclusion, as a factor α: round(α·√points) of the points sit exactly
+    /// on it and the others close up to it (0 = none, the plain sunflower, whose outermost points step in a little
+    /// one after the other; about 2 gives an even edge).
+    /// </summary>
+    public double SunflowerEdge { get; set; }
+
+    /// <summary>Sunflower: the whole pattern turned counterclockwise by this angle (degrees).</summary>
+    public double SunflowerRotation { get; set; }
 
     /// <summary>A wafer flat at the bottom (circle only): points within <see cref="FlatWidth"/> of it are left out.</summary>
     public bool HasFlat { get; set; }
@@ -180,6 +200,8 @@ public sealed class MapRecipe
         Spacing2 = Spacing2,
         GridPointsAcross = GridPointsAcross,
         TotalPoints = TotalPoints,
+        SunflowerEdge = SunflowerEdge,
+        SunflowerRotation = SunflowerRotation,
         HasFlat = HasFlat,
         FlatWidth = FlatWidth,
         Offset = Offset,
@@ -212,6 +234,7 @@ public sealed class MapRecipe
         MapPatternType.Points169 => "169-point pattern",
         MapPatternType.Points225 => "225-point pattern",
         MapPatternType.DiscretePoints => "Discrete points",
+        MapPatternType.Sunflower => "Sunflower",
         _ => t.ToString(),
     };
 
@@ -239,7 +262,14 @@ public sealed class MapRecipe
                 + $", {F(EdgeExclusion)} mm edge exclusion",
         };
         if (Substrate == MapSubstrate.Circle && HasFlat) lines.Add($"Flat: points within {F(FlatWidth)} mm of it left out");
-        if (ScanPatternGenerator.ByTotal(this, out int total))
+        if (Pattern == MapPatternType.Sunflower)
+        {
+            var solved = ScanPatternGenerator.SolveTotal(this);
+            if (solved.Points.Count > 1) lines.Add($"Neighboring points about {solved.Spacing.ToString("0.#", CultureInfo.InvariantCulture)} mm apart");
+            if (solved.EdgePoints > 0) lines.Add($"{solved.EdgePoints} of the points on the edge exclusion");
+            if (SunflowerRotation != 0) lines.Add($"Turned {F(SunflowerRotation)}°");
+        }
+        else if (ScanPatternGenerator.ByTotal(this, out int total))
         {
             double step = ScanPatternGenerator.SolveTotal(this).Spacing;
             lines.Add(Pattern == MapPatternType.PolarGrid

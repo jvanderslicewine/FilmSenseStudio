@@ -24,11 +24,40 @@ public partial class Optimize
     private MNVector da;            // the proposed step
     private double[] lastApplied;   // the step actually taken (after clamping), to undo it
     private double lambda = 0.01;   // damping; carried over between RunFit calls on the same instance
+    private CancellationToken cancel;   // the running RunFit's (none outside one): looked at between model evaluations
 
     /// <param name="gridSearchStart">Run the starting-value grid search first. Multi-pass refinement passes false
     /// after the first pass, so the (expensive) search runs once and later passes refine with LM instead of resetting
     /// the searched parameters to the best grid point.</param>
-    public Tuple<Dictionary<string, double>, double> RunFit(bool gridSearchStart = true)
+    /// <param name="ct">Cancels the fit. It is looked at between model evaluations: at every combination of the
+    /// starting-value search, in every iteration, between the columns of the Jacobian and in the error bars' Jacobian. A
+    /// cancelled fit throws <see cref="OperationCanceledException"/> and leaves every value of the model (the coupled
+    /// ones too) as it was when the fit started.</param>
+    public Tuple<Dictionary<string, double>, double> RunFit(bool gridSearchStart = true, CancellationToken ct = default)
+    {
+        if (!ct.CanBeCanceled) return RunFitCore(gridSearchStart);
+
+        var before = CollectAllParamsForModel(model).Values.Select(p => (p.Ref, p.Ref.Value)).ToArray();
+        double lambdaBefore = lambda;
+        cancel = ct;
+        try
+        {
+            return RunFitCore(gridSearchStart);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            foreach (var (p, value) in before) p.SetValueSilently(value);
+            lambda = lambdaBefore;
+            LastStopReason = "cancelled";
+            throw;
+        }
+        finally
+        {
+            cancel = default;
+        }
+    }
+
+    private Tuple<Dictionary<string, double>, double> RunFitCore(bool gridSearchStart)
     {
         CollectParameters();
         ResetLinearSystem(fitParams.Count);
@@ -41,8 +70,41 @@ public partial class Optimize
             return Tuple.Create(new Dictionary<string, double>(), still);
         }
 
-        if (gridSearchStart) GridSearchStartingValues();
+        // The starting-value search is there to find a better place to start from, so it may only help. The values the
+        // model has now are kept: when the search starts the fit somewhere else, the fit is also run from them, and the
+        // better of the two results is the fit's. (Without this a fit could end worse than the model was before it: the
+        // search always puts a searched parameter on its grid, so a second Fit left the result of the first.)
+        double[] here = null;
+        double lambdaStart = lambda;
+        if (gridSearchStart)
+        {
+            var before = fitParams.Select(p => p.Value).ToArray();
+            GridSearchStartingValues();
+            for (int i = 0; i < before.Length; i++)
+                if (fitParams[i].Value != before[i]) { here = before; break; }
+        }
+
         var (iterations, mse, final) = Iterate();
+        if (here != null)
+        {
+            var found = fitParams.Select(p => p.Value).ToArray();
+            double lambdaFound = lambda;
+            string stopFound = LastStopReason;
+            for (int i = 0; i < here.Length; i++) fitParams[i].Value = here[i];
+            lambda = lambdaStart;
+            var (iterationsHere, mseHere, finalHere) = Iterate();
+            if (mseHere < mse)
+            {
+                (iterations, mse, final) = (iterationsHere, mseHere, finalHere);
+            }
+            else
+            {
+                for (int i = 0; i < found.Length; i++) fitParams[i].Value = found[i];
+                lambda = lambdaFound;
+                LastStopReason = stopFound;
+            }
+        }
+
         LastIterations = iterations;
         LastFitErrors = ComputeParameterErrors(final);
         return Tuple.Create(fitParams.ToDictionary(p => p.Name, p => p.Value), mse);
@@ -66,8 +128,10 @@ public partial class Optimize
         int iter;
         for (iter = 0; iter < maxIterations; iter++)
         {
+            cancel.ThrowIfCancellationRequested();
             UpdateAlphaAndBeta(ComputePartialsForwardParallel(current), current);
             SolveIncrements();
+            cancel.ThrowIfCancellationRequested();   // before the trial evaluation (RunFit puts every value back)
             ApplyIncrements(temporary: true);
 
             var trial = ComputeModel(model, parallelWavelengths: true);
@@ -156,14 +220,15 @@ public partial class Optimize
     {
         int numWvl = wavelengths.Length;
         int numFit = fitParams.Count;
-        int rowsPerAngle = Comps * numWvl;
+        int rowsPerAngle = RowsPerAngle;
         var J = new double[angles.Count * rowsPerAngle, numFit];
         if (numFit == 0) return J;
 
         var x0 = fitParams.Select(p => p.Value).ToArray();
         var workers = derivWorkers ??= new ThreadLocal<DerivWorker>(NewDerivWorker);
 
-        var (baseN, baseNe, baseNQuad, baseNeQuad) = ComputeLayerConstants(model, DoLedCorrection(model), null, null, null, null, 0);
+        var (baseN, baseNe, baseNQuad, baseNeQuad) =
+            ComputeLayerConstants(model, ModelWavelengths(model), DoLedCorrection(model), null, null, null, null, 0);
         bool everything = HasCouplings(model) || HasForwardLayerReferences(model);
         int layers = model.Layers.Count;
         var firstChanged = new int[numFit];
@@ -180,7 +245,8 @@ public partial class Optimize
         int cores = Environment.ProcessorCount;
         bool splitWavelengths = numFit < cores;
 
-        Parallel.For(0, numFit, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(cores, numFit) }, col =>
+        // A cancelled fit starts no further column (the ones under way finish) and the loop throws OperationCanceledException.
+        Parallel.For(0, numFit, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(cores, numFit), CancellationToken = cancel }, col =>
         {
             var wk = workers.Value;
             for (int i = 0; i < numFit; i++) SetSilentlyClamped(wk.FitParams[i].Ref, x0[i]);
@@ -196,6 +262,27 @@ public partial class Optimize
 
             var shifted = ComputeModel(wk.Model, splitWavelengths, baseN, baseNe, baseNQuad, baseNeQuad, firstChanged[col]);
             double Slope(double at0, double at1) => (forward ? at1 - at0 : at0 - at1) / dx;
+
+            if (fitMueller)
+            {
+                // rows as in MuellerResiduals: each measured element, as the measurement shows the model's
+                var at0 = MuellerElements(baseline);
+                var at1 = MuellerElements(shifted);
+                if (at0 == null || at1 == null) return;
+                int first = 0;
+                foreach (var ang in angles)
+                {
+                    var a = at0[ang];
+                    var b = at1[ang];
+                    for (int k = 0; k < rowsPerAngle; k++)
+                    {
+                        int w = muellerRowW[k], e = muellerRowE[k];
+                        J[first + k, col] = Slope(ModelElement(a[w], w, e), ModelElement(b[w], w, e));
+                    }
+                    first += rowsPerAngle;
+                }
+                return;
+            }
 
             int row = 0;
             foreach (var ang in angles)
@@ -279,6 +366,8 @@ public partial class Optimize
     private double[] NormalEquationResiduals(
         Dictionary<double, (double[] psi, double[] delta, double[] Nmod, double[] Cmod, double[] Smod, double[] Dmod)> calc)
     {
+        if (fitMueller) return MuellerResiduals(calc);
+
         int numWvl = wavelengths.Length;
         var r = new double[angles.Count * Comps * numWvl];
         int o = 0;

@@ -26,7 +26,7 @@ public sealed partial class GraphsPanel
             _systemShown = s;
             if (s?.Data.IsSimulation == true)
             {
-                TabMatrix.Visibility = Visibility.Visible;
+                SetTabShown(TabMatrix, true);
                 PlotSelector.SelectedItem = TabMatrix;
             }
         }
@@ -51,10 +51,9 @@ public sealed partial class GraphsPanel
     {
         bool system = _session.IsSystemMode;
         SystemChipsBar.Visibility = system ? Visibility.Visible : Visibility.Collapsed;
-        TabMatrix.Visibility = system ? Visibility.Visible : Visibility.Collapsed;
-        if (!system && PlotSelector.SelectedItem == TabMatrix) PlotSelector.SelectedItem = TabSpectral;
-        // A Mueller matrix measurement's Data Type (Spectral tab, reflection: it has N, C, S); its elements have no
-        // trajectory, its N, C, S do.
+        SetTabShown(TabMatrix, system);
+        // A Mueller matrix measurement's Data Type (Spectral tab; it has N, C, S as well as its elements); its elements
+        // have no trajectory, its N, C, S do.
         bool muellerType = _session.MeasuredIsMuellerNcs && PlotSelector.SelectedItem == TabSpectral;
         DataTypeCombo.Visibility = muellerType ? Visibility.Visible : Visibility.Collapsed;
         if (muellerType && DataTypeCombo.SelectedIndex != (_vm.MuellerElements ? 1 : 0))

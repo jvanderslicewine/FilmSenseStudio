@@ -5,7 +5,8 @@ namespace FilmSenseStudio.ViewModels;
 
 /// <summary>
 /// A titled group of parameter rows in the selected-layer editor. Used to present an anisotropic
-/// (uniaxial) layer as two material arms (e.g. "Cauchy XY" / "Cauchy Z"), each with its own parameters.
+/// layer as its material arms (e.g. "Cauchy XY" / "Cauchy Z"; a biaxial layer's X, Y and Z), each with its own
+/// parameters, and its orientation.
 /// </summary>
 public sealed class ParamGroupViewModel : ObservableObject
 {
@@ -27,6 +28,12 @@ public sealed class ParamGroupViewModel : ObservableObject
 
     /// <summary>True for the extraordinary (Z) arm; false for the ordinary (XY) arm.</summary>
     public bool IsZ { get; init; }
+
+    /// <summary>True for a biaxial layer's Y arm.</summary>
+    public bool IsY { get; init; }
+
+    /// <summary>The direction this arm is: Z, a biaxial layer's Y, or the first (XY; a biaxial layer's X).</summary>
+    public Analysis.OpticalAxis Arm => IsZ ? Analysis.OpticalAxis.Z : IsY ? Analysis.OpticalAxis.Y : Analysis.OpticalAxis.XY;
 
     /// <summary>0-based EMA constituent index when this group is an EMA material slot; -1 otherwise.</summary>
     public int EmaIndex { get; init; } = -1;

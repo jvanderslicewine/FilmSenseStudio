@@ -125,13 +125,12 @@ public sealed partial class GraphsPanel
         var el = _session.Element;
         if (el == null)
         {
-            TabElement.Visibility = Visibility.Collapsed;
-            if (PlotSelector.SelectedItem == TabElement) PlotSelector.SelectedItem = TabSpectral;
+            SetTabShown(TabElement, false);
             _elementMenuShown = null;
             return;
         }
-        bool first = TabElement.Visibility != Visibility.Visible;
-        TabElement.Visibility = Visibility.Visible;
+        bool first = !IsTabShown(TabElement);
+        SetTabShown(TabElement, true);
         TabElement.Text = el.Name;
         var labels = ElementQuantities(el).Select(q => q.Label)
             .Concat(_session.ElementSearches.Select(s => SearchPrefix + s.Name)).ToList();

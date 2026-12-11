@@ -67,7 +67,8 @@ public static class MaterialFileWriter
         CoupledModel => true,
         EMAModel ema => ema.Params?.Constituents != null
             && ema.Params.Constituents.Any(c => !c.IsVoid && c.Material == null && c.CoupledLayerIndex >= 0),
-        UniaxialModel u => RequiresOpticalContext(u.MaterialXY) || RequiresOpticalContext(u.MaterialZ),
+        UniaxialModel u => RequiresOpticalContext(u.MaterialXY) || RequiresOpticalContext(u.MaterialZ)
+            || (u.Biaxial && RequiresOpticalContext(u.MaterialY)),
         GradedModel g => RequiresOpticalContext(g.Inner),
         _ => false,
     };

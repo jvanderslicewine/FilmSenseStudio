@@ -375,12 +375,18 @@ public static class ReportDataBuilder
 
     private static IEnumerable<string> ModelOptions(ModelObject m, EllipsometryData? data)
     {
+        if (m.MuellerModeling) yield return "Mueller matrix modeling (4×4)";
         if (m.IsTransmissionEllipsometry) yield return "Transmission ellipsometry";
         else if (m.IncludeBacksideReflection) yield return "Backside reflection";
         if (m.ThicknessNonUniformityEnabled) yield return "Thickness non-uniformity";
         if (m.AngleSpreadEnabled) yield return "Angle spread";
         if (m.IncludeDepolarization) yield return "Depolarization in the fit";
         if (m.DeltaOffsetEnabled) yield return "Delta offsets";
+        // the wavelength shift has no switch: listed while it is in use, with the wavelengths it is limited to
+        if (m.WavelengthShiftNm is { } shift && (shift.Value != 0.0 || shift.Fit))
+            yield return data != null && !m.WavelengthShiftIsForAll(data.Wavelengths.Length)
+                ? $"Wavelength shift at {m.WavelengthShiftChoiceText()} nm"
+                : "Wavelength shift";
         if (m.LedCorrectionEnabled && data?.LedLineshapes is { Count: > 0 }) yield return "LED bandwidth correction";
     }
 
@@ -922,7 +928,7 @@ public static class ReportDataBuilder
         return req.Series.Count > 0 ? req : null;
     }
 
-    /// <summary>n and k (or e1 and e2, per the Options) of one layer, both arms for an anisotropic layer.</summary>
+    /// <summary>n and k (or e1 and e2, per the Options) of one layer, every arm for an anisotropic layer.</summary>
     private static PlotRenderRequest? OpticalPlot(ModelObject model, int li, double[]? measuredWl)
     {
         try
@@ -933,14 +939,17 @@ public static class ReportDataBuilder
             string pl = UnitConverter.PrimaryOpticalLabel, sl = UnitConverter.SecondaryOpticalLabel;
             var req = HalfPlot(UnitConverter.WavelengthAxisTitle, null);
 
-            void Add(double[] a, double[] b, string suffix, bool dashed)
+            void Add(double[] a, double[] b, string suffix, bool dashed, double thickness = 1.8)
             {
                 var (p, q) = UnitConverter.OpticalToDisplay(a, b);
-                req.Series.Add(new PlotSeries { X = x, Y = p, Name = pl + suffix, Color = NColor, Thickness = 1.8, IsDashed = dashed, YAxisId = "Primary", YAxisLabel = pl });
-                req.Series.Add(new PlotSeries { X = x, Y = q, Name = sl + suffix, Color = KColor, Thickness = 1.8, IsDashed = dashed, YAxisId = "Secondary", YAxisLabel = sl });
+                req.Series.Add(new PlotSeries { X = x, Y = p, Name = pl + suffix, Color = NColor, Thickness = thickness, IsDashed = dashed, YAxisId = "Primary", YAxisLabel = pl });
+                req.Series.Add(new PlotSeries { X = x, Y = q, Name = sl + suffix, Color = KColor, Thickness = thickness, IsDashed = dashed, YAxisId = "Secondary", YAxisLabel = sl });
             }
 
-            Add(n, k, nz != null ? " (XY)" : string.Empty, false);
+            // a biaxial layer: X solid, Y thin dashes, Z dashes
+            var y = AnalysisSession.ComputeLayerOpticalY(model, li, wl);
+            Add(n, k, nz == null ? string.Empty : y != null ? " (X)" : " (XY)", false);
+            if (y is { } ny) Add(ny.N, ny.K, " (Y)", true, 1.1);
             if (nz != null && kz != null) Add(nz, kz, " (Z)", true);
             return req.Series.Any(sr => sr.Y.Any(double.IsFinite)) ? req : null;
         }

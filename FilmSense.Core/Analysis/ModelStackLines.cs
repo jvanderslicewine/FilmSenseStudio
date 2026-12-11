@@ -106,8 +106,22 @@ public static class ModelStackLines
                     $"{bs.Params.Eps2Nodes.Count} spline nodes"));
                 break;
             case UniaxialModel u:
-                AddMaterialLines(u.MaterialXY, Join(prefix, "XY"), lines);
-                AddMaterialLines(u.MaterialZ, Join(prefix, "Z"), lines);
+                AddMaterialLines(u.MaterialXY, Join(prefix, u.Biaxial ? "X" : "XY"), lines);
+                if (u.DifferenceMode)
+                {
+                    // the other directions are the first plus an offset: their own material is not in use
+                    if (u.Biaxial) lines.Add((Join(prefix, "Y difference"), new List<Parameter> { u.DiffYA, u.DiffYB, u.DiffYC }, null));
+                    lines.Add((Join(prefix, "Z difference"), new List<Parameter> { u.DiffA, u.DiffB, u.DiffC }, null));
+                }
+                else
+                {
+                    if (u.Biaxial && u.MaterialY != null) AddMaterialLines(u.MaterialY, Join(prefix, "Y"), lines);
+                    AddMaterialLines(u.MaterialZ, Join(prefix, "Z"), lines);
+                }
+
+                if (u.NeedsFullMatrix || u.Phi.Fit || u.Theta.Fit)   // the orientation, once it is in use
+                    lines.Add((Join(prefix, "Orientation"),
+                        u.Biaxial ? new List<Parameter> { u.Phi, u.Theta, u.Psi } : new List<Parameter> { u.Phi, u.Theta }, null));
                 break;
             case GradedModel g:
                 AddMaterialLines(g.Inner, prefix, lines);

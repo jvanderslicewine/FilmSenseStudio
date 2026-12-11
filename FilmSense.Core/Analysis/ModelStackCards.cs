@@ -200,6 +200,7 @@ public static class ModelStackCards
             ? $"Coupled to sample {c.TargetSampleIndex + 1}, layer {c.TargetLayerIndex}"
             : $"Coupled to layer {c.TargetLayerIndex}",
         EMAModel { IsInterfacialLayer: true } => "Interfacial",
+        UniaxialModel { Biaxial: true } => "Biaxial",
         _ => material?.MaterialType switch
         {
             MaterialType.Cauchy => "Cauchy",
@@ -241,12 +242,29 @@ public static class ModelStackCards
                 break;
 
             case UniaxialModel u:
-                groups.Add(Plain(u.MaterialXY, $"{KindLabel(u.MaterialXY)} XY", of));
+                groups.Add(Plain(u.MaterialXY, $"{KindLabel(u.MaterialXY)} {(u.Biaxial ? "X" : "XY")}", of));
                 if (u.DifferenceMode)
+                {
+                    if (u.Biaxial)
+                        groups.Add(new Group(Heading.Plain, "Difference Y (dAy, dBy, dCy)", null, true, false,
+                            new[] { new[] { of(u.DiffYA, "dAy"), of(u.DiffYB, "dBy"), of(u.DiffYC, "dCy") } }, null));
                     groups.Add(new Group(Heading.Plain, "Difference Z (dA, dB, dC)", null, true, false,
                         new[] { new[] { of(u.DiffA, "dA"), of(u.DiffB, "dB"), of(u.DiffC, "dC") } }, null));
+                }
                 else
+                {
+                    if (u.Biaxial && u.MaterialY != null) groups.Add(Plain(u.MaterialY, $"{KindLabel(u.MaterialY)} Y", of));
                     groups.Add(Plain(u.MaterialZ, $"{KindLabel(u.MaterialZ)} Z", of));
+                }
+
+                // the orientation, once it is in use: an optic axis along the surface normal is the model's first form
+                if (u.NeedsFullMatrix || u.Phi.Fit || u.Theta.Fit)
+                    groups.Add(new Group(Heading.Plain, "Orientation (deg)", null, true, false,
+                        new[]
+                        {
+                            u.Biaxial ? new[] { of(u.Phi, "Phi"), of(u.Theta, "Theta"), of(u.Psi, "Psi") }
+                                : new[] { of(u.Phi, "Phi"), of(u.Theta, "Theta") },
+                        }, null));
                 break;
 
             case OscillatorModel oscillators:
@@ -412,6 +430,7 @@ public static class ModelStackCards
         void Add(params OptionLine[] lines) => options.Add(new Option(lines));
         OptionLine Line(string title, Parameter? p = null) => new(title, p is null ? null : of(p, ""));
 
+        if (model.MuellerModeling) Add(Line("Mueller matrix modeling (4×4)"));
         if (model.ThicknessNonUniformityEnabled) Add(Line("Non-uniformity (%)", model.NonUniformityPercent));
         if (model.AngleSpreadEnabled) Add(Line("Angle spread (deg)", model.AngleSpreadDeg));
         if (model.IncludeBacksideReflection)
@@ -423,6 +442,9 @@ public static class ModelStackCards
         if (model.IncludeDepolarization) Add(Line("Depolarization included in fit"));
         // the angle offset has no switch of its own: it is on while it is in use
         if (model.AngleOffsetDeg is { } offset && (offset.Value != 0.0 || offset.Fit)) Add(Line("Angle offset (deg)", offset));
+        // nor has the wavelength shift; its line names the wavelengths it applies to when they are not all
+        if (model.WavelengthShiftNm is { } shift && (shift.Value != 0.0 || shift.Fit))
+            Add(Line(model.WavelengthShiftChoiceText() is { } at ? $"Wavelength shift at {at} (nm)" : "Wavelength shift (nm)", shift));
         if (model.DeltaOffsetEnabled) Add(Line("δΔ 1/λ (deg)", model.DeltaOffset1), Line("δΔ 1/λ² (deg)", model.DeltaOffset2));
         return options;
     }

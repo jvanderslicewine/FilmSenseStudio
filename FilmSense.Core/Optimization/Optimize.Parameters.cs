@@ -42,7 +42,7 @@ public partial class Optimize
     /// </summary>
     private static void WalkParameters(ModelObject m, bool activeGradeOnly, ParameterSink sink)
     {
-        // model-level parameters, each only while its feature is on (the angle offset always)
+        // model-level parameters, each only while its feature is on (the angle offset and the wavelength shift always)
         void Global(Parameter p, string name) => sink(p, name, -1, name, true);
         if (m.IncludeBacksideReflection && m.BacksidePercent != null) Global(m.BacksidePercent, "BacksidePct");
         if (m.ThicknessNonUniformityEnabled && m.NonUniformityPercent != null) Global(m.NonUniformityPercent, "NonUniformityPct");
@@ -53,6 +53,7 @@ public partial class Optimize
             if (m.DeltaOffset1 != null) Global(m.DeltaOffset1, "DeltaOffset1");
             if (m.DeltaOffset2 != null) Global(m.DeltaOffset2, "DeltaOffset2");
         }
+        if (m.WavelengthShiftNm != null) Global(m.WavelengthShiftNm, "WavelengthShift");
 
         for (int l = 0; l < m.Layers.Count; l++)
         {
@@ -144,6 +145,23 @@ public partial class Optimize
                 {
                     WalkMaterial(uni.MaterialZ, l, "Z", sink);
                 }
+                if (uni.Biaxial)
+                {
+                    if (uni.DifferenceMode)
+                    {
+                        Own(uni.DiffYA, "dAy");
+                        Own(uni.DiffYB, "dBy");
+                        Own(uni.DiffYC, "dCy");
+                    }
+                    else if (uni.MaterialY != null)
+                    {
+                        WalkMaterial(uni.MaterialY, l, "Y", sink);
+                    }
+                }
+                // the orientation (Psi turns the material about its own z′ axis: nothing to fit when uniaxial)
+                Own(uni.Phi, "Phi");
+                Own(uni.Theta, "Theta");
+                if (uni.Biaxial) Own(uni.Psi, "Psi");
                 break;
             case EMAModel ema when !ema.IsRoughness:
                 var parts = ema.Params.Constituents;

@@ -9,6 +9,7 @@ namespace FilmSenseStudio.Analysis.Mapping;
 /// The points of a mapping profile, in sample coordinates (mm, +Y away from the operator, the flat at −Y).
 /// A port of the instrument's <c>FSapp::PatRedrawClick</c> (FS-1 <c>Trans.cpp</c>), kept literal — the same loops,
 /// truncations, tolerances and point order — so FS Studio measures exactly the points the instrument would.
+/// FS Studio's own patterns follow the port: the grids set by a number of points, and the sunflower.
 /// </summary>
 public static class ScanPatternGenerator
 {
@@ -26,11 +27,14 @@ public static class ScanPatternGenerator
         if (p.Substrate == MapSubstrate.Rectangle && !(p.SizeY > 0)) return "Enter the height.";
         if (!(p.EdgeExclusion >= 0) || !double.IsFinite(p.SizeX + p.SizeY + p.EdgeExclusion + p.Spacing + p.Spacing2 + p.FlatWidth + p.HoleDiameter))
             return "Enter a number in every field.";
+        if (p.Pattern == MapPatternType.Sunflower && !double.IsFinite(p.SunflowerEdge + p.SunflowerRotation))
+            return "Enter a number in every field.";
         if (ByTotal(p, out int total))
         {
             if (total < 1) return "Enter at least 1 point.";
             if (total > MaxPoints) return $"The instrument stops at {MaxPoints:N0} points.";
-            if (total > 1 && !(UsableRadius(p) > 0)) return "The edge exclusion leaves no room for the grid.";
+            if (total > 1 && !(UsableRadius(p) > 0))
+                return p.Pattern == MapPatternType.Sunflower ? "The edge exclusion leaves no room for the points." : "The edge exclusion leaves no room for the grid.";
             if (total > 1 && HoleRadius(p) is double r0 && !(UsableRadius(p) >= r0)) return "The center left out leaves no room for the grid.";
             return null;
         }
@@ -184,17 +188,31 @@ public static class ScanPatternGenerator
         return pts;
     }
 
-    // ---------------- Grids set by the number of points (FS Studio's own) ----------------
+    // ---------------- Patterns set by the number of points (FS Studio's own) ----------------
 
-    /// <summary>A grid set by its number of points: the points, and the spacing that gives them (mm).</summary>
-    public sealed record TotalGrid(List<MapPatternPoint> Points, double Spacing);
+    /// <summary>
+    /// A pattern set by its number of points: the points; the spacing that gives them (mm; the sunflower's is the
+    /// mean distance from a point to its nearest neighbor); and how many of a sunflower's points are on its edge ring.
+    /// </summary>
+    public sealed record TotalGrid(List<MapPatternPoint> Points, double Spacing, int EdgePoints = 0);
 
-    /// <summary>True for a square, rectangular or polar grid set by its number of points (<see cref="MapRecipe.TotalPoints"/>).</summary>
+    /// <summary>
+    /// True for a pattern set by its number of points (<see cref="MapRecipe.TotalPoints"/>): the sunflower always,
+    /// a square, rectangular or polar grid when it has one.
+    /// </summary>
     public static bool ByTotal(MapRecipe p, out int total)
     {
         total = p.TotalPoints ?? 0;
-        return p.TotalPoints is not null && p.Pattern is MapPatternType.SquareGrid or MapPatternType.RectangularGrid or MapPatternType.PolarGrid;
+        return p.Pattern == MapPatternType.Sunflower
+            || p.TotalPoints is not null && p.Pattern is MapPatternType.SquareGrid or MapPatternType.RectangularGrid or MapPatternType.PolarGrid;
     }
+
+    /// <summary>
+    /// The pattern type as the instrument knows it, for its pattern files and map files: the sunflower is not one of
+    /// its types, so there its points are discrete points.
+    /// </summary>
+    public static MapPatternType InstrumentPattern(MapRecipe p) =>
+        p.Pattern == MapPatternType.Sunflower ? MapPatternType.DiscretePoints : p.Pattern;
 
     /// <summary>
     /// The layout that comes closest to the number of points:
@@ -202,13 +220,19 @@ public static class ScanPatternGenerator
     /// <item>Square and rectangular grids: one spacing in X and Y, the lattice centered on a point or half a step off.</item>
     /// <item>Polar grid: evenly spaced rings, the outer one on the edge exclusion; each ring's points about one ring
     /// spacing apart (scaled a little, the same on every ring, to land on the number), so the density is even.</item>
+    /// <item>Sunflower: exactly the number of points (<see cref="SolveSunflower"/>).</item>
     /// </list>
     /// </summary>
     public static TotalGrid SolveTotal(MapRecipe p)
     {
         ByTotal(p, out int n);
         if (n <= 1) return new TotalGrid(new List<MapPatternPoint> { new(0, 0) }, 0);
-        return p.Pattern == MapPatternType.PolarGrid ? SolvePolar(p, n) : SolveCartesian(p, n);
+        return p.Pattern switch
+        {
+            MapPatternType.Sunflower => SolveSunflower(p, n),
+            MapPatternType.PolarGrid => SolvePolar(p, n),
+            _ => SolveCartesian(p, n),
+        };
     }
 
     /// <summary>The usable half-size (mm): a circle's radius inside the edge exclusion, or a rectangle's shorter half side.</summary>
@@ -340,6 +364,114 @@ public static class ScanPatternGenerator
             }
         }
         return new TotalGrid(pts, bestStep);
+    }
+
+    // ---------------- Sunflower (FS Studio's own) ----------------
+
+    /// <summary>The golden angle, π(3 − √5) = 137.508°.</summary>
+    private static readonly double GoldenAngle = Math.PI * (3 - Math.Sqrt(5));
+
+    /// <summary>
+    /// The width of the ring bands a sunflower is measured in, in mean point spacings (√ of the area per point).
+    /// Over 5 to 3,000 points a width of 1.3 to 1.5 gives the least stage travel: 1.06 spacings a move on average
+    /// (1.12 with an edge ring), where the shortest tour a 2-opt search found takes about 1.03 (1.09). In the
+    /// spiral's own order a move averages 4.9 spacings at 49 points and 22 at 1,000.
+    /// </summary>
+    private const double SunflowerBand = 1.4;
+
+    /// <summary>
+    /// The sunflower pattern: Vogel's golden-angle spiral, point for point as the Python script the pattern was
+    /// requested with gives it (wafer_vogel.py: the same x and y for the same number of points, edge ring and rotation).
+    /// <list type="bullet">
+    /// <item>Point i of m sits at radius R·√((i + ½)/m), R the usable radius, so every point has the same share of the
+    /// area; each is turned the golden angle from the one before, so none line up in rows or spokes.</item>
+    /// <item>With an edge ring (<see cref="MapRecipe.SunflowerEdge"/>, Rogers' sunflower with a boundary) the outermost
+    /// round(α·√m) points sit on the edge exclusion itself and the others close up to it.</item>
+    /// <item>With a wafer flat the points below its line are left out, and more are laid out until the number asked
+    /// for remain.</item>
+    /// </list>
+    /// The measuring order is FS Studio's own. In the spiral's order every move swings 137.5° around the wafer, so the
+    /// points are taken in ring bands outward from the center, each band clockwise, starting with the point nearest
+    /// the center and each band from that point's direction.
+    /// </summary>
+    private static TotalGrid SolveSunflower(MapRecipe p, int n)
+    {
+        n = Math.Min(n, MaxPoints);
+
+        // A wafer flat: the share of the points it leaves says how many more to lay out for n to remain. Each step
+        // adds a little less than that, so the count comes up to n from below; when the last point added brings
+        // one too many, the lowest point, the one nearest the flat, goes.
+        int m = n, most = 20 * n + 100;
+        var pts = SunflowerPoints(p, m);
+        while (pts.Count > 0 && pts.Count < n && m < most)
+        {
+            m = (int)Math.Min(most, m + Math.Max(1L, (long)(0.9 * (n - pts.Count) * m / pts.Count)));
+            pts = SunflowerPoints(p, m);
+        }
+        if (pts.Count > n) pts = pts.OrderByDescending(q => q.Y).Take(n).ToList();
+        if (pts.Count == 0) return new TotalGrid(pts, 0);
+
+        // Ring bands: the mean spacing is R·√(π/m), so the usable radius is √(m/π) spacings.
+        double radius = UsableRadius(p);
+        int bands = Math.Max(1, (int)Math.Round(Math.Sqrt(m / Math.PI) / SunflowerBand));
+        double width = radius / bands;
+        var first = pts.MinBy(q => q.X * q.X + q.Y * q.Y)!;
+        double start = Math.Atan2(first.X, first.Y);   // from +Y toward +X: clockwise on the wafer as it is drawn
+        var ordered = pts
+            .Select(q =>
+            {
+                double turn = Math.Atan2(q.X, q.Y) - start;
+                if (turn < 0) turn += 2 * Math.PI;
+                int band = Math.Min(bands - 1, (int)(Math.Sqrt(q.X * q.X + q.Y * q.Y) / width));
+                return (Point: q, Band: band, Turn: turn);
+            })
+            .OrderBy(t => t.Band).ThenBy(t => t.Turn)
+            .Select(t => t.Point)
+            .ToList();
+
+        // On the edge ring: at the usable radius itself (the others stay at least half a point's area inside it).
+        int onEdge = p.SunflowerEdge > 0 ? ordered.Count(q => q.X * q.X + q.Y * q.Y >= radius * radius * (1 - 1e-9)) : 0;
+        return new TotalGrid(ordered, MeanNeighborDistance(ordered), onEdge);
+    }
+
+    /// <summary>A sunflower of <paramref name="m"/> points in the spiral's own order, without those below a wafer flat.</summary>
+    private static List<MapPatternPoint> SunflowerPoints(MapRecipe p, int m)
+    {
+        double radius = UsableRadius(p), rot = p.SunflowerRotation * ToRad;
+        // On the edge exclusion: round(α·√m) points, at most all but one.
+        int b = p.SunflowerEdge > 0 ? (int)Math.Min(Math.Round(p.SunflowerEdge * Math.Sqrt(m)), m - 1) : 0;
+        var pts = new List<MapPatternPoint>(m);
+        for (int i = 0; i < m; i++)
+        {
+            double r = b == 0 ? radius * Math.Sqrt((i + 0.5) / m)
+                : i >= m - b ? radius
+                : radius * Math.Sqrt(i + 0.5) / Math.Sqrt(m - (b + 1) / 2.0);
+            double t = i * GoldenAngle + rot;
+            double x = r * Math.Cos(t), y = r * Math.Sin(t);
+            if (AboveFlat(p, y)) pts.Add(new MapPatternPoint(x, y));
+        }
+        return pts;
+    }
+
+    /// <summary>The mean distance from a point to its nearest neighbor (mm).</summary>
+    private static double MeanNeighborDistance(List<MapPatternPoint> pts)
+    {
+        int n = pts.Count;
+        if (n < 2) return 0;
+        var x = new double[n];
+        var y = new double[n];
+        var nearest = new double[n];
+        for (int i = 0; i < n; i++) { x[i] = pts[i].X; y[i] = pts[i].Y; nearest[i] = double.MaxValue; }
+        for (int i = 0; i < n; i++)
+            for (int j = i + 1; j < n; j++)
+            {
+                double dx = x[i] - x[j], dy = y[i] - y[j], d = dx * dx + dy * dy;
+                if (d < nearest[i]) nearest[i] = d;
+                if (d < nearest[j]) nearest[j] = d;
+            }
+        double sum = 0;
+        foreach (double d in nearest) sum += Math.Sqrt(d);
+        return sum / n;
     }
 
     /// <summary>True for a square grid set by points across (<see cref="MapRecipe.GridPointsAcross"/>).</summary>

@@ -811,7 +811,7 @@ public sealed partial class MapMeasurementViewModel : ObservableObject
 
     private bool CanJog(string? direction) => CanUseStage();
 
-    private static string Describe(FsApiStatus s) => s switch
+    internal static string Describe(FsApiStatus s) => s switch
     {
         FsApiStatus.Busy => "The instrument is busy.",
         FsApiStatus.BadArgument => "That position is beyond the stage's reach.",

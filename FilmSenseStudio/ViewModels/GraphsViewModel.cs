@@ -1432,8 +1432,9 @@ public sealed partial class GraphsViewModel : ObservableObject
         string layerTag = string.IsNullOrWhiteSpace(ri.LayerLabel) ? "" : $", {ri.LayerLabel}";
         string pBase = $"{samplePrefix}{primaryLabel}{layerTag}";
         string sBase = $"{samplePrefix}{secondaryLabel}{layerTag}";
-        string pName = ri.IsUniaxial ? $"{pBase} (XY)" : pBase;
-        string sName = ri.IsUniaxial ? $"{sBase} (XY)" : sBase;
+        string firstArm = ri.IsBiaxial ? "X" : "XY";   // a biaxial layer: X, Y and Z
+        string pName = ri.IsUniaxial ? $"{pBase} ({firstArm})" : pBase;
+        string sName = ri.IsUniaxial ? $"{sBase} ({firstArm})" : sBase;
 
         // Wavelengths shown: the curve, the curve plus dots at the data's wavelengths, or the dots only.
         bool dots = NkWavelengthMode != 0 && ri.HasDataPoints;
@@ -1463,6 +1464,15 @@ public sealed partial class GraphsViewModel : ObservableObject
                 series.Add(new PlotSeries { X = wl, Y = secondaryZ, Name = $"{sBase} (Z)", Color = NkGreenShades[1], Thickness = 2.2, IsDashed = true, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
         }
 
+        if (ri.IsBiaxial && curves)
+        {
+            var (primaryY, secondaryY) = UnitConverter.OpticalToDisplay(ri.NY, ri.KY);
+            if (showN)
+                series.Add(new PlotSeries { X = wl, Y = primaryY, Name = $"{pBase} (Y)", Color = NkRedShades[2 % NkRedShades.Length], Thickness = 2.2, IsDashed = true, YAxisId = "Primary", YAxisLabel = primaryLabel });
+            if (showK)
+                series.Add(new PlotSeries { X = wl, Y = secondaryY, Name = $"{sBase} (Y)", Color = NkGreenShades[2 % NkGreenShades.Length], Thickness = 2.2, IsDashed = true, YAxisId = kAxisId, YAxisLabel = secondaryLabel });
+        }
+
         // Index gradient: the center curve above is the host index; overlay the TOP and BOTTOM
         // interface indices computed by the session (linear scale or EMA void mix). Conversion
         // happens on the interface n,k so dielectric-function display stays right.
@@ -1489,7 +1499,7 @@ public sealed partial class GraphsViewModel : ObservableObject
         // grid as the selected layer and drawn dashed — n in the next red shade, k in the next green
         // shade (label carries sample + layer). With the data wavelengths only, they are dots at those
         // wavelengths too. Guarded so a misbehaving material can't take down the whole n/k plot.
-        int ci = ri.IsUniaxial ? 2 : (gradient ? 3 : 1);   // shades already used by the active layer's curves
+        int ci = ri.IsBiaxial ? 3 : ri.IsUniaxial ? 2 : (gradient ? 3 : 1);   // shades already used by the active layer's curves
         foreach (var c in _session.NkComparisons)
         {
             if (c?.Material == null) continue;

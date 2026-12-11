@@ -259,12 +259,13 @@
                     </MenuFlyout>
                 </Button.ContextFlyout>
             </Button>
+            <!-- Fit; half a second into a fit it is that fit's Cancel (Stop icon), until the fit ends -->
             <Button
                 x:Name="FitButton"
-                Command="{Binding FitCommand}"
+                Command="{Binding FitOrCancelCommand}"
                 Style="{StaticResource AccentButtonStyle}"
-                ToolTipService.ToolTip="Fit model to data. Right-click for map fitting.">
-                <FontIcon FontSize="15" Glyph="&#xEB05;" />
+                ToolTipService.ToolTip="{Binding FitButtonToolTip}">
+                <FontIcon FontSize="15" Glyph="{Binding FitButtonGlyph}" />
                 <Button.ContextFlyout>
                     <MenuFlyout Opening="FitFlyout_Opening">
                         <MenuFlyoutItem
@@ -667,6 +668,23 @@
                                     FontSize="12"
                                     FontWeight="SemiBold"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="Modeling" />
+                                <!-- One choice, set by the kind of data when they load (a Mueller matrix measurement: Mueller matrix). -->
+                                <RadioButton
+                                    Content="Standard"
+                                    GroupName="AnalysisModeling"
+                                    IsChecked="{Binding StandardModeling, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="Fits N, C and S. The default for standard data. A layer with in-plane anisotropy is still computed with the 4×4 model." />
+                                <RadioButton
+                                    Content="Mueller matrix (4×4)"
+                                    GroupName="AnalysisModeling"
+                                    IsChecked="{Binding MuellerModeling, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="Computes the sample with the 4×4 (Berreman) model, anisotropic layers at any orientation, and fits a Mueller matrix measurement element by element. The default for Mueller matrix data; standard data are still fitted as N, C and S." />
+                                <TextBlock
+                                    Margin="0,10,0,2"
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                     Text="Depolarization" />
                                 <CheckBox
                                     Content="LED bandwidth"
@@ -702,6 +720,10 @@
                                     Content="Delta offsets"
                                     IsChecked="{Binding DeltaOffsetEnabled, Mode=TwoWay}"
                                     ToolTipService.ToolTip="Adds a wavelength-dependent offset to the model Delta (degrees) to correct a systematic retardance error (e.g. window birefringence). Two terms: δΔ(λ) = A·(500/λ) + B·(500/λ)². N is unaffected." />
+                                <CheckBox
+                                    Content="Wavelength shift"
+                                    IsChecked="{Binding WavelengthShiftEnabled, Mode=TwoWay}"
+                                    ToolTipService.ToolTip="A shift added to the data wavelengths in the forward model (wavelength = measured + shift), at the wavelengths chosen on its card. Switching it off resets the shift to 0." />
                                 <TextBlock
                                     Margin="0,10,0,2"
                                     FontSize="12"
@@ -950,6 +972,61 @@
                             Visibility="{Binding ShowMsa, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
                     </StackPanel>
                     <Button Style="{StaticResource OptionCardCloseStyle}" Click="OptionOff_Click" Tag="DeltaOffsetEnabled" />
+                </Grid>
+            </Border>
+
+            <!-- Wavelength shift (wavelength = measured + shift, at the wavelengths whose chips are on) -->
+            <Border Style="{StaticResource OptionCardStyle}" Visibility="{Binding WavelengthShiftEnabled, Converter={StaticResource BoolToVisibilityConverter}}">
+                <Grid>
+                    <StackPanel Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <NumberBox
+                                x:Name="WavelengthShiftBox"
+                                MinWidth="130"
+                                Header="Wavelength shift (nm)"
+                                Maximum="50"
+                                Minimum="-50"
+                                SmallChange="0.1"
+                                SpinButtonPlacementMode="Compact"
+                                ToolTipService.ToolTip="A shift added to the data wavelengths in the forward model (wavelength = measured + shift), at the wavelengths switched on below. Fit it to test for a wavelength error."
+                                Value="{Binding WavelengthShift, Mode=TwoWay}" />
+                            <CheckBox
+                                MinWidth="0"
+                                VerticalAlignment="Bottom"
+                                Content="Fit"
+                                IsChecked="{Binding FitWavelengthShift, Mode=TwoWay}" />
+                            <CheckBox
+                                MinWidth="0"
+                                VerticalAlignment="Bottom"
+                                Content="MSA"
+                                IsChecked="{Binding WavelengthShiftIsMSA, Mode=TwoWay}"
+                                ToolTipService.ToolTip="Multi-sample: fit a separate wavelength shift per sample instead of one shared value."
+                                Visibility="{Binding ShowMsa, Converter={StaticResource BoolToVisibilityConverter}, FallbackValue=Collapsed}" />
+                        </StackPanel>
+                        <!-- One chip per data wavelength (LED): on = it gets the shift. None for a spectrum, where the
+                             shift is at every wavelength. -->
+                        <ItemsControl ItemsSource="{Binding WavelengthShiftChoices}" Visibility="{Binding HasWavelengthShiftChoices, Converter={StaticResource BoolToVisibilityConverter}}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VariableSizedWrapGrid ItemWidth="50" Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:WavelengthShiftChoice">
+                                    <ToggleButton
+                                        MinHeight="28"
+                                        Margin="0,0,4,4"
+                                        Padding="6,2"
+                                        HorizontalAlignment="Stretch"
+                                        IsChecked="{x:Bind IsOn, Mode=TwoWay}"
+                                        ToolTipService.ToolTip="On: this wavelength gets the shift.">
+                                        <TextBlock FontSize="12" Text="{x:Bind Label}" />
+                                    </ToggleButton>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                    <Button Style="{StaticResource OptionCardCloseStyle}" Click="OptionOff_Click" Tag="WavelengthShiftEnabled" />
                 </Grid>
             </Border>
 
@@ -1273,7 +1350,7 @@
                     Command="{Binding CancelCommand}"
                     Content="Cancel"
                     FontSize="12"
-                    ToolTipService.ToolTip="Stop the running operation (results so far are kept)"
+                    ToolTipService.ToolTip="{Binding CancelToolTip}"
                     Visibility="{Binding IsCancellable, Converter={StaticResource BoolToVisibilityConverter}}" />
             </Grid>
             <TextBlock

@@ -39,6 +39,11 @@ public sealed partial class MapRecipeDialog : ContentDialog
     private int _badLines;
     private bool _loading = true;
 
+    /// <summary>The Pattern list: the instrument's patterns in its order (their type numbers), with FS Studio's sunflower after the grids.</summary>
+    private static readonly MapPatternType[] PatternOrder = Enum.GetValues<MapPatternType>()
+        .OrderBy(t => t == MapPatternType.Sunflower ? (int)MapPatternType.PolarGrid + 0.5 : (int)t)
+        .ToArray();
+
     /// <summary>The edited recipe (same Id as the one passed in).</summary>
     public MapRecipe Recipe => _p;
 
@@ -55,10 +60,16 @@ public sealed partial class MapRecipeDialog : ContentDialog
         _secondsPerPoint = secondsPerPoint;
         _stagePosition = stagePosition;
 
-        foreach (MapPatternType t in Enum.GetValues<MapPatternType>()) PatternCombo.Items.Add(MapRecipe.PatternLabel(t));
-        ShiftWheel.Attach(SizeXBox, SizeYBox, HoleBox, ExclBox, TotalBox, SpacingBox, Spacing2Box, FlatWidthBox, OffsetXBox, OffsetYBox, AcqBox);
+        foreach (MapPatternType t in PatternOrder)
+        {
+            var item = new ComboBoxItem { Content = MapRecipe.PatternLabel(t) };
+            if (t == MapPatternType.Sunflower)
+                ToolTipService.SetToolTip(item, "Evenly spread points on a golden-angle spiral, the way the seeds sit in a sunflower: the number of points you ask for, each with the same share of the area, none lined up in rows or spokes.");
+            PatternCombo.Items.Add(item);
+        }
+        ShiftWheel.Attach(SizeXBox, SizeYBox, HoleBox, ExclBox, TotalBox, EdgeRingBox, RotationBox, SpacingBox, Spacing2Box, FlatWidthBox, OffsetXBox, OffsetYBox, AcqBox);
         // A click selects the whole value, so typing replaces it (not the point list: a click there edits one line).
-        SelectAllOnFocus.Attach(NameBox, SizeXBox, SizeYBox, HoleBox, ExclBox, TotalBox, SpacingBox, Spacing2Box, FlatWidthBox, OffsetXBox, OffsetYBox, AcqBox);
+        SelectAllOnFocus.Attach(NameBox, SizeXBox, SizeYBox, HoleBox, ExclBox, TotalBox, EdgeRingBox, RotationBox, SpacingBox, Spacing2Box, FlatWidthBox, OffsetXBox, OffsetYBox, AcqBox);
         AddStageButton.Visibility = stagePosition is null ? Visibility.Collapsed : Visibility.Visible;
         if (saved) SecondaryButtonText = "Save as new";
         Show(DeleteButton, saved);
@@ -84,9 +95,11 @@ public sealed partial class MapRecipeDialog : ContentDialog
         SizeYBox.Value = _p.SizeY;
         HoleBox.Value = _p.HoleDiameter;
         ExclBox.Value = _p.EdgeExclusion;
-        PatternCombo.SelectedIndex = (int)_p.Pattern;
+        PatternCombo.SelectedIndex = Array.IndexOf(PatternOrder, _p.Pattern);
         SpacingBox.Value = _p.Spacing;
         Spacing2Box.Value = _p.Spacing2;
+        EdgeRingBox.Value = _p.SunflowerEdge;
+        RotationBox.Value = _p.SunflowerRotation;
         // A square grid saved by points across (before the point count) opens as its point count.
         if (_p.GridPointsAcross is not null)
         {
@@ -191,7 +204,15 @@ public sealed partial class MapRecipeDialog : ContentDialog
         _p.Name = NameBox.Text.Trim();
         ErrorText.Visibility = Visibility.Collapsed;
     }
-    private void Combo_SelectionChanged(object sender, SelectionChangedEventArgs e) => Refresh();
+    private void Combo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        // Switching to the sunflower starts from the number of points shown now, as switching a grid to a point count does.
+        if (!_loading && ReferenceEquals(sender, PatternCombo) && _p.Pattern != MapPatternType.Sunflower
+            && PatternOrder[Math.Max(0, PatternCombo.SelectedIndex)] == MapPatternType.Sunflower
+            && !ScanPatternGenerator.ByTotal(_p, out _) && _points.Count > 0)
+            TotalBox.Value = _points.Count;
+        Refresh();
+    }
 
     private void ByCountCheck_Click(object sender, RoutedEventArgs e)
     {
@@ -356,15 +377,16 @@ public sealed partial class MapRecipeDialog : ContentDialog
     {
         _p.Name = NameBox.Text.Trim();
         _p.Substrate = SubstrateCombo.SelectedIndex == 1 ? MapSubstrate.Rectangle : MapSubstrate.Circle;
-        _p.Pattern = (MapPatternType)Math.Max(0, PatternCombo.SelectedIndex);
+        _p.Pattern = PatternOrder[Math.Max(0, PatternCombo.SelectedIndex)];
         _p.SizeX = Num(SizeXBox, _p.SizeX);
         _p.SizeY = Num(SizeYBox, _p.SizeY);
         _p.HoleDiameter = Num(HoleBox, _p.HoleDiameter, HoleRow);
         _p.EdgeExclusion = Num(ExclBox, _p.EdgeExclusion);
         _p.Spacing = Num(SpacingBox, _p.Spacing);
-        if (_p.Pattern is MapPatternType.SquareGrid or MapPatternType.RectangularGrid or MapPatternType.PolarGrid)
+        bool sunflower = _p.Pattern == MapPatternType.Sunflower;   // always set by its number of points
+        if (sunflower || _p.Pattern is MapPatternType.SquareGrid or MapPatternType.RectangularGrid or MapPatternType.PolarGrid)
         {
-            if (ByCountCheck.IsChecked == true)
+            if (sunflower || ByCountCheck.IsChecked == true)
             {
                 double a = TotalBox.Value;
                 int whole = double.IsFinite(a) ? (int)Math.Clamp(Math.Round(a), 0, ScanPatternGenerator.MaxPoints) : 0;
@@ -377,6 +399,8 @@ public sealed partial class MapRecipeDialog : ContentDialog
             }
         }
         _p.Spacing2 = Num(Spacing2Box, _p.Spacing2);
+        _p.SunflowerEdge = Num(EdgeRingBox, _p.SunflowerEdge, SunflowerRow);
+        _p.SunflowerRotation = Num(RotationBox, _p.SunflowerRotation, SunflowerRow);
         _p.HasFlat = FlatCheck.IsChecked == true;
         _p.FlatWidth = Num(FlatWidthBox, _p.FlatWidth, FlatRow);
         _p.Offset = (MapPatternOffset)Math.Max(0, OffsetCombo.SelectedIndex);
@@ -410,9 +434,14 @@ public sealed partial class MapRecipeDialog : ContentDialog
         Show(SizeYBox, !circle);
         Show(HoleRow, circle && t == MapPatternType.PolarGrid);
         bool grid = t is MapPatternType.SquareGrid or MapPatternType.RectangularGrid or MapPatternType.PolarGrid;
+        bool sunflower = t == MapPatternType.Sunflower;
         bool byCount = grid && ByCountCheck.IsChecked == true;
-        Show(GridByRow, grid);
-        Show(TotalBox, byCount);
+        // The sunflower is always set by its number of points: that box alone, at the left, over its own two.
+        Show(GridByRow, grid || sunflower);
+        Show(ByCountCheck, grid);
+        Show(TotalBox, byCount || sunflower);
+        Grid.SetColumn(TotalBox, sunflower ? 0 : 1);
+        Show(SunflowerRow, sunflower);
         Show(SpacingBox, t < MapPatternType.Points25 && !byCount);
         SpacingBox.Header = t switch
         {
@@ -448,14 +477,26 @@ public sealed partial class MapRecipeDialog : ContentDialog
         {
             int n = _points.Count;
             sb.Append(n == 1 ? "1 point" : $"{n:N0} points");
-            if (ScanPatternGenerator.ByTotal(_p, out int total) && total > 1)
+            bool byTotal = ScanPatternGenerator.ByTotal(_p, out int total);
+            if (byTotal && total > 1)
             {
-                string step = ScanPatternGenerator.SolveTotal(_p).Spacing.ToString("0.###", CultureInfo.CurrentCulture);
-                sb.Append(_p.Pattern == MapPatternType.PolarGrid ? $" · rings {step} mm apart" : $" · spacing {step} mm in X and Y");
+                var solved = ScanPatternGenerator.SolveTotal(_p);
+                string step = solved.Spacing.ToString("0.###", CultureInfo.CurrentCulture);
+                if (_p.Pattern == MapPatternType.Sunflower)
+                {
+                    // The mean distance to the nearest neighbor: one decimal says "about".
+                    if (n > 1) sb.Append($" · neighbors about {solved.Spacing.ToString("0.#", CultureInfo.CurrentCulture)} mm apart");
+                    if (solved.EdgePoints > 0) sb.Append($" · {solved.EdgePoints} on the edge exclusion");
+                }
+                else
+                {
+                    sb.Append(_p.Pattern == MapPatternType.PolarGrid ? $" · rings {step} mm apart" : $" · spacing {step} mm in X and Y");
+                }
             }
             if (_secondsPerPoint is double spp && n > 0)
                 sb.Append($" · about {Duration(n * spp)} (at {spp:0} s per point, from the last map)");
-            if (n >= ScanPatternGenerator.MaxPoints)
+            // A pattern set by its spacing that ran into the limit (one set by its number of points has what was asked for).
+            if (n >= ScanPatternGenerator.MaxPoints && !byTotal)
                 sb.Append($". The instrument stops at {ScanPatternGenerator.MaxPoints:N0}: increase the spacing.");
             int outside = _points.Count(q => !OnSubstrate(q));
             if (outside > 0) sb.Append($". {outside} {(outside == 1 ? "is" : "are")} off the substrate (red).");

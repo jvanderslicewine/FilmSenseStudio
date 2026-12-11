@@ -39,6 +39,15 @@
                         <FontIcon Glyph="&#xE9D2;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem
+                    Content="Data Export"
+                    Tag="dataexport"
+                    ToolTipService.ToolTip="Analyze several datasets with one model and compare the results: a table with statistics, a plot, and for maps the points compared">
+                    <NavigationViewItem.Icon>
+                        <!-- Table of results -->
+                        <FontIcon Glyph="&#xE80A;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="Options" Tag="options">
                     <NavigationViewItem.Icon>
                         <!-- Equalizer sliders: adjustability -->

@@ -1,0 +1,245 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="FilmSenseStudio.Views.DataExportPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:FilmSenseStudio.Controls">
+
+    <Grid Padding="12" ColumnSpacing="12">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="380" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!--  Left: the datasets and the model (scrolling), with Analyze kept in view under them  -->
+        <Grid Grid.Column="0" RowSpacing="10">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="0,0,14,0" Spacing="8">
+                    <TextBlock FontWeight="SemiBold" Text="Data" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button
+                            x:Name="AddFilesButton"
+                            Click="AddFiles_Click"
+                            Content="Add files..."
+                            ToolTipService.ToolTip="Add Single Point measurements, or maps that have the same points" />
+                        <Button
+                            x:Name="AddHistoryButton"
+                            Click="AddHistory_Click"
+                            Content="From history..."
+                            ToolTipService.ToolTip="Add measurements from the measurement history" />
+                        <Button
+                            x:Name="ClearButton"
+                            Click="Clear_Click"
+                            Content="Clear"
+                            ToolTipService.ToolTip="Take every dataset out of the list" />
+                    </StackPanel>
+                    <TextBlock
+                        x:Name="EmptyHint"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="Add Single Point measurements to compare their results, or maps that have the same points to compare them point by point."
+                        TextWrapping="Wrap" />
+                    <StackPanel x:Name="DatasetPanel" Spacing="1" />
+
+                    <TextBlock
+                        Margin="0,10,0,0"
+                        FontWeight="SemiBold"
+                        Text="Model" />
+                    <RadioButtons x:Name="ModelChoiceBox" SelectionChanged="ModelChoice_SelectionChanged">
+                        <RadioButton
+                            x:Name="CurrentRadio"
+                            Content="Current model"
+                            ToolTipService.ToolTip="The model in the Analysis window, on its wavelength range and with the wavelengths left out there" />
+                        <RadioButton
+                            x:Name="FileRadio"
+                            Content="Model file"
+                            ToolTipService.ToolTip="A saved model, on every wavelength" />
+                        <RadioButton
+                            x:Name="SavedRadio"
+                            Content="As saved in the map files"
+                            ToolTipService.ToolTip="The results each map file stores, without a new analysis" />
+                    </RadioButtons>
+                    <Grid x:Name="FileModelRow" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button
+                            x:Name="OpenModelButton"
+                            Click="OpenModel_Click"
+                            Content="Open model..." />
+                        <TextBlock
+                            x:Name="FileModelNameText"
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                    <TextBlock
+                        x:Name="ModelNote"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        TextWrapping="Wrap" />
+                    <Border x:Name="ModelPictureHost" HorizontalAlignment="Left" />
+                </StackPanel>
+            </ScrollViewer>
+
+            <StackPanel Grid.Row="1" Spacing="6">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button
+                        x:Name="AnalyzeButton"
+                        MinWidth="110"
+                        Click="Analyze_Click"
+                        Content="Analyze"
+                        Style="{StaticResource AccentButtonStyle}"
+                        ToolTipService.ToolTip="Analyze the ticked datasets with the model chosen above" />
+                    <Button
+                        x:Name="CancelButton"
+                        Click="Cancel_Click"
+                        Content="Cancel"
+                        Visibility="Collapsed" />
+                </StackPanel>
+                <ProgressBar
+                    x:Name="RunProgress"
+                    Maximum="1"
+                    Visibility="Collapsed" />
+                <TextBlock
+                    x:Name="StatusText"
+                    FontSize="12"
+                    IsTextSelectionEnabled="True"
+                    TextWrapping="Wrap" />
+            </StackPanel>
+        </Grid>
+
+        <!--  Right: the map and the plot, then the table  -->
+        <Grid Grid.Column="1" RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <StackPanel
+                Grid.Row="0"
+                Orientation="Horizontal"
+                Spacing="12">
+                <ComboBox
+                    x:Name="ParameterBox"
+                    MinWidth="210"
+                    Header="Parameter"
+                    SelectionChanged="ParameterBox_SelectionChanged"
+                    ToolTipService.ToolTip="The result plotted; for maps also the one in the table and on the map" />
+                <ComboBox
+                    x:Name="XAxisBox"
+                    MinWidth="170"
+                    Header="Plot X axis"
+                    SelectionChanged="XAxisBox_SelectionChanged"
+                    ToolTipService.ToolTip="What the plot runs along: the sample names, or a number" />
+                <CheckBox
+                    x:Name="AverageBox"
+                    MinWidth="0"
+                    VerticalAlignment="Bottom"
+                    Checked="AverageBox_Changed"
+                    Content="Plot average"
+                    ToolTipService.ToolTip="One marker per map: the mean of the selected points (the table's Mean row), in place of a marker per point"
+                    Unchecked="AverageBox_Changed" />
+                <StackPanel
+                    x:Name="PointButtons"
+                    VerticalAlignment="Bottom"
+                    Orientation="Horizontal"
+                    Spacing="8">
+                    <Button Click="AllPoints_Click" Content="All points" />
+                    <Button Click="NoPoints_Click" Content="No points" />
+                    <TextBlock
+                        x:Name="PointCountText"
+                        VerticalAlignment="Center"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </StackPanel>
+
+            <Grid Grid.Row="1" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="MapColumn" Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <controls:MapPlot
+                    x:Name="PointMap"
+                    Grid.Column="0"
+                    ShowPointsWithoutValues="True"
+                    ToggleSelection="True"
+                    ToolTipService.ToolTip="Click a point to add it to the comparison or take it out. Drag to zoom, double-click for the whole map." />
+                <controls:ScatterPlot
+                    x:Name="ResultPlot"
+                    Grid.Column="1"
+                    ShowLegend="True" />
+            </Grid>
+
+            <Grid Grid.Row="2" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                    x:Name="ResultsNoteText"
+                    VerticalAlignment="Center"
+                    FontWeight="SemiBold"
+                    TextTrimming="CharacterEllipsis" />
+                <Button
+                    x:Name="CopyButton"
+                    Grid.Column="1"
+                    Click="Copy_Click"
+                    Content="Copy"
+                    ToolTipService.ToolTip="Copy the table and its statistics, to paste into a spreadsheet" />
+                <Button
+                    x:Name="ExportButton"
+                    Grid.Column="2"
+                    Click="Export_Click"
+                    Content="Export CSV..."
+                    ToolTipService.ToolTip="Save the table and its statistics as a CSV file" />
+            </Grid>
+
+            <Border
+                Grid.Row="3"
+                Padding="10,8"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="6">
+                <Grid>
+                    <ScrollViewer
+                        x:Name="TableScroll"
+                        HorizontalScrollBarVisibility="Auto"
+                        HorizontalScrollMode="Auto"
+                        VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="6">
+                            <Grid
+                                x:Name="TableGrid"
+                                HorizontalAlignment="Left"
+                                ColumnSpacing="14"
+                                RowSpacing="3" />
+                            <TextBlock
+                                x:Name="TableMoreText"
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Visibility="Collapsed" />
+                        </StackPanel>
+                    </ScrollViewer>
+                    <TextBlock
+                        x:Name="TableEmptyText"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        TextAlignment="Center"
+                        TextWrapping="Wrap" />
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Page>

@@ -175,7 +175,7 @@ public sealed class InstrumentService : IFsApiService
     public Task<FsApiStatus> StartAlignAsync(CancellationToken ct = default) => _active.StartAlignAsync(ct);
     public Task<FsApiStatus> StopAlignAsync(CancellationToken ct = default) => _active.StopAlignAsync(ct);
     public Task<FsAlignReading?> GetAlignAsync(CancellationToken ct = default) => _active.GetAlignAsync(ct);
-    public Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(CancellationToken ct = default) => _active.StartSystemCalibrationAsync(ct);
+    public Task<FsApiResult<FsSystemCalStart>> StartSystemCalibrationAsync(bool thermalOxideReference = false, CancellationToken ct = default) => _active.StartSystemCalibrationAsync(thermalOxideReference, ct);
     public Task<FsSystemCalStatus?> GetSystemCalibrationAsync(CancellationToken ct = default) => _active.GetSystemCalibrationAsync(ct);
     public Task<FsApiStatus> StartStraightThroughCalibrationAsync(CancellationToken ct = default) => _active.StartStraightThroughCalibrationAsync(ct);
     public Task<FsApiResult<string>> StartWaveplateCalibrationAsync(double secondsPerPosition = 0, CancellationToken ct = default) => _active.StartWaveplateCalibrationAsync(secondsPerPosition, ct);

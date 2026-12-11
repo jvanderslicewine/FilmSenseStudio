@@ -63,7 +63,8 @@
                 Grid.Column="2"
                 VerticalAlignment="Bottom"
                 Visibility="{Binding HasAngleDetector, Converter={StaticResource BoolToVisibilityConverter}}">
-                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="Angle" />
+                <!-- "AOI" (the angle of incidence, in degrees) when the instrument reports it, else "Angle" (the detector's reading) -->
+                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding AngleLabel}" />
                 <TextBlock FontFamily="{StaticResource FsMonoFontFamily}" FontSize="15" Text="{Binding AngleValueText}" />
             </StackPanel>
             <StackPanel Grid.Column="3" VerticalAlignment="Bottom">

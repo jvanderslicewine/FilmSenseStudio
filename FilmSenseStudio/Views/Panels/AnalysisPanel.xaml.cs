@@ -92,9 +92,10 @@ public sealed partial class AnalysisPanel : UserControl
         // Cap the angle-offset box at 4 decimal places in the text (a fit can return long decimals,
         // e.g. 1.30000004); the bound AngleOffset value itself keeps full precision.
         AngleOffsetBox.NumberFormatter = MakeOffsetFormatter();
+        WavelengthShiftBox.NumberFormatter = MakeOffsetFormatter();   // the wavelength shift's likewise
 
         // The model options' value boxes: Shift+wheel nudges, a plain wheel scrolls the panel, a click selects the value.
-        NumberBox[] optionBoxes = { NonUniformityBox, AngleSpreadBox, BacksidePercentBox, AngleOffsetBox, DeltaOffset1Box, DeltaOffset2Box, IntensityFitWeightBox };
+        NumberBox[] optionBoxes = { NonUniformityBox, AngleSpreadBox, BacksidePercentBox, AngleOffsetBox, DeltaOffset1Box, DeltaOffset2Box, WavelengthShiftBox, IntensityFitWeightBox };
         ShiftWheel.Attach(optionBoxes);
         SelectAllOnFocus.Attach(optionBoxes);
 
@@ -478,7 +479,7 @@ public sealed partial class AnalysisPanel : UserControl
         int delta = e.GetCurrentPoint(fe).Properties.MouseWheelDelta;
         if (delta == 0) return;
         Services.AppServices.Tutorials.NotifyWorkingInteraction(viaArrows: false);
-        row.Value += Math.Sign(delta) * mult * row.SmallStep * Services.ScrollSensitivity.Multiplier;
+        row.Value += Math.Sign(delta) * mult * row.SmallStep * row.Param.Adjustment;
         e.Handled = true;
     }
 
@@ -860,6 +861,7 @@ public sealed partial class AnalysisPanel : UserControl
             case nameof(LayerStackViewModel.IncludeDepolarization): _vm.IncludeDepolarization = false; break;
             case nameof(LayerStackViewModel.AngleOffsetEnabled): _vm.AngleOffsetEnabled = false; break;
             case nameof(LayerStackViewModel.DeltaOffsetEnabled): _vm.DeltaOffsetEnabled = false; break;
+            case nameof(LayerStackViewModel.WavelengthShiftEnabled): _vm.WavelengthShiftEnabled = false; break;
             case nameof(LayerStackViewModel.ShowMsaTable): _vm.ShowMsaTable = false; break;
         }
     }
@@ -961,7 +963,7 @@ public sealed partial class AnalysisPanel : UserControl
         if (delta == 0) return;
 
         const double stepNm = 1.0;   // the thickness box's SmallChange, in nm
-        double nm = row.ThicknessParam.Value + Math.Sign(delta) * mult * stepNm * Services.ScrollSensitivity.Multiplier;
+        double nm = row.ThicknessParam.Value + Math.Sign(delta) * mult * stepNm * row.ThicknessParam.Adjustment;
         row.ThicknessValue = Services.UnitConverter.ThicknessToDisplay(Math.Max(0, nm));
         e.Handled = true;
     }
@@ -1146,9 +1148,9 @@ public sealed partial class AnalysisPanel : UserControl
 
         MenuFlyoutItem? toggle = null;
         if (row.IsUniaxial)
-            toggle = new MenuFlyoutItem { Text = "Make isotropic", Icon = new FontIcon { Glyph = "\uE8B9" } };
+            toggle = new MenuFlyoutItem { Text = "Convert to isotropic", Icon = new FontIcon { Glyph = "\uE8B9" } };
         else if (row.CanAddAnisotropy)
-            toggle = new MenuFlyoutItem { Text = "Add uniaxial anisotropy", Icon = new FontIcon { Glyph = "\uE8B9" } };
+            toggle = new MenuFlyoutItem { Text = "Convert to anisotropic", Icon = new FontIcon { Glyph = "\uE8B9" } };
 
         if (toggle != null)
         {
@@ -1196,13 +1198,16 @@ public sealed partial class AnalysisPanel : UserControl
             return menu;
         }
 
-        // For an anisotropic package, allow each direction (XY / Z) to use a different material.
+        // For an anisotropic package, allow each direction (XY / Z; a biaxial layer's X / Y / Z) to use a different material.
         if (row.IsUniaxial)
         {
             menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(MakeDirectionSubmenu(row, "Set ordinary (XY) material", isZ: false));
+            menu.Items.Add(MakeDirectionSubmenu(row, row.IsBiaxial ? "Set X material" : "Set ordinary (XY) material", OpticalAxis.XY));
             if (!row.DifferenceMode)
-                menu.Items.Add(MakeDirectionSubmenu(row, "Set extraordinary (Z) material", isZ: true));
+            {
+                if (row.IsBiaxial) menu.Items.Add(MakeDirectionSubmenu(row, "Set Y material", OpticalAxis.Y));
+                menu.Items.Add(MakeDirectionSubmenu(row, row.IsBiaxial ? "Set Z material" : "Set extraordinary (Z) material", OpticalAxis.Z));
+            }
         }
 
         // n,k extraction: exactly two entries, both at the top level (front-stack layers only: off for a backside film).
@@ -1211,7 +1216,7 @@ public sealed partial class AnalysisPanel : UserControl
         //   Raw NK Fit = the point-by-point inversion alone, no oscillator stage.
         // The older extraction variants (per-wavelength pipeline, misfit refine, B-spline convert)
         // remain in the view-model but are no longer surfaced here.
-        // Build dispersion model = the oscillator editor on a new model (by hand; any layer).
+        // Convert to Oscillator Model = the Oscillator Model Editor on a new model (by hand; any layer).
         menu.Items.Add(new MenuFlyoutSeparator());
 
         var createDispersion = new MenuFlyoutItem
@@ -1236,7 +1241,7 @@ public sealed partial class AnalysisPanel : UserControl
         menu.Items.Add(new MenuFlyoutSeparator());
         var createDisp = new MenuFlyoutItem
         {
-            Text = "Build dispersion model (oscillator editor)...",
+            Text = "Convert to Oscillator Model",
             Icon = new FontIcon { Glyph = "\uE943" },
         };
         createDisp.Click += async (_, _) => await OpenOscillatorEditorAsync(row, createFresh: true);
@@ -1322,11 +1327,11 @@ public sealed partial class AnalysisPanel : UserControl
         }
         else
         {
-            bool isZ = grp.IsZ;
+            var arm = grp.Arm;
             picker = CreateMaterialPickerFlyout(async m =>
             {
                 if (m.Material is EMAModel or CoupledModel) return;   // unsupported inside an arm
-                _vm.SetUniaxialDirectionMaterial(owner, m.Material, isZ);
+                _vm.SetUniaxialDirectionMaterial(owner, m.Material, arm);
                 await Task.CompletedTask;
             });
         }
@@ -1644,7 +1649,7 @@ public sealed partial class AnalysisPanel : UserControl
 
         // front-stack layers only, as the layer menu's n,k items
         var item = new MenuFlyoutItem { Text = "Graph Optical Properties", Icon = new FontIcon { Glyph = "\uE9D9" }, IsEnabled = !grp.Owner.IsBackside };
-        item.Click += (_, _) => _vm.GraphDirectionOpticalProperties(grp.Owner, grp.IsZ);
+        item.Click += (_, _) => _vm.GraphDirectionOpticalProperties(grp.Owner, grp.Arm);
         menu.Items.Add(item);
 
         if (args.TryGetPosition(fe, out var pos)) menu.ShowAt(fe, pos);
@@ -1652,7 +1657,7 @@ public sealed partial class AnalysisPanel : UserControl
         args.Handled = true;
     }
 
-    private MenuFlyoutItemBase MakeDirectionSubmenu(LayerRowViewModel row, string text, bool isZ)
+    private MenuFlyoutItemBase MakeDirectionSubmenu(LayerRowViewModel row, string text, OpticalAxis arm)
     {
         var item = new MenuFlyoutItem { Text = text };
         item.Click += (_, _) =>
@@ -1660,7 +1665,7 @@ public sealed partial class AnalysisPanel : UserControl
             var picker = CreateMaterialPickerFlyout(async m =>
             {
                 if (m.Material is EMAModel or CoupledModel) return;   // unsupported inside an arm
-                _vm.SetUniaxialDirectionMaterial(row, m.Material, isZ);
+                _vm.SetUniaxialDirectionMaterial(row, m.Material, arm);
                 await Task.CompletedTask;
             });
             picker.ShowAt(AddLayerButton);
@@ -1695,10 +1700,9 @@ public sealed partial class AnalysisPanel : UserControl
     {
         double small = double.IsNaN(nb.SmallChange) || nb.SmallChange == 0 ? 1.0 : nb.SmallChange;
         double current = double.IsNaN(nb.Value) ? 0.0 : nb.Value;
-        // Global "Parameter adjustment" sensitivity (Edit Parameter slider) scales every modifier
-        // step equally (Shift / Ctrl+Shift / Alt+Shift), so 1× is the current feel and the slider
-        // makes them all finer/coarser together.
-        double sens = Services.ScrollSensitivity.Multiplier;
+        // The value's own "Parameter adjustment" (the slider in its settings) scales every modifier step equally
+        // (Shift / Ctrl+Shift / Alt+Shift): 1× is the standard feel, and the slider makes them all finer or coarser.
+        double sens = (nb.DataContext as SystemValueViewModel)?.Param.Adjustment ?? 1.0;
         nb.Value = current + small * steps * sens; // NumberBox clamps to its Minimum/Maximum
     }
 
@@ -2052,8 +2056,9 @@ public sealed partial class AnalysisPanel : UserControl
     /// <param name="anchor">Where the coupling list opens when "=" is typed in the dialog's value box (null: the
     /// expression dialog instead).</param>
     /// <param name="systemValue">A System Model value: multi-sample (MSA) and coupling don't apply to it.</param>
+    /// <param name="key">The parameter's key, where it may be another sample's copy (the multi-sample table).</param>
     private async Task EditParameterAsync(Parameter param, Action applyEdited, string unitLabel = "", FrameworkElement? anchor = null,
-        bool systemValue = false)
+        bool systemValue = false, string? key = null)
     {
         if (param == null) return;
 
@@ -2084,6 +2089,12 @@ public sealed partial class AnalysisPanel : UserControl
             return;
         }
         if (result != ContentDialogResult.Primary) return;
+
+        // The parameter adjustment is the parameter's, the same in every sample, and the samples follow the active
+        // model: set on another sample's copy, it goes to the active model's first.
+        if (key != null && Services.AppServices.Analysis.Model is { } active
+            && Optimization.Optimize.CollectAllParamsForModel(active).TryGetValue(key, out var own))
+            own.Ref.Adjustment = param.Adjustment;
 
         // Propagate edited designations/bounds to sibling samples per the MSA rules, then refresh.
         Services.AppServices.Analysis.SyncSharedParametersToAllSamples();
@@ -3725,7 +3736,8 @@ public sealed partial class AnalysisPanel : UserControl
         await ShowErrorAsync("Append FS Data",
             $"{skipped} of {picked} file(s) could not be appended. Appendable formats: Film Sense data " +
             "(text) and Film Sense dynamic files (a time series appends as its last point). " +
-            "Transmission-only files append via “Append Transmission Data” instead.");
+            "Transmission-only files append via “Append Transmission Data” instead. " +
+            "A straight-through Mueller matrix measurement and reflection data cannot be in one set.");
     }
 
     private async void OpenModel_Click(object sender, RoutedEventArgs e)

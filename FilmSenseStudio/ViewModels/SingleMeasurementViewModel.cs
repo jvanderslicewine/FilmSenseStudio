@@ -258,6 +258,20 @@ public sealed partial class SingleMeasurementViewModel : ObservableObject
                 return;
             }
 
+            // No position could be used: there is no matrix to show (empty plots said nothing was wrong; an FS-300 user,
+            // 2026-12-09). With no light at all the instrument reports every position as unusable.
+            if (raw.Positions.Count > 0 && raw.Positions.All(p => p.Overload))
+            {
+                bool dark = raw.Positions.All(p => !(p.Intensity > 0));
+                _shared.StatusNote = "The Mueller matrix measurement failed: " +
+                    (dark ? "no light reached the detector at any polarizer position. "
+                          : "no polarizer position could be used (overloaded, too little light or too noisy). ") +
+                    (straightThrough
+                        ? "Check that the source and detector units face each other straight-through, or clear Straight-through to measure a sample in reflection."
+                        : "Check that the sample is under the beam and aligned.");
+                return;
+            }
+
             // In reflection the measurement is also N, C, S (its isotropic sample, as High accuracy measures it), analyzed as a Single Point
             // measurement's data are: at the angle its data files report (firmware 9.14 sends it: the calibrated angle, with
             // the angle detector's tilt correction where there is one; before, its nominal angle, cmd 42) with its LEDs'
@@ -307,11 +321,12 @@ public sealed partial class SingleMeasurementViewModel : ObservableObject
             }
             if (notes.Count > 0) _shared.StatusNote = string.Join("  ", notes);
 
-            // Auto-Fit, as after a Single Point measurement: the Analysis model is fit to the N, C, S (once loaded: a fit that
-            // ran when the matrix arrived stops first).
+            // Auto-Fit, as after a Single Point measurement: the Analysis model is fit to the measurement (once loaded: a fit
+            // that ran when the matrix arrived stops first). In reflection only: a straight-through measurement is as often of
+            // the instrument itself (air, a waveplate) as of a sample the layer model describes, so its fit is the user's to start.
             var session = AppServices.Analysis;
             await session.WhenDataLoadedAsync();
-            if (AnalysisSettings.Current.AutoFit && session.MeasuredIsMuellerNcs && (session.Model?.Layers.Count ?? 0) > 0)
+            if (AnalysisSettings.Current.AutoFit && !straightThrough && session.MeasuredIsMuellerNcs && (session.Model?.Layers.Count ?? 0) > 0)
             {
                 _shared.BusyText = "Fitting…";
                 try
