@@ -53,13 +53,14 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     public IMaterialModel? ResultMaterial { get; private set; }
 
     public OscillatorEditorDialog(LayerModel layer, double[] wavelengths, bool createFresh = false,
-        double transparentEdgeNm = double.NaN)
+        double transparentEdgeNm = double.NaN, double[]? measuredWavelengths = null)
     {
         InitializeComponent();
 
         Title = createFresh ? "Create Dispersion (Oscillator)" : "Edit Dispersion (Oscillator)";
 
-        _vm = new OscillatorEditorViewModel(layer.Material, wavelengths, createFresh);
+        _vm = new OscillatorEditorViewModel(layer.Material, wavelengths, createFresh, measuredWavelengths);
+        Services.OscillatorAiService.Preload();
         DataContext = _vm;
 
         // The fit honors the VISIBLE (zoomed) wavelengths: drag-zoom on eps-2 to restrict the fit window,
@@ -93,7 +94,10 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
             }
             RefreshPlots();
             double dataMin = _vm.Wavelengths.Count > 0 ? _vm.Wavelengths.Min() : double.NaN;
-            if (double.IsFinite(_initialFitMaxNm) && double.IsFinite(dataMin) && _initialFitMaxNm > dataMin)
+            // The oscillator networks read the whole curve (the transparent part sets the background), so with them
+            // the editor opens on the full range; without them it opens on the absorbing region as before.
+            if (!OscillatorEditorViewModel.AiAutoOscAvailable &&
+                double.IsFinite(_initialFitMaxNm) && double.IsFinite(dataMin) && _initialFitMaxNm > dataMin)
                 PlotEps2.SetVisibleXRange(dataMin, _initialFitMaxNm); // zoom to absorbing region -> drives the fit window
             else
             {
@@ -454,14 +458,50 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     private static double Clamp(double v, double lo, double hi) => Math.Max(lo, Math.Min(hi, v));
 
     /// <summary>
+    /// Auto Osc: the oscillator networks find the oscillator set for the visible wavelengths. When they are not
+    /// bundled, or the data is outside their range, the Gaussian placement is offered instead (also on right-click).
+    /// </summary>
+    private async void AutoOscillator_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Control anchor) return;
+
+        if (OscillatorEditorViewModel.AiAutoOscAvailable)
+        {
+            bool placed = false;
+            anchor.IsEnabled = false;
+            try
+            {
+                // raises Changed -> OnVmChanged refreshes the plots and the window
+                placed = await _vm.AutoPlaceOscillatorsAiAsync();
+            }
+            catch (Exception ex)
+            {
+                Services.AppLog.Error("Auto Osc failed.", ex);
+            }
+            finally
+            {
+                anchor.IsEnabled = true;
+            }
+            if (placed) return;
+        }
+
+        ShowGaussianPlacementFlyout(anchor);
+    }
+
+    private void AutoOscillator_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement anchor) return;
+        e.Handled = true;
+        ShowGaussianPlacementFlyout(anchor);
+    }
+
+    /// <summary>
     /// Prompts (via a flyout - a ContentDialog can't open another one) for the oscillator resolution
     /// (eV), then auto-places Gaussian oscillators within the draggable fit-range window. The resolution
     /// is the inter-oscillator spacing, the Gaussian broadening, and twice the onset-search slide step.
     /// </summary>
-    private void AutoOscillator_Click(object sender, RoutedEventArgs e)
+    private void ShowGaussianPlacementFlyout(FrameworkElement anchor)
     {
-        if (sender is not FrameworkElement anchor) return;
-
         var box = new NumberBox
         {
             Header = "Resolution (eV)",

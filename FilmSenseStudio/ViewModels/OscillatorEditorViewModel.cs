@@ -3,11 +3,13 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using FilmSenseStudio.Model;
 using FilmSenseStudio.Model.Oscillators;
 using FilmSenseStudio.Optimization;
+using FilmSenseStudio.Services;
 using Newtonsoft.Json;
 
 namespace FilmSenseStudio.ViewModels;
@@ -67,6 +69,8 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
     private const double TippingExponent = 0.59;
 
     private readonly double[] _wavelengths;
+    /// <summary>The measured wavelengths (nm), when the caller has them: an n,k table fitted at a few LEDs is read there.</summary>
+    private readonly double[] _measured;
     private readonly IMaterialModel _reference;
     private readonly string _initialJson;
     private readonly List<string> _undo = new();
@@ -107,9 +111,11 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
     /// When true, the working model starts empty (default background, no oscillators) while the
     /// original material is kept as the reference overlay. When false, an existing Oscillator is cloned.
     /// </param>
-    public OscillatorEditorViewModel(IMaterialModel original, double[] wavelengths, bool createFresh = false)
+    public OscillatorEditorViewModel(IMaterialModel original, double[] wavelengths, bool createFresh = false,
+        double[] measuredWavelengths = null)
     {
         _wavelengths = wavelengths is { Length: > 0 } ? wavelengths : new[] { 250.0, 500.0, 750.0, 1000.0 };
+        _measured = measuredWavelengths;
         _reference = original?.DeepClone<IMaterialModel>();
 
         Working = createFresh
@@ -484,6 +490,76 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
 
         foreach (var p in SelectedOscillator.Params) p.Refresh();
         RaiseChanged();
+    }
+
+    /// <summary>The oscillator networks are bundled: Auto Osc finds the oscillator set with them.</summary>
+    public static bool AiAutoOscAvailable => OscillatorAiService.IsAvailable;
+
+    /// <summary>
+    /// Auto Osc by the oscillator networks (<see cref="OscillatorAiService"/>): finds the oscillator set for the
+    /// reference inside the fit window (the visible wavelengths) and replaces the working model with it; every
+    /// parameter of the set is marked Fit. False when it could not run (no networks, no reference, or data outside
+    /// their range): the caller then offers the Gaussian placement. Reset undoes it.
+    /// </summary>
+    public async Task<bool> AutoPlaceOscillatorsAiAsync()
+    {
+        if (_reference == null || !OscillatorAiService.IsAvailable) return false;
+        var wl = AiWavelengths();
+        if (wl.Length < 4) return false;
+
+        var (n, k, _) = _reference.CalculateOpticalConstants(wl);
+        var eps1 = new double[wl.Length];
+        var eps2 = new double[wl.Length];
+        for (int i = 0; i < wl.Length; i++)
+        {
+            eps1[i] = n[i] * n[i] - k[i] * k[i];
+            eps2[i] = 2.0 * n[i] * k[i];
+        }
+
+        var result = await Task.Run(() => OscillatorAiService.Run(wl, eps1, eps2));
+        if (result?.Best?.Model == null) return false;
+
+        PushUndo();
+        Working = new OscillatorModel(result.Best.Model);
+        _manualAmplitudeOscillators.Clear();
+        FitTarget = DispersionFitTarget.All;
+        SelectedOscillator = null;
+        BuildRows();
+        SelectedOscillator = Oscillators.LastOrDefault();
+        RaiseChanged();
+        return true;
+    }
+
+    /// <summary>
+    /// The wavelengths the networks read the reference at, inside the fit window: the editor's grid, or, for an n,k
+    /// table that holds nothing between a few wavelengths (an n,k fit at the LEDs: between them it is only
+    /// interpolation), those wavelengths themselves (<see cref="OscillatorAiService.SparseNodes"/>).
+    /// </summary>
+    private double[] AiWavelengths()
+    {
+        if (_wavelengths.Length == 0) return Array.Empty<double>();
+        // The outer limit is the data's own span: the grid steps from the first measured wavelength and stops short
+        // of the last one, which must still be read. A window edge at the end of the grid is no edge.
+        double gridMin = _wavelengths.Min(), gridMax = _wavelengths.Max();
+        double min = gridMin, max = gridMax;
+        foreach (double w in _measured ?? Array.Empty<double>())
+        {
+            if (!double.IsFinite(w) || w <= 0) continue;
+            min = Math.Min(min, w);
+            max = Math.Max(max, w);
+        }
+        double lo = double.IsNaN(FitMinWl) || FitMinWl <= gridMin + 1e-6 ? min : FitMinWl;
+        double hi = double.IsNaN(FitMaxWl) || FitMaxWl >= gridMax - 1e-6 ? max : FitMaxWl;
+        bool InWindow(double w) => w >= lo - 1e-6 && w <= hi + 1e-6;
+
+        // a few known points: those in the window, or all of the data's span when the window holds too few to place anything
+        var known = OscillatorAiService.SparseNodes(_reference, _measured)?.Where(w => w >= min - 1e-6 && w <= max + 1e-6).ToArray();
+        if (known is { Length: >= 4 })
+        {
+            var seen = known.Where(InWindow).ToArray();
+            return seen.Length >= 4 ? seen : known;
+        }
+        return _wavelengths.Where(InWindow).ToArray();
     }
 
     /// <summary>

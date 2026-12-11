@@ -1,0 +1,137 @@
+{
+  "_comment": "Oscillator-set network (oscillator editor > Auto Osc): the ONE source of its sampling ranges. Read by OscillatorSetSampler (FilmSense.Core, which generates the training curves and builds the network's answers in the app) and, through FsPhysics, by the PyTorch trainer (pytorch-fs8-workspace/oscnet.py). A training row is one dielectric function e1, e2 on the energy grid, seen through a window: either a spectroscopic range (every grid point between the window ends) or the 8 FS-8 LEDs (values at the LED energies only). Each family is one oscillator set on the real background e-infinity + UV pole + IR pole. Energies in eV. dist: uniform | log. A range may be tied to the window: fromLo (value >= window low + x), toTop (value <= window top + x), fromTop (value >= window top + x). onFrac under 1 makes a term optional (a 0/1 switch label '<prefix>_on'; its labels are masked when off).",
+  "version": 1,
+  "grid": { "loEv": 0.6, "hiEv": 6.5, "points": 256 },
+  "ledWavelengthsNm": [368.64, 450.78, 519.63, 593.75, 656.19, 732.33, 851.09, 944.59],
+  "window": {
+    "_note": "ledFrac of the rows are seen through the 8 LEDs (1.313-3.363 eV); the rest get a random spectroscopic window, its ends drawn from loEv and hiEv and at least minWidthEv apart (190-2066 nm at the widest; 886-477 nm or 689-413 nm at the narrowest).",
+    "ledFrac": 0.35,
+    "loEv": [0.6, 1.8],
+    "hiEv": [2.6, 6.5],
+    "minWidthEv": 1.2
+  },
+  "seen": {
+    "_note": "A term belongs to a row only when the given points show it (otherwise the row is a simpler family's): absorption terms need their own e2 above the floor and above a share of the total e2 at the point where they are strongest; a Drude term needs e2 or |e1| at the lowest energy; a pole needs to bend e1 across the window.",
+    "tlMinEps2": 0.05,
+    "tlMinShare": 0.10,
+    "tlMinDeltaEps1": 0.10,
+    "bandMinEps2": 0.03,
+    "bandMinShare": 0.08,
+    "lorentzMinEps2": 0.05,
+    "lorentzMinShare": 0.10,
+    "drudeMinEps2": 0.03,
+    "drudeMinEps1": 0.10,
+    "uvPoleMinDelta": 0.03,
+    "irPoleMinDelta": 0.02
+  },
+  "constraints": {
+    "_note": "Tauc-Lorentz: En = Eg + dEn <= enMax and Br < brMaxOverEn x En. Two bands of the same kind are ordered by energy and at least bandMinSepEv and bandMinSepOverBr x the wider broadening apart. Lorentz: Br <= lorentzBrMaxOverEn x En.",
+    "enMax": 10.0,
+    "brMaxOverEn": 1.9,
+    "bandMinSepEv": 0.3,
+    "bandMinSepOverBr": 0.4,
+    "lorentzBrMaxOverEn": 1.5
+  },
+  "families": {
+    "transparent": {
+      "description": "No absorption in the window: the real part from e-infinity, a UV pole and an optional IR pole.",
+      "einf": { "lo": 1.0, "hi": 3.0 },
+      "uvPole": { "onFrac": 1.0, "amp": { "lo": 2, "hi": 400, "dist": "log" }, "en": { "lo": 3.35, "hi": 14.0, "fromTop": 0.75 } },
+      "irPole": { "onFrac": 0.4, "amp": { "lo": 0.003, "hi": 0.3, "dist": "log" } },
+      "terms": [],
+      "filter": { "nMin": 1.2, "nMax": 4.5, "kMax": 0.0 }
+    },
+    "taucLorentz": {
+      "description": "One Tauc-Lorentz with its edge inside the window: amorphous absorbers (a-Si, a-C, SiNx, TiO2, Ta2O5, chalcogenides) and, with a large amplitude and a small En - Eg, sharp crystalline-like edges (SiGe).",
+      "einf": { "lo": 0.5, "hi": 4.0 },
+      "uvPole": { "onFrac": 0.5, "amp": { "lo": 1, "hi": 300, "dist": "log" }, "en": { "lo": 3.35, "hi": 14.0, "fromTop": 0.75 } },
+      "irPole": { "onFrac": 0.2, "amp": { "lo": 0.003, "hi": 0.3, "dist": "log" } },
+      "terms": [
+        { "type": "taucLorentz", "prefix": "TL",
+          "params": { "Eg": { "lo": 0.5, "hi": 6.0, "toTop": -0.25 }, "dEn": { "lo": 0.03, "hi": 7.0, "dist": "log" },
+                      "Br": { "lo": 0.3, "hi": 6.0, "dist": "log" }, "Amp": { "lo": 5, "hi": 2500, "dist": "log" } },
+          "eps2PeakMax": 60.0 }
+      ],
+      "filter": { "nMin": 1.15, "nMax": 7.0, "kMax": 5.0 }
+    },
+    "taucGauss1": {
+      "description": "Organics, dyes, perovskites: one Gaussian band, with an optional Tauc-Lorentz edge (TL_on).",
+      "einf": { "lo": 1.0, "hi": 3.0 },
+      "uvPole": { "onFrac": 0.7, "amp": { "lo": 1, "hi": 300, "dist": "log" }, "en": { "lo": 3.35, "hi": 14.0, "fromTop": 0.75 } },
+      "irPole": { "onFrac": 0.15, "amp": { "lo": 0.003, "hi": 0.3, "dist": "log" } },
+      "terms": [
+        { "type": "taucLorentz", "prefix": "TL", "onFrac": 0.5,
+          "params": { "Eg": { "lo": 0.8, "hi": 5.5, "toTop": -0.25 }, "dEn": { "lo": 0.2, "hi": 6.0, "dist": "log" },
+                      "Br": { "lo": 0.3, "hi": 3.0 }, "Amp": { "lo": 5, "hi": 150, "dist": "log" } } },
+        { "type": "gaussian", "prefix": "G1",
+          "params": { "En": { "lo": 0.7, "hi": 7.0, "fromLo": 0.1, "toTop": 0.5 }, "Br": { "lo": 0.08, "hi": 1.5, "dist": "log" },
+                      "Amp": { "lo": 0.05, "hi": 15.0, "dist": "log" } } }
+      ],
+      "filter": { "nMin": 1.15, "nMax": 5.5, "kMax": 5.0 }
+    },
+    "taucGauss2": {
+      "description": "As taucGauss1 with two Gaussian bands, ordered by energy (G1 below G2).",
+      "einf": { "lo": 1.0, "hi": 3.0 },
+      "uvPole": { "onFrac": 0.7, "amp": { "lo": 1, "hi": 300, "dist": "log" }, "en": { "lo": 3.35, "hi": 14.0, "fromTop": 0.75 } },
+      "irPole": { "onFrac": 0.15, "amp": { "lo": 0.003, "hi": 0.3, "dist": "log" } },
+      "terms": [
+        { "type": "taucLorentz", "prefix": "TL", "onFrac": 0.5,
+          "params": { "Eg": { "lo": 0.8, "hi": 5.5, "toTop": -0.25 }, "dEn": { "lo": 0.2, "hi": 6.0, "dist": "log" },
+                      "Br": { "lo": 0.3, "hi": 3.0 }, "Amp": { "lo": 5, "hi": 150, "dist": "log" } } },
+        { "type": "gaussian", "prefix": "G1",
+          "params": { "En": { "lo": 0.7, "hi": 7.0, "fromLo": 0.1, "toTop": 0.5 }, "Br": { "lo": 0.08, "hi": 1.5, "dist": "log" },
+                      "Amp": { "lo": 0.05, "hi": 15.0, "dist": "log" } } },
+        { "type": "gaussian", "prefix": "G2",
+          "params": { "En": { "lo": 0.7, "hi": 7.0, "fromLo": 0.1, "toTop": 0.5 }, "Br": { "lo": 0.08, "hi": 1.5, "dist": "log" },
+                      "Amp": { "lo": 0.05, "hi": 15.0, "dist": "log" } } }
+      ],
+      "filter": { "nMin": 1.15, "nMax": 5.5, "kMax": 5.0 }
+    },
+    "taucDrude": {
+      "description": "Transparent conductors and doped semiconductors (ITO, AZO, FTO): Drude + a Tauc-Lorentz whose edge may sit up to 1 eV above the window. Screened plasma energy Ep / sqrt(Einf) kept under screenedPlasmaMaxEv. No IR pole: the Drude term is one.",
+      "einf": { "lo": 1.5, "hi": 4.5 },
+      "uvPole": { "onFrac": 0.3, "amp": { "lo": 1, "hi": 300, "dist": "log" }, "en": { "lo": 3.35, "hi": 14.0, "fromTop": 0.75 } },
+      "terms": [
+        { "type": "drude", "prefix": "D",
+          "params": { "Ep": { "lo": 0.4, "hi": 4.0 }, "Br": { "lo": 0.02, "hi": 1.0, "dist": "log" } },
+          "screenedPlasmaMaxEv": 1.5 },
+        { "type": "taucLorentz", "prefix": "TL",
+          "params": { "Eg": { "lo": 2.0, "hi": 5.0, "toTop": 1.0 }, "dEn": { "lo": 0.3, "hi": 4.0 },
+                      "Br": { "lo": 0.5, "hi": 4.0 }, "Amp": { "lo": 10, "hi": 150, "dist": "log" } } }
+      ],
+      "filter": { "nMin": 0.02, "nMax": 5.5, "kMax": 8.0 }
+    },
+    "taucDrudeLorentz": {
+      "description": "Conductors with a gap and one more absorption band (conductive oxides and nitrides): Drude + Tauc-Lorentz + one Lorentz inside the window.",
+      "einf": { "lo": 1.5, "hi": 4.5 },
+      "uvPole": { "onFrac": 0.3, "amp": { "lo": 1, "hi": 300, "dist": "log" }, "en": { "lo": 3.35, "hi": 14.0, "fromTop": 0.75 } },
+      "terms": [
+        { "type": "drude", "prefix": "D",
+          "params": { "Ep": { "lo": 0.4, "hi": 6.0 }, "Br": { "lo": 0.02, "hi": 2.0, "dist": "log" } } },
+        { "type": "taucLorentz", "prefix": "TL",
+          "params": { "Eg": { "lo": 1.5, "hi": 5.0, "toTop": 1.0 }, "dEn": { "lo": 0.3, "hi": 4.0 },
+                      "Br": { "lo": 0.5, "hi": 4.0 }, "Amp": { "lo": 10, "hi": 150, "dist": "log" } } },
+        { "type": "lorentz", "prefix": "L1",
+          "params": { "En": { "lo": 0.7, "hi": 6.8, "fromLo": 0.1, "toTop": 0.3 }, "Br": { "lo": 0.1, "hi": 3.0, "dist": "log" },
+                      "Amp": { "lo": 0.1, "hi": 15.0, "dist": "log" } } }
+      ],
+      "filter": { "nMin": 0.02, "nMax": 6.0, "kMax": 12.0 }
+    },
+    "drudeLorentz": {
+      "description": "Metals without a gap (TiN, NbTiN, plain metals): Drude + one Lorentz interband term + an optional second (L2_on), ordered by energy.",
+      "einf": { "lo": 1.0, "hi": 5.0 },
+      "uvPole": { "onFrac": 0.2, "amp": { "lo": 1, "hi": 300, "dist": "log" }, "en": { "lo": 3.35, "hi": 14.0, "fromTop": 0.75 } },
+      "terms": [
+        { "type": "drude", "prefix": "D",
+          "params": { "Ep": { "lo": 4.0, "hi": 16.0 }, "Br": { "lo": 0.02, "hi": 6.0, "dist": "log" } } },
+        { "type": "lorentz", "prefix": "L1",
+          "params": { "En": { "lo": 0.7, "hi": 7.5, "fromLo": -0.3, "toTop": 1.0 }, "Br": { "lo": 0.3, "hi": 4.0 },
+                      "Amp": { "lo": 0.5, "hi": 30.0 } } },
+        { "type": "lorentz", "prefix": "L2", "onFrac": 0.6,
+          "params": { "En": { "lo": 0.7, "hi": 7.5, "fromLo": -0.3, "toTop": 1.0 }, "Br": { "lo": 0.3, "hi": 4.0 },
+                      "Amp": { "lo": 0.5, "hi": 30.0 } } }
+      ],
+      "filter": { "nMin": 0.0, "nMax": 12.0, "kMax": 30.0 }
+    }
+  }
+}

@@ -160,7 +160,8 @@
                     <Button
                         Click="AutoOscillator_Click"
                         Content="Auto Osc"
-                        ToolTipService.ToolTip="Auto-place Gaussian oscillators within the currently-visible (zoomed) wavelengths, marching toward the UV" />
+                        RightTapped="AutoOscillator_RightTapped"
+                        ToolTipService.ToolTip="Find the oscillators for the visible range (right-click: place Gaussians)" />
                     <TextBlock
                         VerticalAlignment="Center"
                         FontSize="12"

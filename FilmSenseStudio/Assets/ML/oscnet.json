@@ -1,0 +1,1060 @@
+{
+ "recipe_version": 1,
+ "grid": [
+  0.6,
+  0.6231372549019608,
+  0.6462745098039215,
+  0.6694117647058824,
+  0.6925490196078431,
+  0.7156862745098039,
+  0.7388235294117647,
+  0.7619607843137255,
+  0.7850980392156863,
+  0.808235294117647,
+  0.8313725490196078,
+  0.8545098039215686,
+  0.8776470588235294,
+  0.9007843137254903,
+  0.923921568627451,
+  0.9470588235294117,
+  0.9701960784313726,
+  0.9933333333333334,
+  1.0164705882352942,
+  1.0396078431372549,
+  1.0627450980392157,
+  1.0858823529411765,
+  1.1090196078431371,
+  1.1321568627450982,
+  1.1552941176470588,
+  1.1784313725490196,
+  1.2015686274509805,
+  1.224705882352941,
+  1.2478431372549021,
+  1.2709803921568628,
+  1.2941176470588236,
+  1.3172549019607844,
+  1.340392156862745,
+  1.363529411764706,
+  1.3866666666666667,
+  1.4098039215686275,
+  1.4329411764705884,
+  1.456078431372549,
+  1.4792156862745098,
+  1.5023529411764707,
+  1.5254901960784313,
+  1.5486274509803923,
+  1.571764705882353,
+  1.5949019607843138,
+  1.6180392156862746,
+  1.6411764705882352,
+  1.6643137254901963,
+  1.687450980392157,
+  1.710588235294118,
+  1.7337254901960786,
+  1.7568627450980392,
+  1.7800000000000002,
+  1.8031372549019609,
+  1.8262745098039215,
+  1.8494117647058825,
+  1.8725490196078431,
+  1.8956862745098042,
+  1.9188235294117648,
+  1.9419607843137254,
+  1.9650980392156865,
+  1.988235294117647,
+  2.011372549019608,
+  2.0345098039215688,
+  2.0576470588235294,
+  2.0807843137254904,
+  2.103921568627451,
+  2.127058823529412,
+  2.1501960784313727,
+  2.1733333333333333,
+  2.1964705882352944,
+  2.219607843137255,
+  2.2427450980392156,
+  2.2658823529411767,
+  2.2890196078431373,
+  2.3121568627450984,
+  2.335294117647059,
+  2.3584313725490196,
+  2.3815686274509806,
+  2.4047058823529412,
+  2.4278431372549023,
+  2.450980392156863,
+  2.4741176470588235,
+  2.4972549019607846,
+  2.520392156862745,
+  2.5435294117647063,
+  2.566666666666667,
+  2.5898039215686275,
+  2.6129411764705885,
+  2.636078431372549,
+  2.65921568627451,
+  2.682352941176471,
+  2.705490196078432,
+  2.7286274509803925,
+  2.751764705882353,
+  2.774901960784314,
+  2.798039215686275,
+  2.821176470588236,
+  2.8443137254901965,
+  2.867450980392157,
+  2.890588235294118,
+  2.9137254901960787,
+  2.9368627450980394,
+  2.9600000000000004,
+  2.983137254901961,
+  3.006274509803922,
+  3.0294117647058827,
+  3.0525490196078433,
+  3.0756862745098044,
+  3.098823529411765,
+  3.121960784313726,
+  3.1450980392156866,
+  3.1682352941176473,
+  3.1913725490196083,
+  3.214509803921569,
+  3.23764705882353,
+  3.2607843137254906,
+  3.283921568627451,
+  3.3070588235294123,
+  3.330196078431373,
+  3.3533333333333335,
+  3.3764705882352946,
+  3.399607843137255,
+  3.4227450980392162,
+  3.445882352941177,
+  3.4690196078431375,
+  3.4921568627450985,
+  3.515294117647059,
+  3.53843137254902,
+  3.561568627450981,
+  3.5847058823529414,
+  3.6078431372549025,
+  3.630980392156863,
+  3.654117647058824,
+  3.6772549019607847,
+  3.7003921568627454,
+  3.7235294117647064,
+  3.746666666666667,
+  3.769803921568628,
+  3.7929411764705887,
+  3.8160784313725493,
+  3.8392156862745104,
+  3.862352941176471,
+  3.8854901960784316,
+  3.9086274509803927,
+  3.9317647058823533,
+  3.9549019607843143,
+  3.978039215686275,
+  4.001176470588235,
+  4.024313725490196,
+  4.047450980392157,
+  4.070588235294118,
+  4.0937254901960785,
+  4.1168627450980395,
+  4.140000000000001,
+  4.163137254901961,
+  4.186274509803922,
+  4.209411764705883,
+  4.232549019607843,
+  4.255686274509804,
+  4.278823529411765,
+  4.301960784313725,
+  4.325098039215686,
+  4.348235294117647,
+  4.3713725490196085,
+  4.394509803921569,
+  4.41764705882353,
+  4.440784313725491,
+  4.463921568627451,
+  4.487058823529412,
+  4.510196078431373,
+  4.533333333333333,
+  4.556470588235294,
+  4.579607843137255,
+  4.6027450980392155,
+  4.625882352941177,
+  4.649019607843138,
+  4.672156862745098,
+  4.695294117647059,
+  4.71843137254902,
+  4.74156862745098,
+  4.764705882352941,
+  4.787843137254902,
+  4.810980392156863,
+  4.834117647058823,
+  4.8572549019607845,
+  4.8803921568627455,
+  4.903529411764706,
+  4.926666666666667,
+  4.949803921568628,
+  4.972941176470588,
+  4.996078431372549,
+  5.01921568627451,
+  5.042352941176471,
+  5.065490196078431,
+  5.088627450980392,
+  5.111764705882353,
+  5.134901960784314,
+  5.158039215686275,
+  5.181176470588236,
+  5.204313725490196,
+  5.227450980392157,
+  5.250588235294118,
+  5.273725490196078,
+  5.296862745098039,
+  5.32,
+  5.343137254901961,
+  5.3662745098039215,
+  5.389411764705883,
+  5.412549019607844,
+  5.435686274509804,
+  5.458823529411765,
+  5.481960784313726,
+  5.505098039215686,
+  5.528235294117647,
+  5.551372549019608,
+  5.574509803921568,
+  5.597647058823529,
+  5.6207843137254905,
+  5.6439215686274515,
+  5.667058823529412,
+  5.690196078431373,
+  5.713333333333334,
+  5.736470588235294,
+  5.759607843137255,
+  5.782745098039216,
+  5.805882352941176,
+  5.829019607843137,
+  5.852156862745098,
+  5.8752941176470594,
+  5.89843137254902,
+  5.921568627450981,
+  5.944705882352942,
+  5.967843137254902,
+  5.990980392156863,
+  6.014117647058824,
+  6.037254901960784,
+  6.060392156862745,
+  6.083529411764706,
+  6.1066666666666665,
+  6.1298039215686275,
+  6.152941176470589,
+  6.17607843137255,
+  6.19921568627451,
+  6.222352941176471,
+  6.245490196078432,
+  6.268627450980392,
+  6.291764705882353,
+  6.314901960784314,
+  6.338039215686274,
+  6.361176470588235,
+  6.3843137254901965,
+  6.4074509803921575,
+  6.430588235294118,
+  6.453725490196079,
+  6.47686274509804,
+  6.5
+ ],
+ "leds": [
+  1.3125715178013742,
+  1.4567694720887332,
+  1.693009886253465,
+  1.8894556911870037,
+  2.0881548294736842,
+  2.386009141119643,
+  2.750436864989574,
+  3.36328648546007
+ ],
+ "input": {
+  "channels": 4,
+  "eps2Scale": 0.1,
+  "divide": 4.0,
+  "gapCapEv": 0.5
+ },
+ "families": {
+  "transparent": {
+   "labels": [
+    {
+     "name": "Einf",
+     "lo": 1.0,
+     "hi": 3.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "UVAmp",
+     "lo": 2.0,
+     "hi": 400.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "UVEn",
+     "lo": 3.35,
+     "hi": 14.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "IR_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "IRAmp",
+     "lo": 0.003,
+     "hi": 0.3,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "IR_on"
+    }
+   ],
+   "terms": [],
+   "epoch": 36,
+   "score": 0.02649368607062698
+  },
+  "taucLorentz": {
+   "labels": [
+    {
+     "name": "Einf",
+     "lo": 0.5,
+     "hi": 4.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "UV_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "UVAmp",
+     "lo": 1.0,
+     "hi": 300.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "UVEn",
+     "lo": 3.35,
+     "hi": 14.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "IR_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "IRAmp",
+     "lo": 0.003,
+     "hi": 0.3,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "IR_on"
+    },
+    {
+     "name": "TL_Eg",
+     "lo": 0.5,
+     "hi": 6.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_dEn",
+     "lo": 0.03,
+     "hi": 7.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_Br",
+     "lo": 0.3,
+     "hi": 6.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_Amp",
+     "lo": 5.0,
+     "hi": 2500.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    }
+   ],
+   "terms": [
+    {
+     "type": "taucLorentz",
+     "prefix": "TL",
+     "switch": null
+    }
+   ],
+   "epoch": 43,
+   "score": 0.04693805030069185
+  },
+  "taucGauss1": {
+   "labels": [
+    {
+     "name": "Einf",
+     "lo": 1.0,
+     "hi": 3.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "UV_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "UVAmp",
+     "lo": 1.0,
+     "hi": 300.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "UVEn",
+     "lo": 3.35,
+     "hi": 14.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "IR_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "IRAmp",
+     "lo": 0.003,
+     "hi": 0.3,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "IR_on"
+    },
+    {
+     "name": "TL_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "TL_Eg",
+     "lo": 0.8,
+     "hi": 5.5,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "TL_on"
+    },
+    {
+     "name": "TL_dEn",
+     "lo": 0.2,
+     "hi": 6.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "TL_on"
+    },
+    {
+     "name": "TL_Br",
+     "lo": 0.3,
+     "hi": 3.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "TL_on"
+    },
+    {
+     "name": "TL_Amp",
+     "lo": 5.0,
+     "hi": 150.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "TL_on"
+    },
+    {
+     "name": "G1_En",
+     "lo": 0.7,
+     "hi": 7.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "G1_Br",
+     "lo": 0.08,
+     "hi": 1.5,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "G1_Amp",
+     "lo": 0.05,
+     "hi": 15.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    }
+   ],
+   "terms": [
+    {
+     "type": "taucLorentz",
+     "prefix": "TL",
+     "switch": "TL_on"
+    },
+    {
+     "type": "gaussian",
+     "prefix": "G1",
+     "switch": null
+    }
+   ],
+   "epoch": 47,
+   "score": 0.07133264083714712
+  },
+  "taucGauss2": {
+   "labels": [
+    {
+     "name": "Einf",
+     "lo": 1.0,
+     "hi": 3.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "UV_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "UVAmp",
+     "lo": 1.0,
+     "hi": 300.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "UVEn",
+     "lo": 3.35,
+     "hi": 14.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "IR_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "IRAmp",
+     "lo": 0.003,
+     "hi": 0.3,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "IR_on"
+    },
+    {
+     "name": "TL_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "TL_Eg",
+     "lo": 0.8,
+     "hi": 5.5,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "TL_on"
+    },
+    {
+     "name": "TL_dEn",
+     "lo": 0.2,
+     "hi": 6.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "TL_on"
+    },
+    {
+     "name": "TL_Br",
+     "lo": 0.3,
+     "hi": 3.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "TL_on"
+    },
+    {
+     "name": "TL_Amp",
+     "lo": 5.0,
+     "hi": 150.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "TL_on"
+    },
+    {
+     "name": "G1_En",
+     "lo": 0.7,
+     "hi": 7.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "G1_Br",
+     "lo": 0.08,
+     "hi": 1.5,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "G1_Amp",
+     "lo": 0.05,
+     "hi": 15.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "G2_En",
+     "lo": 0.7,
+     "hi": 7.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "G2_Br",
+     "lo": 0.08,
+     "hi": 1.5,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "G2_Amp",
+     "lo": 0.05,
+     "hi": 15.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    }
+   ],
+   "terms": [
+    {
+     "type": "taucLorentz",
+     "prefix": "TL",
+     "switch": "TL_on"
+    },
+    {
+     "type": "gaussian",
+     "prefix": "G1",
+     "switch": null
+    },
+    {
+     "type": "gaussian",
+     "prefix": "G2",
+     "switch": null
+    }
+   ],
+   "epoch": 48,
+   "score": 0.1063188673223292
+  },
+  "taucDrude": {
+   "labels": [
+    {
+     "name": "Einf",
+     "lo": 1.5,
+     "hi": 4.5,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "UV_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "UVAmp",
+     "lo": 1.0,
+     "hi": 300.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "UVEn",
+     "lo": 3.35,
+     "hi": 14.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "D_Ep",
+     "lo": 0.4,
+     "hi": 4.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "D_Br",
+     "lo": 0.02,
+     "hi": 1.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_Eg",
+     "lo": 2.0,
+     "hi": 5.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_dEn",
+     "lo": 0.3,
+     "hi": 4.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_Br",
+     "lo": 0.5,
+     "hi": 4.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_Amp",
+     "lo": 10.0,
+     "hi": 150.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    }
+   ],
+   "terms": [
+    {
+     "type": "drude",
+     "prefix": "D",
+     "switch": null
+    },
+    {
+     "type": "taucLorentz",
+     "prefix": "TL",
+     "switch": null
+    }
+   ],
+   "epoch": 48,
+   "score": 0.02943145744258307
+  },
+  "taucDrudeLorentz": {
+   "labels": [
+    {
+     "name": "Einf",
+     "lo": 1.5,
+     "hi": 4.5,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "UV_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "UVAmp",
+     "lo": 1.0,
+     "hi": 300.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "UVEn",
+     "lo": 3.35,
+     "hi": 14.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "D_Ep",
+     "lo": 0.4,
+     "hi": 6.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "D_Br",
+     "lo": 0.02,
+     "hi": 2.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_Eg",
+     "lo": 1.5,
+     "hi": 5.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_dEn",
+     "lo": 0.3,
+     "hi": 4.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_Br",
+     "lo": 0.5,
+     "hi": 4.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "TL_Amp",
+     "lo": 10.0,
+     "hi": 150.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "L1_En",
+     "lo": 0.7,
+     "hi": 6.8,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "L1_Br",
+     "lo": 0.1,
+     "hi": 3.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "L1_Amp",
+     "lo": 0.1,
+     "hi": 15.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    }
+   ],
+   "terms": [
+    {
+     "type": "drude",
+     "prefix": "D",
+     "switch": null
+    },
+    {
+     "type": "taucLorentz",
+     "prefix": "TL",
+     "switch": null
+    },
+    {
+     "type": "lorentz",
+     "prefix": "L1",
+     "switch": null
+    }
+   ],
+   "epoch": 46,
+   "score": 0.09508383494545083
+  },
+  "drudeLorentz": {
+   "labels": [
+    {
+     "name": "Einf",
+     "lo": 1.0,
+     "hi": 5.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "UV_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "UVAmp",
+     "lo": 1.0,
+     "hi": 300.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "UVEn",
+     "lo": 3.35,
+     "hi": 14.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "UV_on"
+    },
+    {
+     "name": "D_Ep",
+     "lo": 4.0,
+     "hi": 16.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "D_Br",
+     "lo": 0.02,
+     "hi": 6.0,
+     "dist": "log",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "L1_En",
+     "lo": 0.7,
+     "hi": 7.5,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "L1_Br",
+     "lo": 0.3,
+     "hi": 4.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "L1_Amp",
+     "lo": 0.5,
+     "hi": 30.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": null
+    },
+    {
+     "name": "L2_on",
+     "lo": 0.0,
+     "hi": 1.0,
+     "dist": "uniform",
+     "isSwitch": true,
+     "switch": null
+    },
+    {
+     "name": "L2_En",
+     "lo": 0.7,
+     "hi": 7.5,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "L2_on"
+    },
+    {
+     "name": "L2_Br",
+     "lo": 0.3,
+     "hi": 4.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "L2_on"
+    },
+    {
+     "name": "L2_Amp",
+     "lo": 0.5,
+     "hi": 30.0,
+     "dist": "uniform",
+     "isSwitch": false,
+     "switch": "L2_on"
+    }
+   ],
+   "terms": [
+    {
+     "type": "drude",
+     "prefix": "D",
+     "switch": null
+    },
+    {
+     "type": "lorentz",
+     "prefix": "L1",
+     "switch": null
+    },
+    {
+     "type": "lorentz",
+     "prefix": "L2",
+     "switch": "L2_on"
+    }
+   ],
+   "epoch": 49,
+   "score": 0.08479260994727746
+  }
+ }
+}
