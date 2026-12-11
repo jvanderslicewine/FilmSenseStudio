@@ -66,7 +66,7 @@ public sealed partial class AnalysisPanel : UserControl
             if (await MaybeResolveCoupledAsync(m) is { } r)
                 _vm.AddLayer(r.Material, r.Label, above: false);
         });
-        ReplaceMaterialButton.Flyout = CreateMaterialPickerFlyout(async m =>
+        _replacePicker = CreateMaterialPickerFlyout(async m =>
         {
             if (await MaybeResolveCoupledAsync(m, replacing: true) is { } r)
                 _vm.ReplaceSelectedMaterial(r.Material, r.Label);
@@ -888,6 +888,28 @@ public sealed partial class AnalysisPanel : UserControl
 
     private bool _inlineNameCancel;
 
+    // ---- replace a layer's material: click its name (the material picker opens under it) ----
+
+    private Flyout _replacePicker = null!;
+
+    /// <summary>A click on a layer's name selects the layer and opens the material picker, at once, to replace its
+    /// material. (Renaming is in the layer's right-click menu: a double-click cannot be told from this click in time.)</summary>
+    private void LayerName_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: LayerRowViewModel row } fe) return;
+        bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (shift) return;   // Shift+click is "keep open", the row's own
+        _vm.SelectedRow = row;
+        // once the selection has settled (it opens the layer's parameters under the row)
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(_vm.SelectedRow, row)) return;
+            try { _replacePicker.ShowAt(fe.IsLoaded ? fe : (RowElement(row) ?? fe)); }
+            catch (Exception ex) { Services.AppLog.Error("Opening the material picker failed", ex); }
+        });
+    }
+
     private void LayerName_DoubleTapped(object sender, Microsoft.UI.Xaml.Input.DoubleTappedRoutedEventArgs e)
     {
         if (sender is FrameworkElement { DataContext: LayerRowViewModel row } && BeginRename(row)) e.Handled = true;
@@ -1239,6 +1261,23 @@ public sealed partial class AnalysisPanel : UserControl
         menu.Items.Add(rawNk);
 
         menu.Items.Add(new MenuFlyoutSeparator());
+        if (row.Layer.Material is UniaxialModel)
+        {
+            // An anisotropic layer keeps its anisotropy: each direction's material is converted on its own.
+            void Direction(string text, OpticalAxis arm)
+            {
+                var one = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = "\uE943" } };
+                one.Click += async (_, _) => await ConvertDirectionToOscillatorAsync(row, arm);
+                menu.Items.Add(one);
+            }
+            Direction(row.IsBiaxial ? "Convert X to Oscillator Model" : "Convert ordinary (XY) to Oscillator Model", OpticalAxis.XY);
+            if (!row.DifferenceMode)
+            {
+                if (row.IsBiaxial) Direction("Convert Y to Oscillator Model", OpticalAxis.Y);
+                Direction(row.IsBiaxial ? "Convert Z to Oscillator Model" : "Convert extraordinary (Z) to Oscillator Model", OpticalAxis.Z);
+            }
+            return menu;
+        }
         var createDisp = new MenuFlyoutItem
         {
             Text = "Convert to Oscillator Model",
@@ -4076,7 +4115,7 @@ public sealed partial class AnalysisPanel : UserControl
         }
     }
 
-    /// <summary>Right-click on the model button: clear the whole model after confirmation.</summary>
+    /// <summary>The model button's Clear model: clear the whole model after confirmation.</summary>
     private async void ClearModel_Click(object sender, RoutedEventArgs e)
     {
         if (_vm.IsModelEmpty) return;
@@ -4212,6 +4251,21 @@ public sealed partial class AnalysisPanel : UserControl
     {
         // The layer whose editor the button is in (several can be open), else the selected one.
         var row = (sender as FrameworkElement)?.DataContext is ParamGroupViewModel { Owner: { } owner } ? owner : _vm.SelectedRow;
+        if (row?.Layer?.Material is GradedModel { Inner: OscillatorModel host })
+        {
+            // A graded oscillator layer: the editor works on the host material; the gradient stays on the layer.
+            var dialog = new OscillatorEditorDialog(
+                new LayerModel { Name = row.Layer.Name, Material = host }, AppServicesWavelengths(), createFresh: false,
+                transparentEdgeNm: Services.AppServices.Analysis.GetTransparentEdgeWl(),
+                measuredWavelengths: Services.AppServices.Analysis.GetDatasetWavelengths())
+            {
+                XamlRoot = XamlRoot,
+            };
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && dialog.ResultMaterial != null)
+                _vm.ReplaceGradedHost(row, dialog.ResultMaterial);
+            return;
+        }
+
         if (row?.Layer?.Material is not (OscillatorModel or CauchyModel))
             return;
 
@@ -4230,8 +4284,42 @@ public sealed partial class AnalysisPanel : UserControl
         foreach (var p in oscParams) p.Fit = fit;
     }
 
+    /// <summary>Convert one direction of an anisotropic layer: the Oscillator Model Editor on that direction's material;
+    /// the result goes back into the same direction, and the layer stays anisotropic (angles and all).</summary>
+    private async Task ConvertDirectionToOscillatorAsync(LayerRowViewModel row, OpticalAxis arm)
+    {
+        if (row.Layer.Material is not UniaxialModel uni) return;
+        var inner = arm == OpticalAxis.Z ? uni.MaterialZ : arm == OpticalAxis.Y ? uni.MaterialY ?? uni.MaterialXY : uni.MaterialXY;
+        if (inner == null) return;
+        var dialog = new OscillatorEditorDialog(
+            new LayerModel { Name = row.Layer.Name, Material = inner }, AppServicesWavelengths(), createFresh: true,
+            transparentEdgeNm: Services.AppServices.Analysis.GetTransparentEdgeWl(),
+            measuredWavelengths: Services.AppServices.Analysis.GetDatasetWavelengths())
+        {
+            XamlRoot = XamlRoot,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || dialog.ResultMaterial == null) return;
+        _vm.SetUniaxialDirectionMaterial(row, dialog.ResultMaterial, arm);
+        row.RebuildParameters();
+    }
+
     private async Task OpenOscillatorEditorAsync(LayerRowViewModel row, bool createFresh)
     {
+        if (createFresh && row.Layer.Material is GradedModel { Inner: { } gradedHost })
+        {
+            // Convert a graded layer: the host material is converted, the gradient stays on the layer.
+            var onHost = new OscillatorEditorDialog(
+                new LayerModel { Name = row.Layer.Name, Material = gradedHost }, AppServicesWavelengths(), createFresh: true,
+                transparentEdgeNm: Services.AppServices.Analysis.GetTransparentEdgeWl(),
+                measuredWavelengths: Services.AppServices.Analysis.GetDatasetWavelengths())
+            {
+                XamlRoot = XamlRoot,
+            };
+            if (await onHost.ShowAsync() == ContentDialogResult.Primary && onHost.ResultMaterial != null)
+                _vm.ReplaceGradedHost(row, onHost.ResultMaterial);
+            return;
+        }
+
         var dialog = new OscillatorEditorDialog(
             row.Layer, AppServicesWavelengths(), createFresh,
             transparentEdgeNm: Services.AppServices.Analysis.GetTransparentEdgeWl(),
@@ -4267,7 +4355,6 @@ public sealed partial class AnalysisPanel : UserControl
         ModelButton.Visibility = systemChip ? Visibility.Collapsed : Visibility.Visible;
         AddLayerButton.Visibility = layerUi;
         RemoveLayerButton.Visibility = layerUi;
-        ReplaceMaterialButton.Visibility = layerUi;
         AiFitButton.Visibility = Services.AppServices.Analysis.IsSystemMode || element ? Visibility.Collapsed : Visibility.Visible;
     }
 

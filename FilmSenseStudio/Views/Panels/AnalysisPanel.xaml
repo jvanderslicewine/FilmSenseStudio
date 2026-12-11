@@ -111,17 +111,6 @@
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
                         <MenuFlyoutSeparator />
-                        <MenuFlyoutItem Click="OpenModel_Click" Text="Open Model">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xED25;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem Click="SaveModel_Click" Text="Save Model">
-                            <MenuFlyoutItem.Icon>
-                                <FontIcon Glyph="&#xE74E;" />
-                            </MenuFlyoutItem.Icon>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutSeparator />
                         <MenuFlyoutItem
                             x:Name="OpenProjectItem"
                             Click="OpenProject_Click"
@@ -146,7 +135,7 @@
             </Button>
             <Button
                 x:Name="ModelButton"
-                ToolTipService.ToolTip="Open a model: prebuilt starting models or a model file (right-click to clear the model)">
+                ToolTipService.ToolTip="Model: prebuilt starting models, open, save and clear">
                 <!-- Two films on a substrate, in the layer stack's own colors. -->
                 <StackPanel
                     Width="16"
@@ -159,31 +148,34 @@
                 </StackPanel>
                 <Button.Flyout>
                     <MenuFlyout x:Name="ModelFlyout" Placement="Bottom">
-                        <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Cauchy on Si" />
-                        <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Native Oxide on Si" />
-                        <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Thermal Oxide on Si" />
-                        <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Tauc-Lorentz on Si" />
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem
-                            Click="ElementModel_Click"
-                            Tag="Retarder"
-                            Text="Retarder (Mueller matrix)"
-                            ToolTipService.ToolTip="An ideal retarder with a rotary power, fitted to a Mueller matrix measurement: retardance, fast axis and rotary power per LED, smooth in wavelength, or as fringes" />
-                        <MenuFlyoutItem
-                            Click="ElementModel_Click"
-                            Tag="Polarizer"
-                            Text="Polarizer (Mueller matrix)"
-                            ToolTipService.ToolTip="A polarizer fitted to a Mueller matrix measurement, with one non-ideality: Hauge γ, a leaky polarizer, the general (px, py) polarizer, or a retarder before or after it" />
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem Click="OpenModel_Click" Text="Open model from file...">
-                            <MenuFlyoutItem.Icon>
+                        <!-- Open model: the prebuilt models and "From file..." fly out to the right, so the menu itself is three items. -->
+                        <MenuFlyoutSubItem Text="Open model">
+                            <MenuFlyoutSubItem.Icon>
                                 <FontIcon Glyph="&#xED25;" />
+                            </MenuFlyoutSubItem.Icon>
+                            <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Cauchy on Si" />
+                            <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Native Oxide on Si" />
+                            <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Thermal Oxide on Si" />
+                            <MenuFlyoutItem Click="PrebuiltModel_Click" Text="Tauc-Lorentz on Si" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem
+                                Click="ElementModel_Click"
+                                Tag="Retarder"
+                                Text="Retarder (Mueller matrix)"
+                                ToolTipService.ToolTip="An ideal retarder with a rotary power, fitted to a Mueller matrix measurement: retardance, fast axis and rotary power per LED, smooth in wavelength, or as fringes" />
+                            <MenuFlyoutItem
+                                Click="ElementModel_Click"
+                                Tag="Polarizer"
+                                Text="Polarizer (Mueller matrix)"
+                                ToolTipService.ToolTip="A polarizer fitted to a Mueller matrix measurement, with one non-ideality: Hauge γ, a leaky polarizer, the general (px, py) polarizer, or a retarder before or after it" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem Click="OpenModel_Click" Text="From file..." />
+                        </MenuFlyoutSubItem>
+                        <MenuFlyoutItem Click="SaveModel_Click" Text="Save model...">
+                            <MenuFlyoutItem.Icon>
+                                <FontIcon Glyph="&#xE74E;" />
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
-                    </MenuFlyout>
-                </Button.Flyout>
-                <Button.ContextFlyout>
-                    <MenuFlyout>
                         <MenuFlyoutItem
                             x:Name="ClearModelItem"
                             Click="ClearModel_Click"
@@ -193,7 +185,7 @@
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
                     </MenuFlyout>
-                </Button.ContextFlyout>
+                </Button.Flyout>
             </Button>
             <AppBarSeparator Width="1" />
             <Button
@@ -228,9 +220,6 @@
                 Command="{Binding RemoveSelectedLayerCommand}"
                 ToolTipService.ToolTip="Remove Selected Layer">
                 <FontIcon FontSize="15" Glyph="&#xE738;" />
-            </Button>
-            <Button x:Name="ReplaceMaterialButton" ToolTipService.ToolTip="Replace Selected Material">
-                <FontIcon FontSize="15" Glyph="&#xE895;" />
             </Button>
             <AppBarSeparator Width="1" />
             <Button
@@ -538,17 +527,17 @@
                         DropCompleted="LayerRow_DropCompleted"
                         Loaded="LayerRow_Loaded"
                         Tapped="LayerRow_Tapped"
-                        ToolTipService.ToolTip="Click to open its parameters · double-click the name to rename · drag to move · right-click for layer options">
+                        ToolTipService.ToolTip="Click to open its parameters · click the name to replace the material · drag to move · right-click for layer options (rename is there)">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <!-- Name: double-click (or the layer menu's Rename layer) to rename it in place
+                        <!-- Name: click to replace the material; the layer menu's Rename layer renames it in place
                              (Enter/click away commits, Esc cancels). -->
                         <Grid VerticalAlignment="Center">
                             <StackPanel x:Name="LayerLabel">
                                 <TextBlock
-                                    DoubleTapped="LayerName_DoubleTapped"
+                                    Tapped="LayerName_Tapped"
                                     FontSize="13"
                                     FontWeight="SemiBold"
                                     Loaded="LayerName_Loaded"
@@ -566,7 +555,7 @@
                                     Foreground="{ThemeResource SystemFillColorCriticalBrush}"
                                     Text="{x:Bind MissingMaterialText}"
                                     TextTrimming="CharacterEllipsis"
-                                    ToolTipService.ToolTip="Select this layer and use Replace Selected Material to give it a material."
+                                    ToolTipService.ToolTip="Click the layer's name to give it a material."
                                     Visibility="{x:Bind IsMissingMaterial, Converter={StaticResource BoolToVisibilityConverter}}" />
                             </StackPanel>
                             <TextBox

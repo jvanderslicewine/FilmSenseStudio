@@ -15,6 +15,9 @@ namespace FilmSenseStudio.Views.Panels;
 /// </summary>
 public sealed partial class GraphsPanel
 {
+    /// <summary>Trajectory plots are hidden, not removed: set to false to bring the Trajectory button back.</summary>
+    private const bool TrajectoryHidden = true;
+
     private SystemModelState? _systemShown;
 
     private void OnSystemModelChanged()
@@ -63,7 +66,8 @@ public sealed partial class GraphsPanel
             _syncingDataType = false;
         }
         bool elements = _vm.ShowsMuellerElements;
-        bool noTrajectory = system || elements || _vm.MeasuredIsPsiOnly;   // Psi-only data: its Delta, C, S are placeholders
+        // Trajectory plots are hidden (TrajectoryHidden): the button is never shown; everything behind it is kept.
+        bool noTrajectory = TrajectoryHidden || system || elements || _vm.MeasuredIsPsiOnly;   // Psi-only data: its Delta, C, S are placeholders
         TrajectoryToggle.Visibility = noTrajectory ? Visibility.Collapsed : Visibility.Visible;
         if (noTrajectory && _vm.IsTrajectory) _vm.IsTrajectory = false;
         SystemXAxisCombo.Visibility = system && PlotSelector.SelectedItem == TabDynamic ? Visibility.Visible : Visibility.Collapsed;

@@ -31,8 +31,10 @@ public partial class Optimize
     /// the searched parameters to the best grid point.</param>
     /// <param name="ct">Cancels the fit. It is looked at between model evaluations: at every combination of the
     /// starting-value search, in every iteration, between the columns of the Jacobian and in the error bars' Jacobian. A
-    /// cancelled fit throws <see cref="OperationCanceledException"/> and leaves every value of the model (the coupled
-    /// ones too) as it was when the fit started.</param>
+    /// cancelled fit throws <see cref="OperationCanceledException"/> and keeps the best values it had reached (the last
+    /// step that lowered the RMSE), when they are better than the model was when the fit started; otherwise every value
+    /// of the model (the coupled ones too) is as it was when the fit started. So a cancelled fit never leaves the model
+    /// worse, and a cancel during the starting-value search changes nothing.</param>
     public Tuple<Dictionary<string, double>, double> RunFit(bool gridSearchStart = true, CancellationToken ct = default)
     {
         if (!ct.CanBeCanceled) return RunFitCore(gridSearchStart);
@@ -40,6 +42,9 @@ public partial class Optimize
         var before = CollectAllParamsForModel(model).Values.Select(p => (p.Ref, p.Ref.Value)).ToArray();
         double lambdaBefore = lambda;
         cancel = ct;
+        reached = null;
+        reachedMse = double.PositiveInfinity;
+        reachedParams = before.Select(b => b.Ref).ToArray();
         try
         {
             return RunFitCore(gridSearchStart);
@@ -49,12 +54,30 @@ public partial class Optimize
             foreach (var (p, value) in before) p.SetValueSilently(value);
             lambda = lambdaBefore;
             LastStopReason = "cancelled";
+            cancel = default;   // the comparison below is one evaluation, not part of the cancelled fit
+            if (reached != null && reachedMse < ComputeMSE(ComputeModel(model, parallelWavelengths: true)))
+                for (int i = 0; i < reached.Length; i++) reachedParams[i].SetValueSilently(reached[i]);
             throw;
         }
         finally
         {
             cancel = default;
+            reached = null;
+            reachedParams = null;
         }
+    }
+
+    // What a cancellable fit has reached: every value of the model at the accepted step with the lowest RMSE so far.
+    private Parameter[] reachedParams;
+    private double[] reached;
+    private double reachedMse;
+
+    private void NoteReached(double mse)
+    {
+        if (reachedParams == null || !(mse < reachedMse)) return;
+        reachedMse = mse;
+        reached ??= new double[reachedParams.Length];
+        for (int i = 0; i < reached.Length; i++) reached[i] = reachedParams[i].Value;
     }
 
     private Tuple<Dictionary<string, double>, double> RunFitCore(bool gridSearchStart)
@@ -154,6 +177,7 @@ public partial class Optimize
             quietSteps = quiet ? quietSteps + 1 : 0;
             mse = trialMse;
             current = trial;
+            NoteReached(mse);
             IterationReport?.Invoke(iter + 1, mse, true);
             if (quietSteps >= 2) { LastStopReason = "converged"; break; }
         }

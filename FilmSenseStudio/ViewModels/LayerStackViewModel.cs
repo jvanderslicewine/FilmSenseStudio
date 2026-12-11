@@ -139,9 +139,10 @@ public sealed partial class LayerStackViewModel : ObservableObject
         });
         _session.FitCompleted += (_, outcome) => RunOnUi(() =>
             FitStatus = outcome.Succeeded ? $"Fit complete. RMSE = {Services.UnitConverter.Format(outcome.Mse)}" : "Fit failed.");
-        // A cancelled fit (Cancel, Esc), whoever started it: the model is as it was, and the status says so with its RMSE.
+        // A cancelled fit (Cancel, Esc), whoever started it: the model is where the fit stopped, or as it was when the
+        // fit had not improved it yet; the status says which, with its RMSE.
         _session.FitCancelled += (_, outcome) => RunOnUi(() =>
-            FitStatus = $"Fit cancelled; the model is unchanged. RMSE = {Services.UnitConverter.Format(outcome.Mse)}");
+            FitStatus = $"{(outcome.KeptProgress ? AnalysisSession.FitStoppedMessage : AnalysisSession.FitCancelledMessage)} RMSE = {Services.UnitConverter.Format(outcome.Mse)}");
         _session.CanCancelFitChanged += (_, _) => RunOnUi(OnCancellableFitChanged);
         // A long starting-value grid search says how far it is, from the fit's worker (dropped once the fit has ended).
         _session.FitProgress = new Progress<string>(text => RunOnUi(() => { if (_session.IsBusy) FitStatus = text; }));
@@ -821,6 +822,21 @@ public sealed partial class LayerStackViewModel : ObservableObject
         ScheduleGenerate();
     }
 
+    /// <summary>A graded layer's host material is replaced (its oscillators were edited in the Oscillator Model
+    /// Editor): the gradient, the layer's name and its thickness stay.</summary>
+    public void ReplaceGradedHost(LayerRowViewModel row, IMaterialModel host)
+    {
+        if (row?.Layer?.Material is not GradedModel graded || host == null || RefuseWhileBusy()) return;
+        _session.CaptureSnapshot("Before editing the oscillators", _session.ComputeCurrentMse());
+        var next = (GradedModel)graded.DeepClone();
+        next.Inner = host;
+        _session.SetLayerMaterial(row.Layer, next, null);
+        row.RebuildParameters();
+        SelectedRow = row;
+        _session.NotifyModelChanged();
+        ScheduleGenerate();
+    }
+
     /// <summary>Replaces the selected layer's material, preserving thickness for films.</summary>
     public void ReplaceSelectedMaterial(IMaterialModel material, string label)
     {
@@ -1224,6 +1240,10 @@ public sealed partial class LayerStackViewModel : ObservableObject
         if (SelectedRow.Layer.Material is EMAModel { IsRoughness: true })
             _session.Model.RoughnessEnabled = false;
 
+        // A layer that is gone takes its optical properties off the n/k plot with it (its menu, where
+        // "Clear optical comparison" lives, is gone too).
+        _session.RemoveNkComparison(SelectedRow.Layer.Material);
+
         var before = CaptureStack(_session.Model);
         if (!_session.Model.Layers.Remove(SelectedRow.Layer))
             _session.Model.BacksideLayers.Remove(SelectedRow.Layer);
@@ -1413,7 +1433,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>True when the model currently has no layers (nothing to clear).</summary>
     public bool IsModelEmpty => _session.Model == null || (_session.Model.Layers.Count == 0 && _session.Model.Element == null);
 
-    /// <summary>Removes every layer from the model (keeps loaded data). Clear model, in the Model button's right-click menu.</summary>
+    /// <summary>Removes every layer from the model (keeps loaded data). Clear model, in the Model button's menu.</summary>
     public void ClearModel()
     {
         if (RefuseWhileBusy()) return;
@@ -1800,16 +1820,15 @@ public sealed partial class LayerStackViewModel : ObservableObject
     public string FitButtonGlyph => IsFitCancellable ? "" : "";
 
     public string FitButtonToolTip => IsFitCancellable
-        ? "Cancel the fit (Esc). The model goes back to what it was before the fit."
+        ? "Stop the fit (Esc). The progress so far is kept; undo goes back to the model before the fit."
         : "Fit model to data. Right-click for map fitting.";
 
-    /// <summary>The status row's Cancel: a map fit, a dynamic fit and an extraction keep what they have done; a fit keeps nothing.</summary>
+    /// <summary>The status row's Cancel: every operation keeps what it has done (a fit: its best values so far).</summary>
     public string CancelToolTip => IsMapFitting || IsExtracting || IsDynamicFitting
         ? "Stop the running operation (results so far are kept)"
-        : "Cancel the fit (Esc). The model goes back to what it was before the fit.";
+        : "Stop the fit (Esc). The progress so far is kept; undo goes back to the model before the fit.";
 
-    /// <summary>Cancels the running fit (the model goes back to what it was before it), map or dynamic fit or
-    /// optical-constant extraction (these keep the results so far).</summary>
+    /// <summary>Cancels the running fit, map or dynamic fit or optical-constant extraction; each keeps the results so far.</summary>
     [RelayCommand]
     private void Cancel()
     {
@@ -1959,7 +1978,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
         {
             _session.DeleteOscillator(layer, group.OscillatorIndex);   // every sample; rebuilds the rows
         }
-        else if (row.Layer.Material is OscillatorModel g && group.OscillatorIndex < g.Params.Oscillators.Count)
+        else if (row.OscillatorHost is { } g && group.OscillatorIndex < g.Params.Oscillators.Count)
         {
             g.Params.Oscillators.RemoveAt(group.OscillatorIndex);
             row.RebuildParameters();
@@ -1972,7 +1991,7 @@ public sealed partial class LayerStackViewModel : ObservableObject
     /// <summary>The ε₂ header's Add: a new oscillator of <paramref name="kind"/> at the end of the layer's list.</summary>
     public void AddOscillator(LayerRowViewModel row, Model.Oscillators.OscillatorType kind)
     {
-        if (row?.Layer.Material is not OscillatorModel g || RefuseWhileBusy()) return;
+        if (row?.OscillatorHost is not { } g || RefuseWhileBusy()) return;
         int layer = _session.Model.Layers.IndexOf(row.Layer);
         if (layer >= 0)
         {

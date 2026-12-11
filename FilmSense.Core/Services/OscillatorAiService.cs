@@ -79,6 +79,14 @@ internal static class OscillatorAiService
     /// <summary>The fits run on at most about this many points (even in energy); the RMSE is always over all of them.</summary>
     private const int MaxFitPoints = 200;
 
+    /// <summary>The UV pole's energy: fixed (user, 2026-12-10), so that ε∞ and the pole's amplitude are what the fit
+    /// moves; ε∞ stays at 1 or above and the amplitude at 0 or above. With a free energy the pole slid down next to the
+    /// data and traded against ε∞.</summary>
+    internal const double UvPoleEv = 7.0;
+
+    /// <summary>The pole's energy for this data: <see cref="UvPoleEv"/>, or just above the data when they reach it.</summary>
+    private static double PoleEnergy(Data d) => Math.Max(UvPoleEv, Math.Min(d.Top + 0.3, 14.9));
+
     internal static double PickTolerance = 1.2;
     internal static double TermWorth = 1.1;
     internal static double GoodNk = 0.002;
@@ -339,7 +347,7 @@ internal static class OscillatorAiService
         for (int i = 0; i < y.Length; i++)
             values[i] = f.IsSwitch[i] ? y[i] : OscRange.Map(Math.Clamp(y[i], 0f, 1f), f.Scale[i].Lo, f.Scale[i].Hi, f.Scale[i].Log);
         var model = f.Sampler.Build(f.Sampler.Sanitize(values, d.Top));
-        Activate(model);
+        Activate(model, d);
 
         var c = new OscillatorAiCandidate { Family = f.Name, Network = Copy(model) };
         var fit = new Fitter(d.Ef, d.F1, d.F2);
@@ -363,8 +371,8 @@ internal static class OscillatorAiService
             if (uv)
             {
                 tb.UVAmp.Value = 1;
-                tb.UVEn.Value = Math.Clamp(Math.Max(d.Top + 2, 8), d.Top + 0.3, 14);
-                tb.UVAmp.Fit = tb.UVEn.Fit = true;
+                tb.UVEn.Value = PoleEnergy(d);
+                tb.UVAmp.Fit = true;
             }
             else
             {
@@ -466,14 +474,14 @@ internal static class OscillatorAiService
             if (!bg.UVAmp.Fit && peak > d.Top)
             {
                 // the pole that gives the band's ε₁ at the middle of the data
-                double en = Math.Clamp(peak, Math.Min(d.Top + 0.3, 14.9), 14);
+                double en = PoleEnergy(d);
                 double amp = Math.Max(0.01, osc.EvaluateEpsilon(mid).de1 * (en * en - mid * mid));
                 list.Add((Describe(osc) + ", a UV pole in its place", m =>
                 {
                     m.Oscillators.RemoveAt(index);
                     var b = m.Background;
                     (b.UVAmp.Value, b.UVEn.Value) = (amp, en);
-                    b.UVAmp.Fit = b.UVEn.Fit = true;
+                    b.UVAmp.Fit = true;
                 }));
             }
             if (osc is DrudeOscillator drude && !bg.IRAmp.Fit)
@@ -516,19 +524,29 @@ internal static class OscillatorAiService
         return string.Join(" + ", parts);
     }
 
-    /// <summary>Free parameters: ε∞, a UV pole's two, the IR pole's one, each oscillator's own.</summary>
+    /// <summary>Free parameters: ε∞, the UV pole's amplitude (its energy is fixed), the IR pole's one, each oscillator's own.</summary>
     internal static int Count(OscillatorParameters p) =>
-        1 + (p.Background.UVAmp.Fit ? 2 : 0) + (p.Background.IRAmp.Fit ? 1 : 0) + p.Oscillators.Sum(o => o.Parameters.Count);
+        1 + (p.Background.UVAmp.Fit ? 1 : 0) + (p.Background.IRAmp.Fit ? 1 : 0) + p.Oscillators.Sum(o => o.Parameters.Count);
 
     private static OscillatorParameters Copy(OscillatorParameters p) =>
         new(p.Background.Clone(), p.Oscillators.Select(o => o.Clone()).ToList());
 
-    /// <summary>The Fit flags say what is in the model: ε∞, a pole with an amplitude, every oscillator parameter.</summary>
-    private static void Activate(OscillatorParameters p)
+    /// <summary>The Fit flags say what is in the model: ε∞, the UV pole's amplitude (always tried: the pole sits at its
+    /// fixed energy, and a fit that takes the amplitude to 0 takes the pole out), an IR pole with an amplitude, every
+    /// oscillator parameter.</summary>
+    private static void Activate(OscillatorParameters p, Data d)
     {
         var bg = p.Background;
         bg.Einf.Fit = true;
-        bg.UVAmp.Fit = bg.UVEn.Fit = bg.UVAmp.Value > 0;
+        if (bg.Einf.Value < 1) bg.Einf.Value = 1;
+        // the network's pole moved to the fixed energy: the amplitude that gives the same ε₁ at the middle of the data
+        double pole = PoleEnergy(d), mid = 0.5 * (d.Lo + d.Top), was = bg.UVEn.Value;
+        if (bg.UVAmp.Value > 0 && was > mid + 0.05)
+            bg.UVAmp.Value = Math.Clamp(bg.UVAmp.Value * (pole * pole - mid * mid) / (was * was - mid * mid), 0, 1000);
+        bg.UVEn.Value = pole;
+        bg.UVEn.Fit = false;
+        if (!(bg.UVAmp.Value > 0)) bg.UVAmp.Value = 1;
+        bg.UVAmp.Fit = true;
         bg.IRAmp.Fit = bg.IRAmp.Value > 0;
         foreach (var o in p.Oscillators)
         {
@@ -580,12 +598,9 @@ internal static class OscillatorAiService
         void Add(Parameter q, double lo, double hi) => v.Add(new Var { Get = () => q.Value, Set = q.SetValueSilently, Lo = lo, Hi = hi });
 
         var bg = p.Background;
-        Add(bg.Einf, 0.3, 10);
-        if (bg.UVAmp.Fit)
-        {
-            Add(bg.UVAmp, 0, 1000);
-            Add(bg.UVEn, Math.Min(d.Top + 0.3, 14.9), 15);
-        }
+        // ε∞ at 1 or above, the UV pole's amplitude at 0 or above, its energy fixed (UvPoleEv)
+        Add(bg.Einf, 1, 10);
+        if (bg.UVAmp.Fit) Add(bg.UVAmp, 0, 1000);
         if (bg.IRAmp.Fit) Add(bg.IRAmp, 0, 100);
 
         foreach (var o in p.Oscillators)

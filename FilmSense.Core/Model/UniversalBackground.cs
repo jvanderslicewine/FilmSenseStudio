@@ -13,7 +13,7 @@ public sealed class UniversalBackground : ParameterOwner
 
     [Param] public Parameter Einf { get; private set; } = new("Einf", 1.0, false, 0.001, 10, unit: "e-inf");
     [Param] public Parameter UVAmp { get; private set; } = new("UVAmp", 0.0, false, 0.0, 1000);
-    [Param] public Parameter UVEn { get; private set; } = new("UVEn", 11.0, false, 0.001, 15.0, unit: "eV");
+    [Param] public Parameter UVEn { get; private set; } = new("UVEn", 7.0, false, 0.001, 15.0, unit: "eV");
     [Param] public Parameter IRAmp { get; private set; } = new("IRAmp", 0.0, false, 0.0, 100);
 
     /// <summary>Δε₁ at photon energy <paramref name="E"/> (eV).</summary>

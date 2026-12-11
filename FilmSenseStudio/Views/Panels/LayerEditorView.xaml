@@ -328,6 +328,12 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+                            <!-- A graded layer: a thin line parts the gradient's own parameters from the material's below it. -->
+                            <Border
+                                Height="1"
+                                Margin="0,6,0,4"
+                                Background="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                Visibility="{x:Bind IsGradient, Converter={StaticResource BoolToVisibilityConverter}}" />
                         </StackPanel>
                       </Grid>
                     </DataTemplate>

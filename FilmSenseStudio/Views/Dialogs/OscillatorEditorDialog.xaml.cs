@@ -88,7 +88,10 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         _vm.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(OscillatorEditorViewModel.SelectedOscillator))
+            {
+                RefreshPlots();   // the selected oscillator's own curve is one of the eps-2 plot's lines
                 PositionHandles();
+            }
         };
         PrimaryButtonClick += (_, _) => ResultMaterial = _vm.Working;
         Closing += (_, _) => RememberLeftWidth();
@@ -122,6 +125,9 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
                 PlotEps2.ZoomExtents();
             }
             PositionHandles();
+            // once more when the plot has drawn at its opening range: placed before that, the knobs sat about 12 nm
+            // to the left of the curve until the first click
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, PositionHandles);
         };
     }
 
@@ -216,6 +222,13 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
     private void UnfitAll_Click(object sender, RoutedEventArgs e) => _vm.SetOscillatorFitFlags(false);
 
     private void RemoveAll_Click(object sender, RoutedEventArgs e) => _vm.RemoveAllOscillators();
+
+    private void OscillatorType_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem { Tag: string tag, DataContext: OscEditorRow row }
+            && Enum.TryParse<FilmSenseStudio.Model.Oscillators.OscillatorType>(tag, out var type))
+            _vm.ChangeOscillatorType(row, type);
+    }
 
     private void OscillatorDelete_Click(object sender, RoutedEventArgs e)
     {
@@ -437,6 +450,18 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
             new() { X = modelWl, Y = e2, Name = "eps-2 (model)", Color = Colors.DeepSkyBlue, Thickness = 2.2 },
         };
 
+        // The selected oscillator's own shape: its eps-2 alone, under the knobs that move it.
+        if (_vm.SelectedOscillator?.Osc is { } selected)
+        {
+            var own = new double[modelWl.Length];
+            for (int i = 0; i < own.Length; i++)
+            {
+                double v = modelWl[i] > 0 ? selected.EvaluateEpsilon(1240.0 / modelWl[i]).de2 : double.NaN;
+                own[i] = double.IsFinite(v) ? v : double.NaN;
+            }
+            eps2Series.Add(new PlotSeries { X = modelWl, Y = own, Name = "selected oscillator", Color = AccentColor, Thickness = 1.6 });
+        }
+
         if (_vm.HasReference)
         {
             var (r1, r2) = _vm.ReferenceEps();
@@ -595,10 +620,11 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         _bandGapKnob = null;
         _drudeShapeKnob = null;
 
-        // Handles off the plotted wavelengths stay hidden (they would land on the axis labels or the parameter
-        // list); "Expand the x-axis" brings them into view. A knob on the frame's edge still shows whole.
+        // Handles outside the plot's frame stay hidden, sideways and up or down (they would land on the axis labels,
+        // the other plot or the parameter list); "Expand X-Axis" brings the ones off the wavelengths into view. A knob
+        // on the frame's edge still shows whole (PlaceKnob hides one whose centre is outside).
         HandleOverlay.Clip = PlotEps2.TryGetPlotBoundsInControl(out Rect frame)
-            ? new RectangleGeometry { Rect = new Rect(frame.Left - KnobSize / 2 - 1, -1e4, frame.Width + KnobSize + 2, 2e4) }
+            ? new RectangleGeometry { Rect = new Rect(frame.Left - KnobSize / 2 - 1, frame.Top - KnobSize / 2 - 1, frame.Width + KnobSize + 2, frame.Height + KnobSize + 2) }
             : null;
 
         // The bandgap line/knob first, then the FWHM/peak/shape knobs.
@@ -811,11 +837,15 @@ public sealed partial class OscillatorEditorDialog : ContentDialog
         _widthLine.Y2 = right.Y;
     }
 
-    private static void PlaceKnob(FrameworkElement? knob, Point center)
+    private void PlaceKnob(FrameworkElement? knob, Point center)
     {
         if (knob == null) return;
         Canvas.SetLeft(knob, center.X - KnobSize / 2);
         Canvas.SetTop(knob, center.Y - KnobSize / 2);
+        // A knob whose centre is outside the plot's frame is not shown (the one being dragged stays: it holds the pointer).
+        bool inside = !PlotEps2.TryGetPlotBoundsInControl(out Rect frame)
+            || (center.X >= frame.Left - 2 && center.X <= frame.Right + 2 && center.Y >= frame.Top - 2 && center.Y <= frame.Bottom + 2);
+        knob.Visibility = inside || ReferenceEquals(knob, _activeKnob) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private Ellipse MakeKnob(Point center, DragKind kind, bool filled)

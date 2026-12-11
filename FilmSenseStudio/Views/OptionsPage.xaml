@@ -44,6 +44,13 @@
                 </StackPanel>
             </tkcontrols:SettingsCard>
 
+            <tkcontrols:SettingsCard Description="The hints that pop up when the pointer rests on a button, a value or a layer. Turn them off once you know your way around." Header="Show hints">
+                <tkcontrols:SettingsCard.HeaderIcon>
+                    <FontIcon Glyph="&#xE946;" />
+                </tkcontrols:SettingsCard.HeaderIcon>
+                <ToggleSwitch IsOn="{Binding ShowHints, Mode=TwoWay}" />
+            </tkcontrols:SettingsCard>
+
             <tkcontrols:SettingsCard Description="Number of decimal places shown for values in graphs and model outputs." Header="Decimal places">
                 <tkcontrols:SettingsCard.HeaderIcon>
                     <FontIcon Glyph="&#xE8EF;" />

@@ -181,33 +181,7 @@ public sealed class LayerRowViewModel : ObservableObject
         }
         else if (Layer.Material is OscillatorModel gen)
         {
-            // Oscillator: the real part's terms (ε∞ and the UV / IR poles) as one (neutral) group, then a header
-            // for the imaginary part (with its Add button) over each oscillator as its own colour-coded group
-            // ("Gaussian-1") whose parameter names carry the oscillator number (Amp.1, En.1, ...) so the
-            // otherwise-identical Amp/En/Br rows are distinguishable.
-            var bg = new ParamGroupViewModel("Real Component, ε₁") { Owner = this };
-            bg.Parameters.Add(MakeRow(gen.Params.Background.Einf, "ε∞"));
-            bg.Parameters.Add(MakeRow(gen.Params.Background.UVAmp, "UV Amp.", startsLine: true));
-            bg.Parameters.Add(MakeRow(gen.Params.Background.UVEn, "UV En."));
-            bg.Parameters.Add(MakeRow(gen.Params.Background.IRAmp, "IR Amp.", startsLine: true));
-            ParameterGroups.Add(bg);
-            ParameterGroups.Add(new ParamGroupViewModel("Imaginary Component, ε₂") { Owner = this, IsEps2Header = true });
-
-            for (int i = 0; i < gen.Params.Oscillators.Count; i++)
-            {
-                var osc = gen.Params.Oscillators[i];
-                int n = i + 1;
-                var grp = new ParamGroupViewModel($"{OscillatorName(osc.Label)}-{n}")
-                {
-                    Owner = this,
-                    AccentHex = OscillatorAccent(i),
-                    Oscillator = osc,
-                    OscillatorIndex = i,
-                };
-                foreach (var op in osc.Parameters)
-                    grp.Parameters.Add(MakeRow(op, $"{op.Name}.{n}"));
-                ParameterGroups.Add(grp);
-            }
+            AddOscillatorGroups(gen);
         }
         else if (Layer.Material is EMAModel { IsInterfacialLayer: true } interfacial)
         {
@@ -265,13 +239,8 @@ public sealed class LayerRowViewModel : ObservableObject
         }
         else if (Layer.Material is GradedModel graded)
         {
-            // Host material parameters, then a clickable "Gradient: <type>" section whose
-            // header picks Linear vs Standard (EMA void) and, for Standard, the depth profile.
-            var host = new ParamGroupViewModel(null);
-            foreach (var (p, label) in LayerFactory.GetEditableParameterRows(graded.Inner))
-                host.Parameters.Add(MakeRow(p, label, StartsLine(graded.Inner, p)));
-            ParameterGroups.Add(host);
-
+            // The clickable "Gradient: <type>" section first (its header picks Linear vs Standard (EMA void) and,
+            // for Standard, the depth profile), then the host material's parameters under it.
             var grad = new ParamGroupViewModel(GradientTitle(graded))
             {
                 Owner = this,
@@ -306,6 +275,19 @@ public sealed class LayerRowViewModel : ObservableObject
 
             grad.Parameters.Add(MakeRow(graded.Slices, "Slices"));
             ParameterGroups.Add(grad);
+
+            // A graded oscillator layer (an AI result, say) shows its oscillators as an oscillator layer does.
+            if (graded.Inner is OscillatorModel gradedOsc)
+            {
+                AddOscillatorGroups(gradedOsc);
+            }
+            else
+            {
+                var host = new ParamGroupViewModel(null);
+                foreach (var (p, label) in LayerFactory.GetEditableParameterRows(graded.Inner))
+                    host.Parameters.Add(MakeRow(p, label, StartsLine(graded.Inner, p)));
+                ParameterGroups.Add(host);
+            }
         }
         else
         {
@@ -345,6 +327,41 @@ public sealed class LayerRowViewModel : ObservableObject
 
     /// <summary>"Gradient: Linear" / "Gradient: Standard" section header (the Standard profile
     /// shape lives in the inline Shape combo, not the title).</summary>
+    /// <summary>The oscillator model this layer shows: its material, or a graded layer's host material.</summary>
+    public OscillatorModel? OscillatorHost => Layer.Material is GradedModel g ? g.Inner as OscillatorModel : Layer.Material as OscillatorModel;
+
+    private void AddOscillatorGroups(OscillatorModel gen)
+    {
+        // Oscillator: the real part's terms (ε∞ and the UV / IR poles) as one (neutral) group, then a header
+        // for the imaginary part (with its Add button) over each oscillator as its own colour-coded group
+        // ("Gaussian-1") whose parameter names carry the oscillator number (Amp.1, En.1, ...) so the
+        // otherwise-identical Amp/En/Br rows are distinguishable.
+        var bg = new ParamGroupViewModel("Real Component, ε₁") { Owner = this };
+        bg.Parameters.Add(MakeRow(gen.Params.Background.Einf, "ε∞"));
+        bg.Parameters.Add(MakeRow(gen.Params.Background.UVAmp, "UV Amp.", startsLine: true));
+        bg.Parameters.Add(MakeRow(gen.Params.Background.UVEn, "UV En."));
+        bg.Parameters.Add(MakeRow(gen.Params.Background.IRAmp, "IR Amp.", startsLine: true));
+        ParameterGroups.Add(bg);
+        ParameterGroups.Add(new ParamGroupViewModel("Imaginary Component, ε₂") { Owner = this, IsEps2Header = true });
+
+        for (int i = 0; i < gen.Params.Oscillators.Count; i++)
+        {
+            var osc = gen.Params.Oscillators[i];
+            int n = i + 1;
+            var grp = new ParamGroupViewModel($"{OscillatorName(osc.Label)}-{n}")
+            {
+                Owner = this,
+                AccentHex = OscillatorAccent(i),
+                Oscillator = osc,
+                OscillatorIndex = i,
+            };
+            foreach (var op in osc.Parameters)
+                grp.Parameters.Add(MakeRow(op, $"{op.Name}.{n}"));
+            ParameterGroups.Add(grp);
+        }
+    
+    }
+
     internal static string GradientTitle(GradedModel g) => g.Type == GradeType.Standard
         ? "Gradient: Standard"
         : "Gradient: Linear";

@@ -390,7 +390,7 @@ public static class TransparentFilmTutorial
                     Narration = "Switch back to the Spectral tab to see the data fit.",
                     TeachingScript = "Switch back to the spectral view to see the fitted model over the measured data.",
                     Title = "Spectral data",
-                    Body = "Switch back to Spectral / Trajectory to see the data fit.",
+                    Body = "Switch back to Spectral to see the data fit.",
                     TargetId = TutorialTargetIds.GraphsSpectralTab,
                     Completion = TutorialCompletionKind.SpectralTabSelected,
                     Placement = TutorialCardPlacement.ClearOfGraphs,
@@ -445,16 +445,15 @@ public static class TransparentFilmTutorial
                 new TutorialStep
                 {
                     Id = "clear-model",
-                    Narration = "To prove the project round trip, clear the model: right-click the model button (the layer-stack icon next to Data Info) and choose Clear model.",
-                    NarrationShort = "Right-click the model button, then Clear model.",
-                    TeachingScript = "To prove the round trip, clear the model: right-click the model button (the layer-stack icon next to Data Info) and choose Clear model.",
+                    Narration = "To prove the project round trip, clear the model: click the model button (the layer-stack icon next to Data Info) and choose Clear model.",
+                    NarrationShort = "Click the model button, then Clear model.",
+                    TeachingScript = "To prove the round trip, clear the model: click the model button (the layer-stack icon next to Data Info) and choose Clear model.",
                     Title = "Clear model",
-                    Body = "Right-click the model button (layer-stack icon) → Clear model.",
+                    Body = "Click the model button (layer-stack icon) → Clear model.",
                     TargetId = TutorialTargetIds.AnalysisModelButton,
-                    Illustration = TutorialIllustration.MouseRightClick,
                     Completion = TutorialCompletionKind.ModelCleared,
                     AllowSkip = false,
-                    StruggleTip = "Right-click the layer-stack model button in the Analysis toolbar (not a left-click). Confirm Clear model.",
+                    StruggleTip = "Click the layer-stack model button in the Analysis toolbar and choose Clear model. Confirm Clear model.",
                 },
                 new TutorialStep
                 {

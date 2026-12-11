@@ -49,6 +49,13 @@ public sealed partial class OptionsViewModel : ObservableObject
         ThemeService.CurrentTheme != _startupTheme;
 #endif
 
+    /// <summary>The hints that pop up when the pointer rests on a control (<see cref="HintService"/>).</summary>
+    public bool ShowHints
+    {
+        get => HintService.ShowHints;
+        set { HintService.ShowHints = value; OnPropertyChanged(); }
+    }
+
     public int Decimals
     {
         get => UnitSettings.Current.Decimals;

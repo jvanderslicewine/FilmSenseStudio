@@ -155,11 +155,26 @@
                                         MinWidth="0"
                                         Content=""
                                         IsChecked="{x:Bind Enabled, Mode=TwoWay}" />
-                                    <TextBlock
+                                    <!-- The type is a menu: picking another one changes this oscillator in place, seeded from its band. -->
+                                    <DropDownButton
                                         Grid.Column="1"
+                                        Padding="6,2"
+                                        HorizontalAlignment="Left"
                                         VerticalAlignment="Center"
-                                        FontWeight="SemiBold"
-                                        Text="{x:Bind TypeLabel}" />
+                                        AutomationProperties.Name="Oscillator type"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        ToolTipService.ToolTip="Change this oscillator to another type. The new one starts with the same peak position, height and width (the undo button brings the old one back).">
+                                        <TextBlock FontWeight="SemiBold" Text="{x:Bind TypeLabel}" />
+                                        <DropDownButton.Flyout>
+                                            <MenuFlyout Placement="Bottom">
+                                                <MenuFlyoutItem Click="OscillatorType_Click" Tag="Gaussian" Text="Gaussian" />
+                                                <MenuFlyoutItem Click="OscillatorType_Click" Tag="TaucLorentz" Text="Tauc-Lorentz" />
+                                                <MenuFlyoutItem Click="OscillatorType_Click" Tag="Lorentz" Text="Lorentz" />
+                                                <MenuFlyoutItem Click="OscillatorType_Click" Tag="Drude" Text="Drude (free carriers)" />
+                                            </MenuFlyout>
+                                        </DropDownButton.Flyout>
+                                    </DropDownButton>
                                     <Button
                                         Grid.Column="2"
                                         Width="26"
@@ -220,11 +235,6 @@
                         FontSize="12"
                         Text="{Binding MseText}" />
                 </StackPanel>
-                <TextBlock
-                    FontSize="11"
-                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                    Text="Values: click one to type it in, right-click to turn its fit on or off (a star marks a fitted value), Shift+wheel to nudge. Drag on eps-2 to ZOOM; the fit / RMSE honor only the visible (zoomed) wavelengths (Auto Osc uses all of them and zooms out). Double-click to zoom to extents (fit everything). Drag handles — center sets energy/amplitude, side handles set broadening (0.3 eV default). After the first oscillator, Shift+click eps-2 to drop one matched to the reference; then adjust only via handles or parameters."
-                    TextWrapping="Wrap" />
             </StackPanel>
         </ScrollViewer>
 
@@ -253,9 +263,10 @@
                 x:Name="ExpandAxisCheck"
                 Grid.Row="1"
                 MinHeight="0"
-                Margin="8,0,0,0"
+                MinWidth="0"
+                HorizontalAlignment="Center"
                 Click="ExpandAxis_Click"
-                Content="Expand the x-axis to show the oscillator handles"
+                Content="Expand X-Axis"
                 FontSize="12"
                 ToolTipService.ToolTip="Draws both plots out to every oscillator's handles, also beyond the measured wavelengths (dashed lines mark the data limits). The fit and the RMSE still use only the measured wavelengths." />
             <Grid

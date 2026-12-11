@@ -18,6 +18,7 @@ public partial class App : Application
         Services.WindowsHost.Initialize();   // first: the engine's settings and data folder
         Services.ThemeService.ApplyToApplication(this);
         InitializeComponent();
+        Services.HintService.Initialize();   // after the resources are loaded: hints off is a style in them
 #if HAS_UNO
         // macOS: the Windows default accent palette (the Mac's own accent would turn accent buttons a different color).
         foreach (var (key, rgb) in new[]

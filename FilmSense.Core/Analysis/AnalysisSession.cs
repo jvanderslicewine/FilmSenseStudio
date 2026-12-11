@@ -26,9 +26,14 @@ public sealed record FitOutcome(
     /// <summary>Why a failed fit fitted nothing, for the status line (null when there is nothing to say).</summary>
     public string Message { get; init; }
 
-    /// <summary>The fit was cancelled (<see cref="AnalysisSession.CancelFit"/>): nothing was fitted, the models hold their
-    /// values from before it, and <see cref="Mse"/> is theirs.</summary>
+    /// <summary>The fit was cancelled (<see cref="AnalysisSession.CancelFit"/>) before it finished. The models hold the
+    /// best values it had reached (<see cref="KeptProgress"/>) or, when it had not improved on them yet, their values
+    /// from before it; <see cref="Mse"/> is theirs.</summary>
     public bool Cancelled { get; init; }
+
+    /// <summary>A cancelled fit that had already lowered the RMSE: the models hold where it stopped, one undo from
+    /// where it started.</summary>
+    public bool KeptProgress { get; init; }
 }
 
 /// <summary>A stored model state (before/after a fit) the user can revert to.</summary>
@@ -2761,7 +2766,7 @@ public sealed partial class AnalysisSession
         bool changed = false;
         foreach (var m in ModelsForStructureEdit())
         {
-            if (layer < 0 || layer >= m.Layers.Count || m.Layers[layer].Material is not OscillatorModel g
+            if (layer < 0 || layer >= m.Layers.Count || OscillatorHostOf(m.Layers[layer].Material) is not { } g
                 || osc < 0 || osc >= g.Params.Oscillators.Count) continue;
             changed |= g.Params.Oscillators[osc].Enabled != enabled;
             g.Params.Oscillators[osc].Enabled = enabled;
@@ -2771,6 +2776,10 @@ public sealed partial class AnalysisSession
         _pendingUndoLabel = enabled ? "switch oscillator on" : "switch oscillator off";
         ModelChanged?.Invoke(this, EventArgs.Empty);
     }
+
+    /// <summary>The oscillator model of a layer's material: the material itself, or a graded layer's host material.</summary>
+    public static OscillatorModel OscillatorHostOf(IMaterialModel material) =>
+        material is GradedModel graded ? graded.Inner as OscillatorModel : material as OscillatorModel;
 
     /// <summary>A new oscillator of <paramref name="kind"/>, switched on, at 3 eV (the Edit dispersion window's defaults).</summary>
     public static OscillatorBase NewOscillator(OscillatorType kind) => kind switch
@@ -2788,7 +2797,7 @@ public sealed partial class AnalysisSession
         bool added = false;
         foreach (var m in ModelsForStructureEdit())
         {
-            if (layer < 0 || layer >= m.Layers.Count || m.Layers[layer].Material is not OscillatorModel g) continue;
+            if (layer < 0 || layer >= m.Layers.Count || OscillatorHostOf(m.Layers[layer].Material) is not { } g) continue;
             g.Params.Oscillators.Add(NewOscillator(kind));
             added = true;
         }
@@ -2809,7 +2818,7 @@ public sealed partial class AnalysisSession
         bool deleted = false;
         foreach (var m in models)
         {
-            if (layer < 0 || layer >= m.Layers.Count || m.Layers[layer].Material is not OscillatorModel g
+            if (layer < 0 || layer >= m.Layers.Count || OscillatorHostOf(m.Layers[layer].Material) is not { } g
                 || osc < 0 || osc >= g.Params.Oscillators.Count) continue;
             g.Params.Oscillators.RemoveAt(osc);
             deleted = true;
@@ -3635,11 +3644,15 @@ public sealed partial class AnalysisSession
     public void CancelFit() => _fitCancel?.Cancel();
 
     /// <summary>Raised when a fit was cancelled (<see cref="CancelFit"/>), with its outcome: not succeeded,
-    /// <see cref="FitOutcome.Cancelled"/>, and the RMSE of the model as it was and is.</summary>
+    /// <see cref="FitOutcome.Cancelled"/>, and the RMSE of the model as it is: where the fit stopped
+    /// (<see cref="FitOutcome.KeptProgress"/>) or, unchanged, as it was.</summary>
     public event EventHandler<FitOutcome> FitCancelled;
 
     /// <summary>What a cancelled fit's outcome says.</summary>
     public const string FitCancelledMessage = "Fit cancelled; the model is unchanged.";
+
+    /// <summary>What a cancelled fit's outcome says when it had already improved the model.</summary>
+    public const string FitStoppedMessage = "Fit stopped; the progress so far is kept (undo goes back).";
 
     /// <summary>Where a fit reports a starting-value grid search that takes longer than a moment ("Grid search for starting
     /// values: 682,300 of 1,950,952 (Thickness1 × dA1 × dB1)"), from its worker thread; null: nowhere. The app shows it as
@@ -3805,10 +3818,27 @@ public sealed partial class AnalysisSession
             return failed;
         }
 
-        // Cancelled (in a pass, between two, or as the last one ended): nothing of the fit is kept. The values from before
-        // the first pass, no "After fit", no undo step (the next edit isn't the fit's), the last fit's results as they were.
+        // Cancelled (in a pass, between two, or as the last one ended). The models hold the best the fit had reached: the
+        // passes done, and in the pass that was cancelled its last step that lowered the RMSE (Optimize.RunFit). When that
+        // is better than where the fit started it stays, as a fit that was stopped: an "After fit (stopped)" state and one
+        // undo step back to the start; the last finished fit's results and error bars stay as they were.
         if (cancelled || cancel.IsCancellationRequested)
         {
+            double mseStopped = ComputeCurrentMse(useRange);
+            if (double.IsFinite(mseStopped) && mseStopped < mseBefore)
+            {
+                CaptureSnapshot("After fit (stopped)", mseStopped);
+                AppendStepLogRaw("Fit stopped", mseStopped, JsonConvert.SerializeObject(Model, ModelJsonSettings));
+                var kept = new FitOutcome(false, mseStopped, Array.Empty<(string, double)>()) { Message = FitStoppedMessage, Cancelled = true, KeptProgress = true };
+                NotifyParameterValuesChanged();
+                ModelChanged?.Invoke(this, EventArgs.Empty);
+                await GenerateAsync();
+                FitCancelled?.Invoke(this, kept);
+                return kept;
+            }
+
+            // Not better than the start (cancelled in the starting-value search, or before a first step): nothing is kept.
+            // The values from before the first pass, no "After fit", no undo step (the next edit isn't the fit's).
             foreach (var kv in valuesBefore) kv.Key.SetValueSilently(kv.Value);
             _pendingUndoLabel = null;
             RelabelLatestSnapshot("Before fit", "Fit cancelled");   // the state the fit started from, which is the state now

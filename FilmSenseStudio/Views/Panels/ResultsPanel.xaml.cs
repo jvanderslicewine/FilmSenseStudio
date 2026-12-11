@@ -1446,7 +1446,7 @@ public sealed partial class ResultsPanel : UserControl
                 {
                     // The analysis window and unticked LEDs, as the Fit button fits (FitAsync's default).
                     var fitted = await session.FitAsync();
-                    (ok, cancelled) = (fitted.Succeeded, fitted.Cancelled);   // cancelled (Esc): the model is as it was
+                    (ok, cancelled) = (fitted.Succeeded, fitted.Cancelled);   // cancelled (Esc): the model is where the fit stopped, or as it was
                 }
                 else
                 {

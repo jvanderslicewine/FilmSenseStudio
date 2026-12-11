@@ -114,6 +114,7 @@
                 </ComboBox>
                 <ToggleButton
                     x:Name="TrajectoryToggle"
+                    Visibility="Collapsed"
                     IsChecked="{Binding IsTrajectory, Mode=TwoWay}"
                     ToolTipService.ToolTip="Trajectory plot">
                     <StackPanel Orientation="Horizontal" Spacing="6">
@@ -345,7 +346,7 @@
                 <SelectorBarItem
                     x:Name="TabSpectral"
                     IsSelected="True"
-                    Text="Spectral / Trajectory" />
+                    Text="Spectral" />
                 <SelectorBarItem x:Name="TabNk" Text="Optical Properties (n / k)" />
                 <!-- The tabs below are in the bar only while they have something to show: the panel takes them out of
                      Items and puts them back (SetTabShown in GraphsPanel.xaml.cs). Never collapse a tab instead: the

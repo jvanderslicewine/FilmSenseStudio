@@ -39,7 +39,12 @@ public sealed class OscEditorRow : ObservableObject
         }
     }
 
-    public string TypeLabel => Osc.Label;
+    public string TypeLabel => Osc.Type switch
+    {
+        OscillatorType.TaucLorentz => "Tauc-Lorentz",
+        OscillatorType.CodyLorentz => "Cody-Lorentz",
+        _ => Osc.Label,
+    };
 
     public bool Enabled
     {
@@ -394,6 +399,157 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// Changes one oscillator to another type in place (same row, same position in the list). The new oscillator is
+    /// seeded from the old one's eps-2 band: the same peak position, peak height and width (measured on the curves,
+    /// so it holds between any two shapes), and for Tauc-Lorentz a gap where the old band has died away on its
+    /// low-energy side. Fit flags, limits' clamping and the adjustment step carry over for the parameters both have.
+    /// A free-carrier (Drude) term has no band: to or from it only the broadening carries. Undo brings the old one back.
+    /// </summary>
+    public bool ChangeOscillatorType(OscEditorRow row, OscillatorType type)
+    {
+        int at = row == null ? -1 : Oscillators.IndexOf(row);
+        if (at < 0 || row.Osc.Type == type) return false;
+        var old = row.Osc;
+        int modelAt = Working.Params.Oscillators.IndexOf(old);
+        if (modelAt < 0) return false;
+
+        OscillatorBase made = type switch
+        {
+            OscillatorType.TaucLorentz => new TaucLorentzOscillator(amp: 20, br: DefaultBroadeningEv, en: 3.0, eg: 1.5, enabled: true),
+            OscillatorType.Gaussian => new GaussianOscillator(amp: 1, br: DefaultBroadeningEv, en: 3.0, enabled: true),
+            OscillatorType.Lorentz => new LorentzOscillator(amp: 1, br: DefaultBroadeningEv, en: 3.0, enabled: true),
+            OscillatorType.Drude => new DrudeOscillator(ep: 9.0, br: 0.1, enabled: true),
+            _ => null,
+        };
+        if (made == null) return false;
+
+        PushUndo();
+        made.Enabled = old.Enabled;
+        SeedFrom(old, made);
+        foreach (var p in made.Parameters)
+        {
+            var was = old.Parameters.FirstOrDefault(q => q.Name == p.Name);
+            if (was == null) continue;
+            p.Fit = was.Fit;
+            p.Adjustment = was.Adjustment;
+        }
+
+        Working.Params.Oscillators[modelAt] = made;
+        if (_manualAmplitudeOscillators.Remove(old)) _manualAmplitudeOscillators.Add(made);
+        bool wasSelected = ReferenceEquals(SelectedOscillator, row);
+        var newRow = new OscEditorRow(made) { Changed = RaiseChanged };
+        Oscillators[at] = newRow;
+        if (wasSelected || SelectedOscillator == null) SelectedOscillator = newRow;
+        RaiseChanged();
+        return true;
+    }
+
+    private static Parameter Par(OscillatorBase o, string name) => o.Parameters.FirstOrDefault(p => p.Name == name);
+    private static void Put(Parameter p, double v) { if (p != null && double.IsFinite(v)) p.Value = Clamp(v, p.Min, p.Max); }
+
+    /// <summary>The eps-2 band of an oscillator as drawn: where it peaks, how high, its full width at half height,
+    /// and the energy on the low side where it has fallen to 2 % of the peak.</summary>
+    private static (double E, double Height, double Fwhm, double LowEdge) MeasureBand(OscillatorBase o)
+    {
+        double lo = 0.02, hi = 15.0, bestE = double.NaN, best = 0;
+        for (int pass = 0; pass < 4; pass++)   // each pass looks 50 times finer around the peak
+        {
+            const int n = 600;
+            double step = (hi - lo) / n;
+            for (int i = 0; i <= n; i++)
+            {
+                double e = lo + i * step, v = o.EvaluateEpsilon(e).de2;
+                if (double.IsFinite(v) && v > best) { best = v; bestE = e; }
+            }
+            if (double.IsNaN(bestE)) return (double.NaN, 0, double.NaN, double.NaN);
+            lo = Math.Max(0.02, bestE - 6 * step); hi = bestE + 6 * step;
+        }
+        double Cross(double from, double to, double level)   // walks from the peak outward to the level, then bisects
+        {
+            double stepW = (to - from) / 4000, a = from, b = from;
+            for (int i = 1; i <= 4000; i++)
+            {
+                b = from + i * stepW;
+                if (o.EvaluateEpsilon(b).de2 <= level) break;
+                a = b;
+            }
+            for (int i = 0; i < 40; i++)
+            {
+                double m = 0.5 * (a + b);
+                if (o.EvaluateEpsilon(m).de2 > level) a = m; else b = m;
+            }
+            return 0.5 * (a + b);
+        }
+        double left = Cross(bestE, 0.02, 0.5 * best), right = Cross(bestE, Math.Min(30.0, bestE + 15.0), 0.5 * best);
+        return (bestE, best, right - left, Cross(bestE, 0.02, 0.02 * best));
+    }
+
+    /// <summary>Only the energy where the oscillator's eps-2 peaks (cheap enough to call while dragging).</summary>
+    private static double PeakEnergy(OscillatorBase o)
+    {
+        double lo = 0.02, hi = 15.0, bestE = double.NaN, best = 0;
+        for (int pass = 0; pass < 4; pass++)
+        {
+            const int n = 150;
+            double step = (hi - lo) / n;
+            for (int i = 0; i <= n; i++)
+            {
+                double e = lo + i * step, v = o.EvaluateEpsilon(e).de2;
+                if (double.IsFinite(v) && v > best) { best = v; bestE = e; }
+            }
+            if (double.IsNaN(bestE)) return double.NaN;
+            lo = Math.Max(0.02, bestE - 2 * step); hi = bestE + 2 * step;
+        }
+        return bestE;
+    }
+
+    /// <summary>Finds the centre energy that puts the oscillator's eps-2 PEAK at <paramref name="target"/>:
+    /// <paramref name="place"/> sets a centre energy (with whatever limits go with it), the peak is read back, and
+    /// the centre energy is closed in on by halving. The peak rises with the centre energy.</summary>
+    private static void PlacePeakAt(OscillatorBase o, double target, Action<double> place)
+    {
+        place(target);
+        double peak = PeakEnergy(o);
+        if (!double.IsFinite(peak) || Math.Abs(peak - target) < 2e-4) return;
+        double lo, hi;
+        if (peak > target) { hi = target; lo = Math.Max(0.02, target - 1.0); for (int i = 0; i < 6 && lo > 0.02; i++) { place(lo); if (!(PeakEnergy(o) > target)) break; lo = Math.Max(0.02, lo - 1.0); } }
+        else { lo = target; hi = target + 1.0; for (int i = 0; i < 12; i++) { place(hi); if (!(PeakEnergy(o) < target)) break; hi += 1.0; } }
+        for (int i = 0; i < 24; i++)
+        {
+            double mid = 0.5 * (lo + hi);
+            place(mid);
+            peak = PeakEnergy(o);
+            if (!double.IsFinite(peak)) break;
+            if (Math.Abs(peak - target) < 2e-4) return;
+            if (peak > target) hi = mid; else lo = mid;
+        }
+    }
+
+    private static void SeedFrom(OscillatorBase old, OscillatorBase made)
+    {
+        Put(Par(made, "Br"), Par(old, "Br")?.Value ?? double.NaN);
+        if (old is DrudeOscillator || made is DrudeOscillator) return;   // no band on one side: the broadening only
+
+        var want = MeasureBand(old);
+        if (!(want.Height > 0) || !(want.Fwhm > 0)) { Put(Par(made, "En"), Par(old, "En")?.Value ?? double.NaN); return; }
+        Parameter en = Par(made, "En"), br = Par(made, "Br"), amp = Par(made, "Amp"), eg = Par(made, "Eg");
+        Put(en, want.E);
+        Put(br, want.Fwhm);
+        // the gap: where the old band has died away, kept below the peak and within twice the width for long tails
+        if (eg != null) Put(eg, Math.Min(want.E - 0.05, Math.Max(Math.Max(want.LowEdge, want.E - 2 * want.Fwhm), 0.1)));
+        for (int i = 0; i < 12; i++)   // peak, width and height of the new band onto the old one's
+        {
+            var got = MeasureBand(made);
+            if (!(got.Height > 0) || !(got.Fwhm > 0)) break;
+            Put(en, en.Value + (want.E - got.E));
+            Put(br, br.Value * want.Fwhm / got.Fwhm);
+            if (eg != null && eg.Value > en.Value - 0.05) Put(eg, Math.Max(0.1, en.Value - 0.05));
+        }
+        var last = MeasureBand(made);
+        if (last.Height > 0) Put(amp, amp.Value * want.Height / last.Height);
+    }
+
     /// <summary>Removes one oscillator. <see cref="Reset"/> (undo) brings it back.</summary>
     public void RemoveOscillator(OscEditorRow row)
     {
@@ -436,16 +592,22 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
         switch (SelectedOscillator.Osc)
         {
             case TaucLorentzOscillator tl:
-                double e0New = Clamp(en, tl.En.Min, tl.En.Max);
-                tl.En.Value = e0New;
-                // Enforce the normal-model restriction Eg < E0: if the resonance moved down toward (or past)
-                // the gap, drag the gap along so it stays just below E0. Keep C < 2·E0 the same way — when
-                // E0 drops enough that the broadening would exceed the limit, the broadening reduces.
-                double tlMargin = Math.Max(1e-3, 1e-3 * e0New);
-                if (tl.Eg.Value > e0New - tlMargin)
-                    tl.Eg.Value = Clamp(e0New - tlMargin, tl.Eg.Min, tl.Eg.Max);
-                if (tl.Br.Value > 2 * e0New - tlMargin)
-                    tl.Br.Value = Clamp(2 * e0New - tlMargin, tl.Br.Min, tl.Br.Max);
+                // The handle sits on the curve's peak, and a Tauc-Lorentz peaks away from En (the gap cuts its low
+                // side, a wide one more so). So En is chosen to put the PEAK under the pointer. (En = the pointer's
+                // energy left the peak trailing behind.) Gap and broadening start from their present values each try.
+                double egStart = tl.Eg.Value, brStart = tl.Br.Value;
+                void PlaceTl(double e0)
+                {
+                    double e0New = Clamp(e0, tl.En.Min, tl.En.Max);
+                    tl.En.Value = e0New;
+                    // Enforce the normal-model restriction Eg < E0: if the resonance moved down toward (or past)
+                    // the gap, drag the gap along so it stays just below E0. Keep C < 2·E0 the same way — when
+                    // E0 drops enough that the broadening would exceed the limit, the broadening reduces.
+                    double tlMargin = Math.Max(1e-3, 1e-3 * e0New);
+                    tl.Eg.Value = egStart > e0New - tlMargin ? Clamp(e0New - tlMargin, tl.Eg.Min, tl.Eg.Max) : egStart;
+                    tl.Br.Value = brStart > 2 * e0New - tlMargin ? Clamp(2 * e0New - tlMargin, tl.Br.Min, tl.Br.Max) : brStart;
+                }
+                PlacePeakAt(tl, en, PlaceTl);
                 // amplitude here is the eps2 value at the dragged peak. Tauc-Lorentz Amp is not the
                 // peak height (the lineshape, incl. the Eg cutoff, scales it), so convert via the
                 // unit-amplitude peak so the curve's peak follows the handle regardless of Eg.
@@ -458,7 +620,8 @@ public sealed partial class OscillatorEditorViewModel : ObservableObject
                     ga.Amp.Value = Clamp(amplitude, ga.Amp.Min, ga.Amp.Max);
                 break;
             case LorentzOscillator lo:
-                lo.En.Value = Clamp(en, lo.En.Min, lo.En.Max);
+                // as the Tauc-Lorentz: the peak, not En, goes under the pointer (a wide Lorentz peaks just below En)
+                PlacePeakAt(lo, en, e0 => lo.En.Value = Clamp(e0, lo.En.Min, lo.En.Max));
                 // Lorentz Amp is not the peak height; convert via the unit-amplitude peak so the curve's
                 // peak follows the handle (same approach as Tauc-Lorentz).
                 if (!manualAmp && amplitude > 0)

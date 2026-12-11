@@ -104,19 +104,44 @@ public sealed class OptimizeMSA
             foreach (var fp in Optimize.CollectAllParamsForModel(m).Values) before[fp.Ref] = fp.Ref.Value;
         }
         _cancel = ct;
+        _reached = null;
+        _reachedChi = double.PositiveInfinity;
+        _reachedParams = before.Keys.ToArray();
         try
         {
             return RunFitCore(gridSearchStart);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
+            // As Optimize.RunFit: the best values reached are kept when they are better than the models were when the
+            // fit started; otherwise (a cancel in the starting-value search too) everything is as it was.
             foreach (var kv in before) kv.Key.SetValueSilently(kv.Value);
+            _cancel = default;   // the comparison below is one evaluation, not part of the cancelled fit
+            if (_reached != null && _chiNow != null && _reachedChi < _chiNow())
+                for (int i = 0; i < _reached.Length; i++) _reachedParams[i].SetValueSilently(_reached[i]);
             throw;
         }
         finally
         {
             _cancel = default;
+            _reached = null;
+            _reachedParams = null;
+            _chiNow = null;
         }
+    }
+
+    // What a cancellable fit has reached: every value of every model at the accepted step with the lowest chi-square.
+    private Parameter[] _reachedParams;
+    private double[] _reached;
+    private double _reachedChi;
+    private Func<double> _chiNow;   // chi-square of the models as they are (set by the running fit)
+
+    private void NoteReached(double chi)
+    {
+        if (_reachedParams == null || !(chi < _reachedChi)) return;
+        _reachedChi = chi;
+        _reached ??= new double[_reachedParams.Length];
+        for (int i = 0; i < _reached.Length; i++) _reached[i] = _reachedParams[i].Value;
     }
 
     private CancellationToken _cancel;   // the running RunFit's (none outside one)
@@ -204,6 +229,7 @@ public sealed class OptimizeMSA
         var r0 = new double[totalRows];
         FillAll(datasets, r0);
         double chi0 = Dot(r0, totalRows);
+        _chiNow = () => { var r = new double[totalRows]; FillAll(datasets, r); return Dot(r, totalRows); };
 
         if (nVars == 0)
             return Tuple.Create(new Dictionary<string, double>(), ReportMse(chi0, sumWeight));
@@ -257,6 +283,7 @@ public sealed class OptimizeMSA
                     lambda = Math.Max(lambda / 3.0, 1e-9);
                     Array.Copy(rPert, r0, totalRows);
                     chi0 = chi1;
+                    NoteReached(chi0);
                     if (rel < 1e-7) break;
                 }
                 else

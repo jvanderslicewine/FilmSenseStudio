@@ -3162,6 +3162,15 @@ internal static class Fs8V2InferenceService
                 break;
             case OscillatorModel o:
                 o.Params.Background.Einf.Fit = fit;
+                // ε∞ never below 1 in the AI's fits (user, 2026-12-10). The networks answer inside their trained ranges
+                // (a Tauc-Lorentz film: 0.8 to 2.5), but the fits after them had ε∞ free down to the parameter's own
+                // 0.001, and on an a-Si film it ended there, trading against the oscillator. Not the SiGe class: it
+                // is trained from 0.3 and was calibrated that way.
+                if (fit && cls.IndexOf("siGe", StringComparison.OrdinalIgnoreCase) < 0 && o.Params.Background.Einf is { } einf && einf.Min < 1)
+                {
+                    einf.Min = 1;
+                    if (einf.Value < 1) einf.Value = 1;
+                }
                 if (cls.StartsWith("multiOsc", StringComparison.Ordinal))
                     o.Params.Background.UVAmp.Fit = o.Params.Background.UVEn.Fit = fit;
                 foreach (var osc in o.Params.Oscillators)
