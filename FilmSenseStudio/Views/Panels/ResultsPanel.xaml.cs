@@ -1700,6 +1700,15 @@ public sealed partial class ResultsPanel : UserControl
                         YAxisId = "Primary", YAxisLabel = "RMSE",
                     });
                 }
+                // Dashed line at 10% above the lowest RMSE on the plot (the sweep or the established fit).
+                double minRmse = double.PositiveInfinity;
+                foreach (double v in result.FitDiff)
+                    if (double.IsFinite(v) && v < minRmse) minRmse = v;
+                if (double.IsFinite(result.MinFitDiff) && result.MinFitDiff < minRmse) minRmse = result.MinFitDiff;
+                plot.YReferenceLines.Clear();
+                if (double.IsFinite(minRmse))
+                    plot.YReferenceLines.Add((minRmse * 1.1, $"min × 1.1 = {minRmse * 1.1:G4}", null));
+
                 plot.SetSeriesAndRedraw(series, friendly, "RMSE sensitivity");
                 plot.Visibility = Visibility.Visible;
 
